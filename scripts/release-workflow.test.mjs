@@ -750,7 +750,7 @@ function expandedRunCommand(command, args) {
 
 function normalizeApkPinVersions(command) {
   return command.replace(/\bapk add --no-cache\b([^\n]*?)(?=\s*&&|$)/, (_whole, packageArgs) =>
-    'apk add --no-cache' + packageArgs.replace(/\b([a-z0-9.+-]+)=[0-9][0-9A-Za-z.+~-]*/g, '$1=<version>'))
+    'apk add --no-cache' + packageArgs.replace(/\b([a-z0-9._+-]+)=[0-9][0-9A-Za-z.+~-]*/g, '$1=<version>'))
 }
 
 const reviewedReleaseRunForms = new Map([
@@ -771,7 +771,7 @@ const reviewedReleaseRunForms = new Map([
     'if [ "$PREBUILT_EDGEWATCH" = "1" ]; then test -f "/src/release-binaries/linux_${TARGETARCH}/edgewatch" && mkdir -p /out && install -m 0755 "/src/release-binaries/linux_${TARGETARCH}/edgewatch" /out/edgewatch; else CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/edgewatch ./cmd/edgewatch; fi',
   ]],
   ['final', [
-    'apk add --no-cache ca-certificates=20260909-r0 gcompat=1.1.0-r4 libcrypto3=3.5.9-r1 libssl3=3.5.9-r1 nmap=7.99-r0 nmap-scripts=7.99-r0 tzdata=2026f-r0 zlib=1.4-r0 && mkdir -p /etc/edgewatch /var/lib/edgewatch /run/secrets && chmod 0750 /etc/edgewatch /var/lib/edgewatch /run/secrets && addgroup -S -g 65532 edgewatch-scanner && adduser -S -D -H -u 65532 -G edgewatch-scanner -h /nonexistent -s /sbin/nologin edgewatch-scanner && addgroup -S -g 65531 edgewatch-notify && adduser -S -D -H -u 65531 -G edgewatch-notify -h /nonexistent -s /sbin/nologin edgewatch-notify',
+    'apk add --no-cache busybox=1.37.0-r32 busybox-binsh=1.37.0-r32 ca-certificates=20261020-r0 gcompat=1.1.0-r4 libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 nmap=7.99-r0 nmap-scripts=7.99-r0 ssl_client=1.37.0-r32 tzdata=2026f-r0 zlib=1.4-r0 && mkdir -p /etc/edgewatch /var/lib/edgewatch /run/secrets && chmod 0750 /etc/edgewatch /var/lib/edgewatch /run/secrets && addgroup -S -g 65532 edgewatch-scanner && adduser -S -D -H -u 65532 -G edgewatch-scanner -h /nonexistent -s /sbin/nologin edgewatch-scanner && addgroup -S -g 65531 edgewatch-notify && adduser -S -D -H -u 65531 -G edgewatch-notify -h /nonexistent -s /sbin/nologin edgewatch-notify',
   ]],
 ])
 
@@ -940,7 +940,7 @@ function assertApkPinsManaged(source, config = renovate) {
     .filter((dependency) => dependency.datasource === 'repology')
     .map(({ depName, currentValue }) => `${depName}=${currentValue}`)
   for (const pin of pins) {
-    assert.match(pin, /^[a-z0-9.+-]+=[0-9][0-9A-Za-z.+~-]*$/, `apk package ${pin} must be pinned to a version`)
+    assert.match(pin, /^[a-z0-9._+-]+=[0-9][0-9A-Za-z.+~-]*$/, `apk package ${pin} must be pinned to a version`)
     assert.ok(repologyPins.includes(pin), `Renovate must update the apk pin ${pin}`)
   }
   return pins
@@ -2208,6 +2208,13 @@ test('Renovate updates every pinned image, package, and the Naabu release', () =
   const apkPins = assertApkPinsManaged(dockerfile)
   assert.ok(apkPins.includes('zlib=1.3.2-r1') || apkPins.some((pin) => pin.startsWith('zlib=')), 'the image pins zlib')
   assertAlpineRepologyMatchesBases(dockerfile)
+  const busyboxPackages = ['busybox', 'busybox-binsh', 'ssl_client']
+  const busyboxPins = renovateDependencies('Dockerfile', dockerfile)
+    .filter(({ datasource, depName }) => datasource === 'repology' && busyboxPackages.includes(depName))
+  assert.deepEqual(busyboxPins.map(({ depName }) => depName).sort(), busyboxPackages)
+  assert.equal(new Set(busyboxPins.map(({ currentValue }) => currentValue)).size, 1, 'BusyBox packages must use the same revision')
+  assert.ok(busyboxPins.every((pin) => renovateRuleSettings(pin).groupName === 'Alpine BusyBox packages'),
+    'Renovate must update the BusyBox packages together')
   const govulncheck = /^GOVULNCHECK_VERSION \?= (\S+)$/m.exec(makefile)?.[1]
   assert.deepEqual(renovateDependencies('Makefile', makefile), [{ datasource: 'go', depName: 'golang.org/x/vuln', currentValue: govulncheck, currentDigest: undefined }])
 
@@ -2293,7 +2300,7 @@ test('the apk pin check accepts current pins and names each stale one with the p
   const pins = [...new Set(apkPackagePins(dockerfile))].sort()
   assert.ok(pins.length >= 3, 'the image pins several apk packages')
   const half = Math.ceil(pins.length / 2)
-  const index = (main, community = pins.slice(half)) => ({ main: ['busybox=1.0-r0', ...main], community })
+  const index = (main, community = pins.slice(half)) => ({ main: ['unrelated-package=1.0-r0', ...main], community })
   const current = await createAlpineMirror(t, alpineBranch, {
     x86_64: index(pins.slice(0, half)),
     aarch64: index(pins.slice(0, half)),

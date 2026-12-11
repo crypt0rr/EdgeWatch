@@ -830,7 +830,7 @@ function reviewedStageInputs(stage, stageKey) {
     if (!policy.value.test(String(resolvedValue))) return false
     if (stageKey === 'naabu') {
       const floors = {
-        NAABU_X_NET_VERSION: [0, 62, 0],
+        NAABU_X_NET_VERSION: [0, 64, 0],
         NAABU_GOLDMARK_VERSION: [1, 7, 17],
         NAABU_COMPRESS_VERSION: [1, 18, 7],
         NAABU_BROTLI_VERSION: [1, 2, 7],
@@ -1351,7 +1351,7 @@ test('release image accepts only reviewed RUN forms on its reachable Dockerfile 
     assert.ok(runViolations(sourceDockerfile, { ...buildArgs, [name]: floor }).some((run) => run.stage === 'naabu'),
       `${name} must stay at or above its fixed advisory version`)
   }
-  assert.ok(runViolations(sourceDockerfile, { ...buildArgs, NAABU_X_NET_VERSION: 'v0.61.9' }).some((run) => run.stage === 'naabu'),
+  assert.ok(runViolations(sourceDockerfile, { ...buildArgs, NAABU_X_NET_VERSION: 'v0.63.9' }).some((run) => run.stage === 'naabu'),
     'the effective Naabu x/net build argument must stay at or above the vulnerability fix floor')
   assert.ok(runViolations(sourceDockerfile, { ...buildArgs, VERSION: '$(npm ci)' }).some((run) => run.stage === 'build'),
     'an unchecked release version build argument must fail closed')
@@ -2193,8 +2193,8 @@ test('Renovate updates every pinned image, package, and the Naabu release', () =
   ])
   const naabuXNetVersion = dockerfileArg('NAABU_X_NET_VERSION')
   const [naabuXNetMajor, naabuXNetMinor] = naabuXNetVersion.slice(1).split('.').map(Number)
-  assert.ok(naabuXNetMajor > 0 || (naabuXNetMajor === 0 && naabuXNetMinor >= 62),
-    'the Naabu build must use x/net v0.62.0 or newer for GO-2026-6860 and GO-2026-6866')
+  assert.ok(naabuXNetMajor > 0 || (naabuXNetMajor === 0 && naabuXNetMinor >= 64),
+    'the Naabu build must use x/net v0.64.0 or newer for GO-2026-7051 and GO-2026-7052')
   assert.deepEqual(renovateDependencies('Dockerfile', dockerfile).filter((dependency) => dependency.datasource === 'go'), [
     { datasource: 'go', depName: 'golang.org/x/net', currentValue: naabuXNetVersion, currentDigest: undefined },
     { datasource: 'go', depName: 'github.com/yuin/goldmark', currentValue: dockerfileArg('NAABU_GOLDMARK_VERSION'), currentDigest: undefined },

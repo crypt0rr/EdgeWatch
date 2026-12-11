@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.29@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
-FROM --platform=$BUILDPLATFORM node:24.22.3-alpine3.24@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS frontend
+FROM --platform=$BUILDPLATFORM node:24.23.0-alpine3.24@sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4328bbddb68061a4c AS frontend
 WORKDIR /src
 ARG PREBUILT_FRONTEND=0
 COPY package.json package-lock.json ./
@@ -19,12 +19,12 @@ RUN if [ "$PREBUILT_FRONTEND" = "1" ]; then \
       npm run build; \
     fi
 
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS naabu
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS naabu
 ARG NAABU_VERSION=v2.7.0
 ARG NAABU_COMMIT=041b70fd396e95b5ed2c19f879c18247078243bc
-ARG NAABU_X_NET_VERSION=v0.62.0
+ARG NAABU_X_NET_VERSION=v0.64.0
 ARG NAABU_GOLDMARK_VERSION=v1.8.7
-ARG NAABU_COMPRESS_VERSION=v1.20.4
+ARG NAABU_COMPRESS_VERSION=v1.20.5
 ARG NAABU_BROTLI_VERSION=v1.3.0
 ARG TARGETOS
 ARG TARGETARCH
@@ -67,7 +67,7 @@ RUN case "${TARGETARCH}" in \
     && interp="$(go run /tmp/interp.go /out/naabu)" \
     && if [ -n "${interp}" ] && [ "${interp}" != "${loader}" ]; then echo "naabu names ${interp}, not ${loader}" >&2; exit 1; fi
 
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS build
 WORKDIR /src
 RUN apk add --no-cache ca-certificates=20261020-r0 git=2.54.1-r0
 COPY go.mod go.sum ./
@@ -88,9 +88,9 @@ RUN if [ "$PREBUILT_EDGEWATCH" = "1" ]; then \
     fi
 
 FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
-# These zlib and OpenSSL pins install security updates that the base
+# These BusyBox, OpenSSL and zlib pins install security updates that the base
 # image predates.
-RUN apk add --no-cache ca-certificates=20261020-r0 gcompat=1.1.0-r4 libcrypto3=3.5.9-r1 libssl3=3.5.9-r1 nmap=7.99-r0 nmap-scripts=7.99-r0 tzdata=2026f-r0 zlib=1.4-r0 \
+RUN apk add --no-cache busybox=1.37.0-r32 busybox-binsh=1.37.0-r32 ca-certificates=20261020-r0 gcompat=1.1.0-r4 libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 nmap=7.99-r0 nmap-scripts=7.99-r0 ssl_client=1.37.0-r32 tzdata=2026f-r0 zlib=1.4-r0 \
     && mkdir -p /etc/edgewatch /var/lib/edgewatch /run/secrets \
     && chmod 0750 /etc/edgewatch /var/lib/edgewatch /run/secrets \
     && addgroup -S -g 65532 edgewatch-scanner \

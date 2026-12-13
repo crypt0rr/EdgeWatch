@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.29@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
-FROM --platform=$BUILDPLATFORM node:24.24.0-alpine3.24@sha256:0a86784c21bbebb1d901d01fcfb06659da580c0d7e81a712d93e4fa2fb3a89f0 AS frontend
+FROM --platform=$BUILDPLATFORM node:24.24.0-alpine3.25@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 AS frontend
 WORKDIR /src
 ARG PREBUILT_FRONTEND=0
 COPY package.json package-lock.json ./
@@ -19,7 +19,7 @@ RUN if [ "$PREBUILT_FRONTEND" = "1" ]; then \
       npm run build; \
     fi
 
-FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS naabu
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS naabu
 ARG NAABU_VERSION=v2.8.0
 ARG NAABU_COMMIT=aab9daa290b5ffe992206c8ad0c9b99ffa5487bf
 ARG NAABU_X_NET_VERSION=v0.65.0
@@ -30,7 +30,7 @@ ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /naabu
 COPY scripts/verify-naabu-module-versions.sh /usr/local/bin/verify-naabu-module-versions.sh
-RUN apk add --no-cache ca-certificates=20261020-r0 git=2.54.1-r0
+RUN apk add --no-cache ca-certificates=20261020-r0 git=2.56.1-r0
 # Fetch the immutable commit and the human-readable release tag, then verify
 # that the tag still resolves to the pinned commit before compiling.
 RUN git init . \
@@ -67,9 +67,9 @@ RUN case "${TARGETARCH}" in \
     && interp="$(go run /tmp/interp.go /out/naabu)" \
     && if [ -n "${interp}" ] && [ "${interp}" != "${loader}" ]; then echo "naabu names ${interp}, not ${loader}" >&2; exit 1; fi
 
-FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS build
 WORKDIR /src
-RUN apk add --no-cache ca-certificates=20261020-r0 git=2.54.1-r0
+RUN apk add --no-cache ca-certificates=20261020-r0 git=2.56.1-r0
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
@@ -87,10 +87,8 @@ RUN if [ "$PREBUILT_EDGEWATCH" = "1" ]; then \
       CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/edgewatch ./cmd/edgewatch; \
     fi
 
-FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
-# These BusyBox, OpenSSL and zlib pins install security updates that the base
-# image predates.
-RUN apk add --no-cache busybox=1.37.0-r32 busybox-binsh=1.37.0-r32 ca-certificates=20261020-r0 gcompat=1.1.0-r4 libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 nmap=7.99-r0 nmap-scripts=7.99-r0 ssl_client=1.37.0-r32 tzdata=2026f-r0 zlib=1.4-r0 \
+FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+RUN apk add --no-cache busybox=1.38.0-r9 busybox-binsh=1.38.0-r9 ca-certificates=20261020-r0 gcompat=1.1.0-r5 libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 nmap=7.992-r0 nmap-scripts=7.992-r0 ssl_client=1.38.0-r9 tzdata=2026f-r0 zlib=1.4-r0 \
     && mkdir -p /etc/edgewatch /var/lib/edgewatch /run/secrets \
     && chmod 0750 /etc/edgewatch /var/lib/edgewatch /run/secrets \
     && addgroup -S -g 65532 edgewatch-scanner \

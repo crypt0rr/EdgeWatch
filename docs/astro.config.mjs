@@ -5,6 +5,7 @@ export default defineConfig({
   site: 'https://edgewatch.offsec.nl',
   output: 'static',
   trailingSlash: 'always',
+  scopedStyleStrategy: 'where',
   devToolbar: { enabled: false },
   integrations: [
     starlight({

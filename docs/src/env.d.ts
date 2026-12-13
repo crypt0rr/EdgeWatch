@@ -1,3 +1,10 @@
+/** Installed before first paint by EdgeWatch's ThemeProvider.astro override. */
+interface Window {
+	StarlightThemeProvider: {
+		updatePickers(theme: 'dark' | 'light'): void;
+	};
+}
+
 /** Starlight resolves these component imports through Vite virtual modules. */
 declare module 'virtual:starlight/components/*' {
 	const component: import('astro/runtime/server/index.js').AstroComponentFactory;

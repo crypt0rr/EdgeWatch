@@ -98,8 +98,9 @@ func TestMissingBackupStatusPreservesFailureUntilRecordedRecovery(t *testing.T) 
 	}
 	a.backupWait = func(context.Context, time.Time) bool { return false }
 	<-a.startBackupWorker(ctx)
-	if metrics := a.DeploymentMetrics(ctx, now.Add(2*time.Minute)); !metrics.BackupsEnabled || metrics.BackupStatusKnown || metrics.Backups != nil {
-		t.Fatalf("pre-run backup status metrics = %+v; want enabled and unknown", metrics)
+	metrics := a.DeploymentMetrics(ctx, now.Add(2*time.Minute))
+	if !metrics.BackupsEnabled || metrics.BackupStatusKnown || metrics.Backups == nil || metrics.Backups.NextRunAt.IsZero() || metrics.Backups.Directory != a.Config.Backup.Directory {
+		t.Fatalf("pre-run backup status metrics = %+v; want the next run and unknown outcome", metrics)
 	}
 	if recorded, err := a.RecordDeploymentOperationalHealth(ctx, now.Add(2*time.Minute)); err != nil || recorded != 0 {
 		t.Fatalf("pre-run backup status = %d, %v; want no transition", recorded, err)
@@ -127,7 +128,7 @@ func TestMissingBackupStatusPreservesFailureUntilRecordedRecovery(t *testing.T) 
 	}); err != nil {
 		t.Fatal(err)
 	}
-	metrics := a.DeploymentMetrics(ctx, now.Add(4*time.Minute))
+	metrics = a.DeploymentMetrics(ctx, now.Add(4*time.Minute))
 	if !metrics.BackupsEnabled || !metrics.BackupStatusKnown || metrics.Backups == nil || metrics.Backups.ConsecutiveFailures != 0 {
 		t.Fatalf("recorded recovery metrics = %+v; want known zero failures", metrics.Backups)
 	}
@@ -287,8 +288,9 @@ func TestChangedBackupDirectoryPreservesFailureUntilRecordedRecovery(t *testing.
 
 	a.backupWait = func(context.Context, time.Time) bool { return false }
 	<-a.startBackupWorker(ctx)
-	if metrics := a.DeploymentMetrics(ctx, now.Add(2*time.Minute)); !metrics.BackupsEnabled || metrics.BackupStatusKnown || metrics.Backups != nil {
-		t.Fatalf("worker's pre-run status metrics = %+v; want enabled and unknown", metrics)
+	metrics := a.DeploymentMetrics(ctx, now.Add(2*time.Minute))
+	if !metrics.BackupsEnabled || metrics.BackupStatusKnown || metrics.Backups == nil || metrics.Backups.NextRunAt.IsZero() || metrics.Backups.Directory != newDirectory || metrics.Backups.LastBackup != "" {
+		t.Fatalf("worker's pre-run status metrics = %+v; want the new directory's next run and unknown outcome", metrics)
 	}
 	if recorded, err := a.RecordDeploymentOperationalHealth(ctx, now.Add(2*time.Minute)); err != nil || recorded != 0 {
 		t.Fatalf("pre-run backup status = %d, %v; want no transition", recorded, err)
@@ -303,7 +305,7 @@ func TestChangedBackupDirectoryPreservesFailureUntilRecordedRecovery(t *testing.
 		t.Fatalf("matching-directory backup was not created: %v", err)
 	}
 	a.recordBackupStatus(recovered)
-	metrics := a.DeploymentMetrics(ctx, now.Add(3*time.Minute))
+	metrics = a.DeploymentMetrics(ctx, now.Add(3*time.Minute))
 	if !metrics.BackupsEnabled || !metrics.BackupStatusKnown || metrics.Backups == nil || metrics.Backups.ConsecutiveFailures != 0 || metrics.Backups.LastSuccessAt.IsZero() {
 		t.Fatalf("recorded matching-directory recovery metrics = %+v", metrics.Backups)
 	}

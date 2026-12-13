@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -41,6 +42,8 @@ const (
 // files in the backup directory, including backups made with the backup
 // command under other names, are never removed.
 var scheduledBackupName = regexp.MustCompile(`^edgewatch-scheduled-[0-9]{8}T[0-9]{6}Z\.db$`)
+
+var errScheduledBackupNotEligible = errors.New("new scheduled backup is not an eligible regular backup")
 
 // BackupStatus is the outcome of the daemon's scheduled backups. It is
 // deployment-wide and names no business unit's data: the configured
@@ -299,15 +302,12 @@ func (a *App) startBackupWorker(ctx context.Context) <-chan struct{} {
 		logger.Warn("the recorded scheduled backup status is ignored", "error", err)
 	}
 	// The worker owns the status; the status file is how health and the
-	// console read it. Preserve a mismatched directory as the unknown-state
-	// marker until a backup actually runs with the current settings.
-	status := BackupStatus{}
-	if exists {
-		if recorded.Directory == settings.Directory {
-			status = withBackupSettings(recorded, settings)
-		} else {
-			status.Directory = recorded.Directory
-		}
+	// console read it. A changed directory starts with a schedule-only status
+	// for the new settings, without carrying forward another directory's
+	// backup names or results.
+	status := withBackupSettings(BackupStatus{}, settings)
+	if exists && recorded.Directory == settings.Directory {
+		status = withBackupSettings(recorded, settings)
 	}
 	if info, err := os.Stat(settings.Directory); err != nil || !info.IsDir() {
 		logger.Warn("the backup directory is not an existing directory; scheduled backups fail until it is created", "directory", settings.Directory)
@@ -374,8 +374,18 @@ func (a *App) runScheduledBackup(ctx context.Context, settings config.Backup, st
 		return status
 	}
 	status.Directory, status.Schedule, status.Keep = settings.Directory, settings.Schedule, settings.Keep
-	removed, pruneErr := pruneScheduledBackups(settings.Directory, settings.Keep)
+	prune := a.scheduledBackupPruner
+	if prune == nil {
+		prune = pruneScheduledBackups
+	}
+	removed, pruneErr := prune(settings.Directory, settings.Keep, name)
 	if pruneErr != nil {
+		if errors.Is(pruneErr, errScheduledBackupNotEligible) {
+			status.LastFailureAt, status.LastError = a.nowUTC(), boundedBackupError(pruneErr)
+			status.ConsecutiveFailures++
+			logger.Error("scheduled backup failed", "backup", name, "error", status.LastError, "consecutive_failures", status.ConsecutiveFailures)
+			return status
+		}
 		logger.Warn("old scheduled backups could not be removed", "error", pruneErr)
 	}
 	logger.Info("scheduled backup written", "backup", name, "bytes", result.Bytes, "schema_version", result.SchemaVersion, "check", result.Check, "removed", len(removed))
@@ -404,7 +414,10 @@ func boundedBackupError(err error) string {
 // files whose names match scheduledBackupName and that have the owner-only
 // mode every backup is published with. The UTC timestamp in the name orders
 // them.
-func pruneScheduledBackups(dir string, keep int) ([]string, error) {
+func pruneScheduledBackups(dir string, keep int, protected string) ([]string, error) {
+	if keep < 1 {
+		return nil, errors.New("scheduled backup retention must keep at least one file")
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
@@ -426,12 +439,28 @@ func pruneScheduledBackups(dir string, keep int) ([]string, error) {
 		}
 		names = append(names, entry.Name())
 	}
+	if protected != "" && !slices.Contains(names, protected) {
+		return nil, fmt.Errorf("%w: %q; skipping retention", errScheduledBackupNotEligible, protected)
+	}
 	if len(names) <= keep {
 		return nil, nil
 	}
 	sort.Sort(sort.Reverse(sort.StringSlice(names)))
+	retained := make(map[string]struct{}, keep)
+	if protected != "" {
+		retained[protected] = struct{}{}
+	}
+	for _, name := range names {
+		if len(retained) >= keep {
+			break
+		}
+		retained[name] = struct{}{}
+	}
 	var removed []string
-	for _, name := range names[keep:] {
+	for _, name := range names {
+		if _, ok := retained[name]; ok {
+			continue
+		}
 		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return removed, err
 		}

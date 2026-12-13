@@ -386,7 +386,7 @@ func (s *Server) writeMetrics(ctx context.Context, b *bytes.Buffer) {
 			if operational.BackupsEnabled {
 				m.gauge("edgewatch_backup_status_known", "Whether scheduled backup status is known for the configured directory; zero means the status is missing, unreadable, mismatched, or has no recorded outcome.", boolMetric(operational.BackupStatusKnown))
 			}
-			if backups := operational.Backups; backups != nil {
+			if backups := operational.Backups; backups != nil && operational.BackupStatusKnown {
 				lastSuccess := 0.0
 				if !backups.LastSuccessAt.IsZero() {
 					lastSuccess = float64(backups.LastSuccessAt.Unix())

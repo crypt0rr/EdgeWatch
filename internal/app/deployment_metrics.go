@@ -45,26 +45,22 @@ func (a *App) deploymentHealthObservation(ctx context.Context, now time.Time) de
 	if a == nil || a.Store == nil || a.Config == nil {
 		return observed
 	}
-	var backup *BackupStatus
-	backupRecorded := false
 	if a.Config.Backup.Enabled() {
 		observed.backupsEnabled = true
 		status, recorded, backupErr := readBackupStatusFileWithPresence(BackupStatusPath(a.Store.Path))
 		if backupErr != nil {
 			a.silenceLogger().Warn("scheduled backup health could not be read", "error", backupErr)
-		} else if recorded && status.Directory == a.Config.Backup.Directory && (status.ConsecutiveFailures > 0 || status.hasSuccessfulBackup()) {
-			// A status for another directory describes backups that are not
-			// available under the current settings. A directory-only pre-run
-			// status is also unknown; recovery requires a recorded successful
-			// backup for this directory.
+		} else if recorded && status.Directory == a.Config.Backup.Directory {
 			status = withBackupSettings(status, a.Config.Backup)
-			backup = status.reported(now)
-			backupRecorded = true
+			known := status.ConsecutiveFailures > 0 || status.hasSuccessfulBackup()
+			scheduleOnly := !status.NextRunAt.IsZero() && status.LastSuccessAt.IsZero() && status.LastBackup == "" && status.ConsecutiveFailures == 0
+			if known || scheduleOnly {
+				observed.backups = status.reported(now)
+			}
+			// A schedule-only record can show when the first copy is due,
+			// but it cannot clear an existing failure or claim recovery.
+			observed.backupKnown = known
 		}
-	}
-	if backupRecorded {
-		observed.backupKnown = true
-		observed.backups = backup
 	}
 
 	if a.sandbox == nil {
@@ -128,7 +124,7 @@ func (a *App) DeploymentMetrics(ctx context.Context, now time.Time) DeploymentMe
 	observed := a.deploymentHealthObservation(ctx, now)
 	metrics.BackupsEnabled = observed.backupsEnabled
 	metrics.BackupStatusKnown = observed.backupKnown
-	if observed.backupKnown && observed.backups != nil {
+	if observed.backups != nil {
 		metrics.Backups = observed.backups
 	}
 	if observed.identitiesKnown && observed.identities != nil && observed.identities.State == sandbox.StateEnforced {

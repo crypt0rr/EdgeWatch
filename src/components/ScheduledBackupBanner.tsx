@@ -9,7 +9,13 @@ import { formatDateTime } from '../format'
  * succeeded.
  */
 export function ScheduledBackupBanner({ backups }: { backups?: ScheduledBackupStatus }) {
-  if (!backups || backups.consecutive_failures < 1) return null
+  if (!backups) return null
+  if (backups.consecutive_failures < 1) {
+    if (backups.last_success_at || !backups.next_run_at) return null
+    return <div className="legacy-banner" role="status">
+      <span>No scheduled backup has succeeded yet. The first attempt is scheduled for {formatDateTime(backups.next_run_at)}. Confirm that it completes before relying on this directory for recovery.</span>
+    </div>
+  }
   const failed = backups.consecutive_failures === 1 ? 'The latest scheduled backup failed' : `The last ${backups.consecutive_failures} scheduled backups failed`
   const when = backups.last_failure_at ? `, last at ${formatDateTime(backups.last_failure_at)}` : ''
   const reason = backups.last_error ? `: ${backups.last_error}` : ''

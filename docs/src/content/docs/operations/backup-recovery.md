@@ -133,11 +133,14 @@ with the host's own tools.
 Each scheduled backup is written as `edgewatch-scheduled-YYYYMMDDTHHMMSSZ.db`,
 with the UTC time it started, through the same code as the backup command, and
 checked in the same way before it is published. After a backup succeeds, the
-daemon removes the oldest of its scheduled backups beyond `keep`. It considers
-only regular files with exactly that name and mode `0600`, so it never removes
-another file in the directory, such as a backup taken with the backup command
-under another name; do not give your own files that name. A failed backup
-removes nothing, so the older good backups stay.
+daemon removes its scheduled backups beyond `keep`, preserving the copy just
+verified even if the system clock moved backward and its filename sorts older
+than an existing copy. It considers only regular files with exactly that name
+and mode `0600`, so it never removes another file in the directory, such as a
+backup taken with the backup command under another name; do not give your own
+files that name. Retention is skipped if the verified copy is missing or is
+not eligible for rotation. A failed backup removes nothing, so the older good
+backups stay.
 
 When an existing database needs a schema upgrade, the daemon also writes a
 verified backup immediately before migration starts. It is named
@@ -211,10 +214,13 @@ version, and the latest failure as `last_failure_at` and `last_error`, with
 has failed, health adds a warning; it stays healthy, because monitoring still
 runs. The console shows the same failure as a banner on the platform status
 page and, in a deployment with one business unit, on the Overview of its
-administrators. Scheduled backups are logged, not recorded in the security
-audit. A scheduled backup holds every unit's data and is only usable with its
-`notification.key` and `auth.key`: keep the directory as private as `./data`,
-and copy the backups and the keys off the host.
+administrators. Before the first attempt, health reports `next_run_at` while
+the backup outcome remains unknown; the console shows when that first attempt
+is due and asks administrators to confirm it succeeds before relying on the
+directory for recovery. Scheduled backups are logged, not recorded in the
+security audit. A scheduled backup holds every unit's data and needs
+`notification.key` and `auth.key` to restore. Keep the directory as private as
+`./data`, and copy the backups and the keys off the host.
 
 ## Restore a backup
 

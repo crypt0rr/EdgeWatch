@@ -85,6 +85,8 @@ type App struct {
 	// backupWait overrides the wait for the next scheduled backup in
 	// deterministic tests; see backups.go.
 	backupWait func(context.Context, time.Time) bool
+	// scheduledBackupPruner overrides scheduled-copy rotation in tests.
+	scheduledBackupPruner func(string, int, string) ([]string, error)
 	// inspectScannerIdentities is replaceable in tests; production uses the
 	// bounded read-only inspection of the scanner identity allocator.
 	inspectScannerIdentities func(context.Context) (*sandbox.ScannerIdentityPoolStatus, error)
@@ -1201,9 +1203,7 @@ func (a *App) Daemon(ctx context.Context) error {
 	parser := cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
 	cronLogger := cronSlogLogger{logger: a.Logger}
 	c := cron.New(cron.WithParser(parser), cron.WithLogger(cronLogger), cron.WithChain(cron.Recover(cronLogger)))
-	a.scheduleMu.Lock()
-	a.cron = c
-	a.scheduleMu.Unlock()
+	a.installCron(c)
 	if err := a.reconcileSchedules(ctx, true); err != nil {
 		// Keep healthy jobs running even when one persisted row is malformed;
 		// the reconciliation retry ticker below will install it once repaired.
@@ -1660,6 +1660,16 @@ func (a *App) RefreshSchedules() {
 	}
 }
 
+// installCron binds a fresh scheduler and clears entry IDs cached from any
+// prior daemon lifetime. Entry IDs belong to one cron instance only.
+func (a *App) installCron(c *cron.Cron) {
+	a.scheduleMu.Lock()
+	a.cron = c
+	a.entries = make(map[string]cron.EntryID)
+	a.scheduleSpecs = make(map[string]string)
+	a.scheduleMu.Unlock()
+}
+
 // SetEventHandler registers an optional live-update sink (the web console uses
 // this for SSE). It is deliberately a callback so the scanner and application
 // packages remain independent of HTTP.
@@ -1715,21 +1725,22 @@ func (a *App) reconcileSchedules(ctx context.Context, runOnStart bool) error {
 	}
 	desired := map[string]store.JobRecord{}
 	desiredScopes := map[string]store.TenantScope{}
+	invalid := map[string]error{}
 	for _, scope := range scopes {
-		jobs, err := a.Store.Tenant(scope).ListJobs(ctx, true)
+		jobs, decodeErrors, err := a.Store.Tenant(scope).ListSchedulableJobs(ctx)
 		if err != nil {
 			return err
 		}
+		for _, decodeErr := range decodeErrors {
+			invalid[decodeErr.ID] = decodeErr
+		}
 		for _, record := range jobs {
-			if !record.Archived && record.Enabled {
-				desired[record.ID] = record
-				desiredScopes[record.ID] = scope
-			}
+			desired[record.ID] = record
+			desiredScopes[record.ID] = scope
 		}
 	}
 	parser := cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
 	specs := make(map[string]string, len(desired))
-	invalid := map[string]error{}
 	for id, record := range desired {
 		spec := "CRON_TZ=" + record.Job.Timezone + " " + record.Job.Schedule
 		parsed, err := parser.Parse(spec)
@@ -1811,9 +1822,19 @@ func (a *App) reconcileSchedules(ctx context.Context, runOnStart bool) error {
 		a.startManagedScheduled(ctx, desiredScopes[id], id)
 	}
 	if len(invalid) > 0 {
-		errList := make([]error, 0, len(invalid))
-		for _, err := range invalid {
-			errList = append(errList, err)
+		ids := make([]string, 0, len(invalid))
+		for id := range invalid {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		const maxScheduleDiagnostics = 16
+		limit := min(len(ids), maxScheduleDiagnostics)
+		errList := make([]error, 0, limit+1)
+		for _, id := range ids[:limit] {
+			errList = append(errList, invalid[id])
+		}
+		if len(ids) > limit {
+			errList = append(errList, fmt.Errorf("%d additional jobs could not be scheduled", len(ids)-limit))
 		}
 		return errors.Join(errList...)
 	}

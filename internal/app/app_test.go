@@ -1076,7 +1076,7 @@ func TestManagedSchedulerReconcilesCreateUpdateAndArchive(t *testing.T) {
 	}
 	a.Scanner = schedulerFake{}
 	c := cron.New(cron.WithParser(cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)))
-	a.cron = c
+	a.installCron(c)
 	job := config.NormalizeJob(config.Job{Name: "hourly", Schedule: "0 * * * *", Timezone: "UTC", Targets: []string{"127.0.0.1"}, TCP: &config.Protocol{Ports: "1", Mode: "connect"}, Timeout: config.Duration(time.Minute), Timing: "balanced"})
 	record, err := defaultTenant(s).CreateJob(context.Background(), job)
 	if err != nil {
@@ -1117,6 +1117,136 @@ func TestManagedSchedulerReconcilesCreateUpdateAndArchive(t *testing.T) {
 	}
 }
 
+func TestManagedSchedulerContinuesPastUnreadableJobDefinitions(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newTwoTenants(t, schedulerFake{}, lifecycleJob)
+	archived, err := f.db.Tenant(f.a).CreateJob(ctx, lifecycleJob("archived-corrupt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.DB.ExecContext(ctx, `UPDATE jobs SET enabled=0,archived=1,definition_json=? WHERE id=? AND tenant_id=?`, []byte(`{"name":42}`), archived.ID, f.a.ID()); err != nil {
+		t.Fatal(err)
+	}
+	f.app.installCron(cron.New(cron.WithParser(cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow))))
+	if err := f.app.reconcileSchedules(ctx, false); err != nil {
+		t.Fatalf("initial healthy reconciliation = %v", err)
+	}
+	lastKnownGood := f.app.entries[f.jobA.ID]
+	corrupt, err := f.db.Tenant(f.a).CreateJob(ctx, lifecycleJob("corrupt-without-schedule"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.DB.ExecContext(ctx, `UPDATE jobs SET definition_json=? WHERE id IN (?,?) AND tenant_id=?`, []byte(`{"name":42}`), f.jobA.ID, corrupt.ID, f.a.ID()); err != nil {
+		t.Fatal(err)
+	}
+	err = f.app.reconcileSchedules(ctx, false)
+	if err == nil || !strings.Contains(err.Error(), f.jobA.ID) || !strings.Contains(err.Error(), corrupt.ID) || strings.Contains(err.Error(), `{"name":42}`) {
+		t.Fatalf("schedule reconciliation error = %v; want the affected job ID", err)
+	}
+	if f.app.entries[f.jobA.ID] != lastKnownGood {
+		t.Fatalf("unreadable job entry = %d, want its last-known-good entry %d", f.app.entries[f.jobA.ID], lastKnownGood)
+	}
+	if _, exists := f.app.entries[corrupt.ID]; exists {
+		t.Fatal("an unreadable job without a last-known-good schedule was installed")
+	}
+	if _, exists := f.app.entries[f.jobB.ID]; !exists {
+		t.Fatal("the healthy job in the other unit was not scheduled")
+	}
+	if _, exists := f.app.entries[archived.ID]; exists {
+		t.Fatal("an archived unreadable job was scheduled")
+	}
+
+	added, err := f.db.Tenant(f.b).CreateJob(ctx, lifecycleJob("healthy-added"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.app.reconcileSchedules(ctx, false); err == nil {
+		t.Fatal("the remaining unreadable active job was not reported")
+	}
+	if _, exists := f.app.entries[added.ID]; !exists {
+		t.Fatal("a healthy job was not installed while another definition was unreadable")
+	}
+
+	goodDefinition, err := json.Marshal(f.jobA.Job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	corruptDefinition, err := json.Marshal(corrupt.Job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.DB.ExecContext(ctx, `UPDATE jobs SET definition_json=CASE id WHEN ? THEN ? ELSE ? END WHERE id IN (?,?) AND tenant_id=?`, f.jobA.ID, goodDefinition, corruptDefinition, f.jobA.ID, corrupt.ID, f.a.ID()); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.app.reconcileSchedules(ctx, false); err != nil {
+		t.Fatalf("reconciliation after repairing the job = %v", err)
+	}
+	if _, exists := f.app.entries[f.jobA.ID]; !exists {
+		t.Fatal("the repaired job was not scheduled on retry")
+	}
+}
+
+func TestManagedSchedulerInstallsEntriesForEachNewCronInstance(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newTwoTenants(t, schedulerFake{}, lifecycleJob)
+	parser := cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
+	first := cron.New(cron.WithParser(parser))
+	f.app.installCron(first)
+	if err := f.app.reconcileSchedules(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Entries()) != 2 {
+		t.Fatalf("first cron entries = %d, want both tenants", len(first.Entries()))
+	}
+
+	second := cron.New(cron.WithParser(parser))
+	f.app.installCron(second)
+	if len(f.app.entries) != 0 || len(f.app.scheduleSpecs) != 0 {
+		t.Fatalf("entry cache survived cron replacement: entries=%v specs=%v", f.app.entries, f.app.scheduleSpecs)
+	}
+	if err := f.app.reconcileSchedules(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(second.Entries()) != 2 || len(f.app.entries) != 2 {
+		t.Fatalf("second cron entries=%d cache=%d; want both tenants", len(second.Entries()), len(f.app.entries))
+	}
+	if _, owned := f.app.BeginRun(ctx); !owned {
+		t.Fatal("the application run was already active")
+	}
+	defer f.app.StopRun()
+	f.fireSchedule(t, f.jobB.ID)
+	scans, err := f.db.Tenant(f.b).ListJobScans(ctx, f.jobB.ID, 10)
+	if err != nil || len(scans) != 1 {
+		t.Fatalf("the second cron callback did not run tenant B's job: scans=%v err=%v", scans, err)
+	}
+}
+
+func TestManagedSchedulerPreservesEntriesWhenScheduleReadsFail(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newTwoTenants(t, schedulerFake{}, lifecycleJob)
+	c := cron.New(cron.WithParser(cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)))
+	f.app.installCron(c)
+	if err := f.app.reconcileSchedules(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	entryA, entryB := f.app.entries[f.jobA.ID], f.app.entries[f.jobB.ID]
+	if entryA == 0 || entryB == 0 {
+		t.Fatalf("initial scheduled entries = %v; want both tenants", f.app.entries)
+	}
+	if err := f.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.app.reconcileSchedules(ctx, false); err == nil {
+		t.Fatal("reconciliation succeeded after every schedule read failed")
+	}
+	if f.app.entries[f.jobA.ID] != entryA || f.app.entries[f.jobB.ID] != entryB || len(c.Entries()) != 2 {
+		t.Fatalf("schedule read failure changed the active entries: cache=%v cron=%v", f.app.entries, c.Entries())
+	}
+}
+
 func TestManagedSchedulerRejectsInvalidDesiredSetWithoutUnscheduling(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1131,7 +1261,7 @@ func TestManagedSchedulerRejectsInvalidDesiredSetWithoutUnscheduling(t *testing.
 		t.Fatal(err)
 	}
 	c := cron.New(cron.WithParser(cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)))
-	a.cron = c
+	a.installCron(c)
 	job := config.NormalizeJob(config.Job{Name: "stable", Schedule: "0 * * * *", Timezone: "UTC", Targets: []string{"127.0.0.1"}, TCP: &config.Protocol{Ports: "1", Mode: "connect"}, Timeout: config.Duration(time.Minute), Timing: "balanced"})
 	record, err := defaultTenant(s).CreateJobWithEnabled(ctx, job, true)
 	if err != nil {

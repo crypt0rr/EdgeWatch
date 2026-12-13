@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -152,6 +153,103 @@ func TestScheduledBackupsRotateOnlyTheirOwnFiles(t *testing.T) {
 	}
 }
 
+func TestScheduledBackupRotationKeepsLatestWriteAfterClockRollback(t *testing.T) {
+	t.Parallel()
+	for _, keep := range []int{1, 2} {
+		t.Run(fmt.Sprintf("keep_%d", keep), func(t *testing.T) {
+			a, dir, now := backupTestApp(t, keep, nil)
+			ctx := context.Background()
+			*now = time.Date(2026, 10, 4, 3, 0, 0, 0, time.UTC)
+			status := a.runScheduledBackup(ctx, a.Config.Backup, BackupStatus{})
+			previous := status.LastBackup
+			if previous == "" {
+				t.Fatal("the first backup was not recorded")
+			}
+			if keep == 2 {
+				for _, stamp := range []string{"20261005T030000Z", "20261006T030000Z"} {
+					writeBackupTestFile(t, filepath.Join(dir, scheduledBackupPrefix+stamp+".db"), 0o600)
+				}
+			}
+			*now = time.Date(2026, 10, 3, 3, 0, 0, 0, time.UTC)
+			status = a.runScheduledBackup(ctx, a.Config.Backup, status)
+			if status.LastBackup != "edgewatch-scheduled-20261003T030000Z.db" {
+				t.Fatalf("latest backup status = %q", status.LastBackup)
+			}
+			reader, err := store.OpenReadOnlyExisting(filepath.Join(dir, status.LastBackup))
+			if err != nil {
+				t.Fatalf("status names a missing backup after rotation: %v", err)
+			}
+			if _, err := reader.Verify(ctx); err != nil {
+				t.Fatalf("latest backup did not verify: %v", err)
+			}
+			_ = reader.Close()
+			if _, err := os.Stat(filepath.Join(dir, previous)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("older backup remains after rotation: %v", err)
+			}
+			var owned []string
+			for _, name := range directoryNames(t, dir) {
+				if scheduledBackupName.MatchString(name) {
+					owned = append(owned, name)
+				}
+			}
+			if len(owned) != keep {
+				t.Fatalf("scheduled backups = %v, want exactly %d", owned, keep)
+			}
+			if keep == 2 && !slices.Contains(owned, "edgewatch-scheduled-20261006T030000Z.db") {
+				t.Fatalf("newest older backup was not retained: %v", owned)
+			}
+		})
+	}
+}
+
+func TestScheduledBackupRetentionSkipsRemovalWithoutProtectedFile(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		protectedMode os.FileMode
+	}{
+		{name: "missing"},
+		{name: "ineligible mode", protectedMode: 0o644},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			old := "edgewatch-scheduled-20260101T000000Z.db"
+			protected := "edgewatch-scheduled-20260102T000000Z.db"
+			writeBackupTestFile(t, filepath.Join(dir, old), 0o600)
+			if test.protectedMode != 0 {
+				writeBackupTestFile(t, filepath.Join(dir, protected), test.protectedMode)
+			}
+			if _, err := pruneScheduledBackups(dir, 1, protected); !errors.Is(err, errScheduledBackupNotEligible) {
+				t.Fatalf("retention error = %v; want an ineligible protected backup", err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, old)); err != nil {
+				t.Fatalf("retention removed an existing backup without a protected replacement: %v", err)
+			}
+		})
+	}
+}
+
+func TestScheduledBackupReportsFailureWhenVerifiedCopyIsNotEligibleForRetention(t *testing.T) {
+	t.Parallel()
+	a, dir, now := backupTestApp(t, 1, nil)
+	ctx := context.Background()
+	previous := a.runScheduledBackup(ctx, a.Config.Backup, BackupStatus{})
+	if previous.LastBackup == "" {
+		t.Fatal("first scheduled backup was not recorded")
+	}
+	*now = now.Add(-time.Hour)
+	a.scheduledBackupPruner = func(dir string, keep int, _ string) ([]string, error) {
+		return pruneScheduledBackups(dir, keep, "edgewatch-scheduled-20990101T000000Z.db")
+	}
+
+	status := a.runScheduledBackup(ctx, a.Config.Backup, previous)
+	if status.LastBackup != previous.LastBackup || !status.LastSuccessAt.Equal(previous.LastSuccessAt) || status.ConsecutiveFailures != 1 || status.LastFailureAt.IsZero() || !strings.Contains(status.LastError, "new scheduled backup is not an eligible regular backup") {
+		t.Fatalf("status after missing protected backup = %+v; want prior success plus a failure", status)
+	}
+	if _, err := os.Stat(filepath.Join(dir, previous.LastBackup)); err != nil {
+		t.Fatalf("prior verified backup was removed: %v", err)
+	}
+}
+
 // A failed backup is recorded with its reason and counted, removes no older
 // backup, and is reported as a warning until a backup succeeds again. A
 // backup that the daemon's shutdown interrupts records nothing.
@@ -163,10 +261,17 @@ func TestScheduledBackupFailuresAreRecordedUntilABackupSucceeds(t *testing.T) {
 	missing := settings
 	missing.Directory = filepath.Join(dir, "missing")
 	older := filepath.Join(dir, "edgewatch-scheduled-20200101T000000Z.db")
+	newer := filepath.Join(dir, "edgewatch-scheduled-20200102T000000Z.db")
 	writeBackupTestFile(t, older, 0o600)
+	writeBackupTestFile(t, newer, 0o600)
 
 	ctx := context.Background()
 	status := a.runScheduledBackup(ctx, missing, BackupStatus{})
+	for _, path := range []string{older, newer} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("failed backup removed an earlier copy %s: %v", path, err)
+		}
+	}
 	*now = now.Add(time.Hour)
 	status = a.runScheduledBackup(ctx, missing, status)
 	if status.ConsecutiveFailures != 2 || !status.LastFailureAt.Equal(*now) || !strings.Contains(status.LastError, "output directory") || status.LastBackup != "" {
@@ -436,12 +541,12 @@ func TestBoundedBackupErrorIsOneShortLine(t *testing.T) {
 
 func TestPruneScheduledBackupsReportsAMissingDirectory(t *testing.T) {
 	t.Parallel()
-	if _, err := pruneScheduledBackups(filepath.Join(t.TempDir(), "missing"), 1); err == nil {
+	if _, err := pruneScheduledBackups(filepath.Join(t.TempDir(), "missing"), 1, ""); err == nil {
 		t.Fatal("pruning a missing directory succeeded")
 	}
 	dir := t.TempDir()
 	writeBackupTestFile(t, filepath.Join(dir, "edgewatch-scheduled-20200101T000000Z.db"), 0o600)
-	if removed, err := pruneScheduledBackups(dir, 1); err != nil || removed != nil {
+	if removed, err := pruneScheduledBackups(dir, 1, ""); err != nil || removed != nil {
 		t.Fatalf("pruning within keep = %v, %v", removed, err)
 	}
 }

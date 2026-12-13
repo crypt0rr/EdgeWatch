@@ -27,26 +27,35 @@ export function storageSnapshot(caches, artifacts, runs, now = Date.now(), thres
 }
 
 export function main(args = process.argv.slice(2), api = githubAPI) {
-  const [repository, threshold = '8192'] = args
-  if (args.length > 2 || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository ?? '') ||
+  const [repository, threshold = '8192', runPageLimit = '10'] = args
+  if (args.length > 3 || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository ?? '') ||
       repository.split('/').some(part => part === '.' || part === '..') ||
-      !Number.isFinite(Number(threshold)) || Number(threshold) <= 0) {
-    throw new Error('Usage: node scripts/actions-storage.mjs OWNER/REPO [cleanup-threshold-MiB]')
+      !Number.isFinite(Number(threshold)) || Number(threshold) <= 0 ||
+      !/^(0|[1-9]\d*)$/.test(runPageLimit) || Number(runPageLimit) > 1000) {
+    throw new Error('Usage: node scripts/actions-storage.mjs OWNER/REPO [cleanup-threshold-MiB] [workflow-run-page-limit (0-1000)]')
   }
   const caches = readPages(repository, 'caches', api)
   const artifacts = readPages(repository, 'artifacts', api)
   const runs = {}
   const pending = new Set(artifacts.map(row => row.workflow_run?.id).filter(Boolean))
+  let pagesRead = 0
+  let exhaustedPages = false
   // Bulk pages avoid one API call per artifact/run on busy repositories.
-  for (let page = 1; pending.size; page++) {
+  for (let page = 1; pending.size && page <= Number(runPageLimit); page++) {
     const batch = api(`/repos/${repository}/actions/runs?per_page=100&page=${page}`, false).workflow_runs
+    pagesRead++
     for (const run of batch) {
       if (pending.delete(run.id)) runs[run.id] = { event: run.event }
     }
-    if (batch.length < 100) break
+    if (batch.length < 100) {
+      exhaustedPages = true
+      break
+    }
   }
   const report = storageSnapshot(caches, artifacts, runs, Date.now(), Number(threshold))
-  process.stdout.write(`${JSON.stringify({ repository, ...report }, null, 2)}\n`)
+  process.stdout.write(`${JSON.stringify({ repository, ...report, runMetadata: {
+    pagesRead, complete: pending.size === 0 || exhaustedPages,
+  } }, null, 2)}\n`)
 }
 
 function githubAPI(endpoint, paginate) {

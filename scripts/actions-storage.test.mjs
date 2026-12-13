@@ -29,7 +29,7 @@ test('distinguishes storage types and PR/main runs, with sizes, age, and a confi
 })
 
 test('rejects invalid input before contacting GitHub', () => {
-  for (const args of [[], ['../bad'], ['owner/repo', '0'], ['owner/repo', 'NaN'], ['owner/repo', '1', 'extra']]) {
+  for (const args of [[], ['../bad'], ['owner/repo', '0'], ['owner/repo', 'NaN'], ['owner/repo', '1', '1.5'], ['owner/repo', '1', '1001'], ['owner/repo', '1', 'extra'], ['owner/repo', '1', '1', 'extra']]) {
     assert.throws(() => main(args, () => { throw Error('must not call') }), /Usage:/)
   }
 })
@@ -55,6 +55,7 @@ test('CLI resolves run metadata in bulk and emits the complete report', () => {
   assert.equal(report.artifactBytes, 40)
   assert.equal(report.rows.length, 2)
   assert.ok(report.rows.every(row => row.event === 'push' && row.ref === 'main'))
+  assert.deepEqual(report.runMetadata, { pagesRead: 1, complete: true })
 })
 
 test('run lookup continues onto later pages and leaves deleted runs unknown', () => {
@@ -72,5 +73,46 @@ test('run lookup continues onto later pages and leaves deleted runs unknown', ()
     })
   } finally { process.stdout.write = original }
   assert.equal(calls.length, 4)
-  assert.deepEqual(JSON.parse(output.join('')).rows.map(row => row.event), ['pull_request', 'unknown'])
+  const report = JSON.parse(output.join(''))
+  assert.deepEqual(report.rows.map(row => row.event), ['pull_request', 'unknown'])
+  assert.deepEqual(report.runMetadata, { pagesRead: 2, complete: true })
+})
+
+test('bounds run metadata pagination at two pages and marks rows incomplete', () => {
+  const calls = []
+  const output = []
+  const original = process.stdout.write
+  process.stdout.write = value => { output.push(value); return true }
+  try {
+    main(['owner/repo', '8192', '2'], path => {
+      calls.push(path)
+      if (path.includes('/caches?')) return [{ actions_caches: [] }]
+      if (path.includes('/artifacts?')) return [{ artifacts: [{ id: 1, name: 'coverage', size_in_bytes: 20, created_at: '2026-11-01T00:00:00Z', workflow_run: { id: 999 } }] }]
+      return { workflow_runs: Array.from({ length: 100 }, (_, id) => ({ id, event: 'push' })) }
+    })
+  } finally { process.stdout.write = original }
+  const report = JSON.parse(output.join(''))
+  assert.equal(calls.filter(path => path.includes('/runs?')).length, 2)
+  assert.equal(report.rows[0].event, 'unknown')
+  assert.deepEqual(report.runMetadata, { pagesRead: 2, complete: false })
+})
+
+test('zero run metadata pages reports totals without lookup requests', () => {
+  const calls = []
+  const output = []
+  const original = process.stdout.write
+  process.stdout.write = value => { output.push(value); return true }
+  try {
+    main(['owner/repo', '8192', '0'], path => {
+      calls.push(path)
+      if (path.includes('/caches?')) return [{ actions_caches: [] }]
+      if (path.includes('/artifacts?')) return [{ artifacts: [{ id: 1, name: 'coverage', size_in_bytes: 20, created_at: '2026-11-01T00:00:00Z', workflow_run: { id: 999 } }] }]
+      throw new Error('totals-only mode must not read run metadata')
+    })
+  } finally { process.stdout.write = original }
+  const report = JSON.parse(output.join(''))
+  assert.equal(report.artifactBytes, 20)
+  assert.equal(report.rows[0].event, 'unknown')
+  assert.deepEqual(report.runMetadata, { pagesRead: 0, complete: false })
+  assert.equal(calls.filter(path => path.includes('/runs?')).length, 0)
 })

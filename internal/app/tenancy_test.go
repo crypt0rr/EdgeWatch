@@ -99,9 +99,7 @@ func newTwoTenants(t *testing.T, sc Scanner, job func(name string) config.Job) t
 // started; the test waits for it with a.wg.
 func (f twoTenants) startSchedules(t *testing.T, ctx context.Context) {
 	t.Helper()
-	f.app.scheduleMu.Lock()
-	f.app.cron = cron.New(cron.WithParser(cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)))
-	f.app.scheduleMu.Unlock()
+	f.app.installCron(cron.New(cron.WithParser(cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow))))
 	if err := f.app.reconcileSchedules(ctx, true); err != nil {
 		t.Fatal(err)
 	}

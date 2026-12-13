@@ -266,6 +266,59 @@ func (ts *TenantStore) ListJobs(ctx context.Context, includeArchived bool) ([]Jo
 	return out, rows.Err()
 }
 
+// JobDecodeError identifies an enabled, unarchived job whose stored
+// definition could not be decoded. The scheduler can preserve that job's
+// last-known-good entry while continuing to reconcile other jobs.
+type JobDecodeError struct {
+	ID  string
+	Err error
+}
+
+func (e JobDecodeError) Error() string {
+	return fmt.Sprintf("job %s has an unreadable stored definition", e.ID)
+}
+
+func (e JobDecodeError) Unwrap() error { return e.Err }
+
+// ListSchedulableJobs returns enabled, unarchived jobs and any per-row
+// definition decode errors. Database and row iteration errors abort the
+// complete result so callers can retain the current schedule.
+func (ts *TenantStore) ListSchedulableJobs(ctx context.Context) ([]JobRecord, []JobDecodeError, error) {
+	if err := ts.ready(); err != nil {
+		return nil, nil, err
+	}
+	query := "SELECT " + jobRecordColumns + " FROM jobs WHERE tenant_id=? AND enabled=1 AND archived=0 AND NOT EXISTS (SELECT 1 FROM job_history_purges AS purge WHERE purge.tenant_id=jobs.tenant_id AND purge.job_id=jobs.id) ORDER BY name,id"
+	rows, err := ts.store.reader().QueryContext(ctx, query, ts.scope.id)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	var records []JobRecord
+	var decodeErrors []JobDecodeError
+	for rows.Next() {
+		var record JobRecord
+		var raw []byte
+		var enabled, archived int
+		var created, updated string
+		if err := rows.Scan(&record.ID, &record.TenantID, &record.Job.Name, &raw, &enabled, &archived, &record.Revision, &created, &updated); err != nil {
+			return nil, nil, err
+		}
+		job, err := unmarshalJob(raw)
+		if err != nil {
+			decodeErrors = append(decodeErrors, JobDecodeError{ID: record.ID, Err: err})
+			continue
+		}
+		record.Job = job
+		record.Enabled, record.Archived = enabled != 0, archived != 0
+		record.CreatedAt, record.UpdatedAt = scanTime(created), scanTime(updated)
+		records = append(records, record)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	return records, decodeErrors, nil
+}
+
 // UpdateJob uses optimistic concurrency. The returned bool reports whether
 // the security hash changed and therefore requires rebaseline confirmation.
 func (ts *TenantStore) UpdateJob(ctx context.Context, id string, expectedRevision int64, job config.Job, enabled, archived, confirmRebaseline bool) (JobRecord, bool, error) {

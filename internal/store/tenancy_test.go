@@ -179,6 +179,23 @@ var tenantStoreLeakCases = map[string]tenantLeakCase{
 			t.Errorf("missing job name: %v", err)
 		}
 	}},
+	"ListSchedulableJobs": {run: func(t *testing.T, f tenantFixture) {
+		ctx := context.Background()
+		badDefinition := []byte(`{"name":42}`)
+		for _, id := range []string{f.jobA, f.archivedA} {
+			if _, err := f.store.DB.ExecContext(ctx, `UPDATE jobs SET definition_json=? WHERE id=? AND tenant_id=?`, badDefinition, id, f.a.ID()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		records, decodeErrors, err := f.store.Tenant(f.b).ListSchedulableJobs(ctx)
+		if err != nil || len(decodeErrors) != 0 || !reflect.DeepEqual(jobIDs(records), []string{f.jobB}) {
+			t.Fatalf("tenant B schedulable jobs = %v, decode errors %v, err %v", jobIDs(records), decodeErrors, err)
+		}
+		records, decodeErrors, err = f.store.Tenant(f.a).ListSchedulableJobs(ctx)
+		if err != nil || len(records) != 0 || len(decodeErrors) != 1 || decodeErrors[0].ID != f.jobA {
+			t.Fatalf("tenant A schedulable jobs = %v, decode errors %v, err %v", jobIDs(records), decodeErrors, err)
+		}
+	}},
 	"ListJobs": {run: func(t *testing.T, f tenantFixture) {
 		ctx := context.Background()
 		for _, check := range []struct {

@@ -109,6 +109,8 @@ const knownGlobals: Record<string, readonly string[]> = {
   TypeError: [],
   URL: [],
   URLSearchParams: [],
+  WeakMap: ['get', 'set'],
+  WeakSet: ['add', 'has'],
   clearTimeout: [],
   crypto: ['randomUUID'],
   decodeURIComponent: [],

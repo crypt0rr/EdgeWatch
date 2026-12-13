@@ -347,13 +347,15 @@ func TestMetricsReportDeploymentAggregatesOnly(t *testing.T) {
 func TestMetricsReportUnknownBackupStatusWhenEnabled(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name       string
-		statusFile string
-		enabled    bool
-		want       string
+		name         string
+		statusFile   string
+		enabled      bool
+		scheduleOnly bool
+		want         string
 	}{
 		{name: "missing", enabled: true, want: "edgewatch_backup_status_known 0"},
 		{name: "unreadable", statusFile: "{", enabled: true, want: "edgewatch_backup_status_known 0"},
+		{name: "before first scheduled backup", enabled: true, scheduleOnly: true, want: "edgewatch_backup_status_known 0"},
 		{name: "disabled", want: ""},
 	} {
 		test := test
@@ -363,6 +365,23 @@ func TestMetricsReportUnknownBackupStatusWhenEnabled(t *testing.T) {
 			server.configureMetrics(config.WebMetrics{Enabled: true, TokenFile: writeMetricsToken(t, metricsTestToken, 0o400)})
 			if test.enabled {
 				server.App.Config.Backup.Directory = t.TempDir()
+				if test.scheduleOnly {
+					server.App.Config.Backup.Schedule = "0 3 * * *"
+					server.App.Config.Backup.Keep = 7
+					status := app.BackupStatus{
+						Directory: server.App.Config.Backup.Directory,
+						Schedule:  server.App.Config.Backup.Schedule,
+						Keep:      server.App.Config.Backup.Keep,
+						NextRunAt: time.Now().UTC().Add(time.Hour),
+					}
+					raw, err := json.Marshal(status)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(app.BackupStatusPath(db.Path), raw, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
 				if test.statusFile != "" {
 					if err := os.WriteFile(app.BackupStatusPath(db.Path), []byte(test.statusFile), 0o600); err != nil {
 						t.Fatal(err)
@@ -381,6 +400,9 @@ func TestMetricsReportUnknownBackupStatusWhenEnabled(t *testing.T) {
 			}
 			if strings.Contains(body, "edgewatch_backup_consecutive_failures") {
 				t.Fatalf("unknown backup status exported a failure count:\n%s", body)
+			}
+			if test.scheduleOnly && strings.Contains(body, "edgewatch_backup_last_success_timestamp_seconds") {
+				t.Fatalf("pre-run backup status exported a success timestamp:\n%s", body)
 			}
 		})
 	}

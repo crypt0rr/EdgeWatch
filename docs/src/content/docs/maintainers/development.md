@@ -459,9 +459,11 @@ change, and then runs every later migration.
 The guided setup and advanced editor share `src/hooks/useDraftNavigation.ts`.
 It intercepts internal links, browser history changes, and page unloads while
 a draft is dirty or saving. Each page owns its draft, discard dialog, permitted
-creation paths, and destination state. Canceling a browser Back keeps the
-restored history entry and draft; confirming repeats Back. Keep both page
-regressions and the shared hook tests when changing this protocol.
+creation paths, and destination state. Canceling browser Back or Forward keeps
+the restored history entry and draft; confirming repeats the original
+traversal. Entries without a React Router history index use a conservative
+URL-and-state fallback. Keep both page regressions and the shared hook tests
+when changing this protocol.
 
 ## Actions storage usage
 
@@ -482,11 +484,16 @@ The snapshot contains branch names; keep it outside version control.
 
 The optional threshold is a local cleanup signal in MiB (default 8192), not
 GitHub's billing quota: caches and artifacts have distinct storage policies.
-`cleanupSuggested` compares their combined reported bytes with that threshold.
-Inspect `cacheBytes`, `artifactBytes`, and individual rows before cleanup;
-expired artifacts may still appear in the API. Choose a threshold suitable for
-the account. Prioritize old PR caches and expired or superseded diagnostics,
-and retain current run coverage needed for debugging. Record before/after
-snapshots when cleaning up or changing retention. Existing CI retention stays
-at one day for intermediate coverage and 14 days for final diagnostics; release
-candidate retention and the release's cache-free build remain unchanged.
+The optional third argument bounds workflow-run metadata lookup to 10 pages by
+default (the accepted range is 0–1000); `0` skips those requests and reports storage totals only. The output's
+`runMetadata.pagesRead` and `runMetadata.complete` say whether the lookup budget
+covered the available runs. Rows whose workflow metadata was not read have an
+`unknown` event. `cleanupSuggested` compares combined reported bytes with the
+threshold. Inspect `cacheBytes`, `artifactBytes`, and individual rows before
+cleanup; expired artifacts may still appear in the API. Choose a threshold
+suitable for the account. Prioritize old PR caches and expired or superseded
+diagnostics, and retain current run coverage needed for debugging. Record
+before/after snapshots when cleaning up or changing retention. Existing CI
+retention stays at one day for intermediate coverage and 14 days for final
+diagnostics; release candidate retention and the release's cache-free build
+remain unchanged.

@@ -5,6 +5,7 @@ import { act } from 'react'
 import { BrowserRouter, Link, Route, Routes, useLocation } from 'react-router-dom'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { installPopStateGuardDispatcher } from '../hooks/useDraftNavigation'
 import { APIError, BUILTIN_NAABU_PROFILE_ID, createJob, getJob, getSession, listNotificationDestinations, listScannerProfiles, scannerCapabilities, scheduleSuggestion, updateJob } from '../api'
 import { createTestClient, renderWithProviders, defaultUnitScope } from '../test/test-utils'
 import { setDisplayTimeZone } from '../format'
@@ -488,6 +489,7 @@ describe('job editor workflow coverage', () => {
   })
 
   it('guards browser Back, keeps the draft on cancel, and completes Back on discard', async () => {
+    installPopStateGuardDispatcher(window.history)
     window.history.replaceState({ usr: null, key: 'jobs', idx: 0 }, '', '/jobs')
     window.history.pushState({ usr: null, key: 'job-new', idx: 1 }, '', '/jobs/new')
     const client = createTestClient()
@@ -500,10 +502,11 @@ describe('job editor workflow coverage', () => {
 
     window.history.back()
     let discardDialog = await screen.findByRole('dialog', { name: 'Discard unsaved changes?' })
-    expect(window.location.pathname).toBe('/jobs/new')
+    await waitFor(() => expect(window.location.pathname).toBe('/jobs/new'))
     fireEvent.click(within(discardDialog).getByRole('button', { name: 'Cancel' }))
     expect(screen.getByLabelText('Job name')).toHaveValue('Keep this draft')
 
+    await waitFor(() => expect(window.location.pathname).toBe('/jobs/new'))
     window.history.back()
     discardDialog = await screen.findByRole('dialog', { name: 'Discard unsaved changes?' })
     fireEvent.click(within(discardDialog).getByRole('button', { name: 'Discard changes' }))

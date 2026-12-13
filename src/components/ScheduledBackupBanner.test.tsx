@@ -13,6 +13,15 @@ describe('ScheduledBackupBanner', () => {
     expect(container).toBeEmptyDOMElement()
   })
 
+  it('shows when the first scheduled backup is due without claiming it succeeded', () => {
+    render(<ScheduledBackupBanner backups={{ directory: '/backups', schedule: '0 3 * * *', keep: 7, next_run_at: '2026-10-02T03:00:00Z', consecutive_failures: 0 }} />)
+    const notice = screen.getByRole('status')
+    expect(notice).toHaveTextContent('No scheduled backup has succeeded yet.')
+    expect(notice).toHaveTextContent('The first attempt is scheduled for')
+    expect(notice).toHaveTextContent('Confirm that it completes before relying on this directory for recovery.')
+    expect(notice).not.toHaveTextContent('Scheduled backups are failing.')
+  })
+
   it('names the failure, its reason, and the newest good backup', () => {
     render(<ScheduledBackupBanner backups={{ ...healthy, consecutive_failures: 1, last_failure_at: '2026-10-02T03:00:00Z', last_error: 'output directory: no space left on device' }} />)
     const banner = screen.getByRole('status')

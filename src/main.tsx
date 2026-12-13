@@ -17,6 +17,7 @@ import { Activity as ActivityPage } from './pages/Activity'
 import { JobEditor } from './pages/JobEditor'
 import { MonitorSetup } from './pages/MonitorSetup'
 import { JobCreationDraftProvider } from './job-creation-draft'
+import { installPopStateGuardDispatcher } from './hooks/useDraftNavigation'
 import { useJobListState } from './job-list-state'
 import { JobDetail } from './pages/JobDetail'
 import { Activate, activationTokenFromLocation, Login, Setup, SignedInActivation, signInReturnPath } from './pages/Auth'
@@ -753,4 +754,7 @@ function Loading() { return <div className="loading"><span className="spinner" /
 function Empty({ icon, title, body, action }: { icon?: React.ReactNode; title: string; body: string; action?: React.ReactNode }) { return <div className="empty"><div className="empty-icon">{icon ?? <Boxes size={23} />}</div><h2>{title}</h2><p>{body}</p>{action}</div> }
 
 const rootElement = document.getElementById('root')
-if (rootElement) createRoot(rootElement).render(<StrictMode><QueryClientProvider client={queryClient}><App /></QueryClientProvider></StrictMode>)
+if (rootElement) {
+  installPopStateGuardDispatcher(window.history)
+  createRoot(rootElement).render(<StrictMode><QueryClientProvider client={queryClient}><App /></QueryClientProvider></StrictMode>)
+}

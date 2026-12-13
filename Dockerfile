@@ -20,8 +20,8 @@ RUN if [ "$PREBUILT_FRONTEND" = "1" ]; then \
     fi
 
 FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS naabu
-ARG NAABU_VERSION=v2.7.0
-ARG NAABU_COMMIT=041b70fd396e95b5ed2c19f879c18247078243bc
+ARG NAABU_VERSION=v2.8.0
+ARG NAABU_COMMIT=aab9daa290b5ffe992206c8ad0c9b99ffa5487bf
 ARG NAABU_X_NET_VERSION=v0.65.0
 ARG NAABU_GOLDMARK_VERSION=v1.8.7
 ARG NAABU_COMPRESS_VERSION=v1.20.5
@@ -39,7 +39,7 @@ RUN git init . \
     && git fetch --depth 1 origin refs/tags/${NAABU_VERSION}:refs/tags/${NAABU_VERSION} \
     && test "$(git rev-parse ${NAABU_VERSION}^{commit})" = "${NAABU_COMMIT}" \
     && git checkout --detach ${NAABU_COMMIT}
-# Naabu v2.7.0 pins older x/net, goldmark, compress, and brotli versions with
+# Naabu v2.8.0 pins older x/net, goldmark, compress, and brotli versions with
 # known advisories. Keep the scanner source pin while resolving those modules at
 # fixed releases; Go records the compatible module graph and checksums in this
 # build stage. The image scan checks the resulting binary on both architectures.

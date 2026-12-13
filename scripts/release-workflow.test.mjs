@@ -1918,7 +1918,7 @@ test('pull request title edits run a small independent check', () => {
   const titleActions = [...titleJob.matchAll(/^ {8}uses: ([^\s]+)/gm)].map(([, action]) => action)
   assert.deepEqual(titleActions, [
     'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
-    'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1',
+    'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce',
   ], 'the title job must use only pinned GitHub-maintained actions')
   assert.match(titleJob, /^ {10}persist-credentials: false$/m)
   assert.match(titleJob, /^ {10}package-manager-cache: false$/m)

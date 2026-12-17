@@ -506,9 +506,10 @@ describe('job editor workflow coverage', () => {
     fireEvent.click(within(discardDialog).getByRole('button', { name: 'Cancel' }))
     expect(screen.getByLabelText('Job name')).toHaveValue('Keep this draft')
 
-    await waitFor(() => expect(window.location.pathname).toBe('/jobs/new'))
     window.history.back()
     discardDialog = await screen.findByRole('dialog', { name: 'Discard unsaved changes?' })
+    // The dialog can render before the guard finishes reversing Back.
+    await waitFor(() => expect(window.location.pathname).toBe('/jobs/new'))
     fireEvent.click(within(discardDialog).getByRole('button', { name: 'Discard changes' }))
     await waitFor(() => expect(screen.getByText('Jobs list')).toBeInTheDocument())
     expect(window.location.pathname).toBe('/jobs')

@@ -30,6 +30,7 @@ describe('useDraftNavigation', () => {
     expect(window.history.state).toEqual(state)
     act(() => window.history.back())
     await waitFor(() => expect(result.current.discardNavigation?.historyPop).toBe(true))
+    await waitFor(() => expect(window.location.pathname).toBe('/jobs/new'))
     act(() => result.current.confirmDiscard())
     await waitFor(() => expect(window.location.pathname).toBe('/jobs'))
     expect(window.history.state.usr).toEqual({ filter: 'active' })

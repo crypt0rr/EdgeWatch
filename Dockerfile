@@ -19,7 +19,7 @@ RUN if [ "$PREBUILT_FRONTEND" = "1" ]; then \
       npm run build; \
     fi
 
-FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS naabu
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.25@sha256:5f45016684b61f62471a0fb44e9f5db16a4583df2cd2897c8e601123415c124d AS naabu
 ARG NAABU_VERSION=v2.8.0
 ARG NAABU_COMMIT=aab9daa290b5ffe992206c8ad0c9b99ffa5487bf
 ARG NAABU_X_NET_VERSION=v0.65.0
@@ -67,7 +67,7 @@ RUN case "${TARGETARCH}" in \
     && interp="$(go run /tmp/interp.go /out/naabu)" \
     && if [ -n "${interp}" ] && [ "${interp}" != "${loader}" ]; then echo "naabu names ${interp}, not ${loader}" >&2; exit 1; fi
 
-FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.25@sha256:5f45016684b61f62471a0fb44e9f5db16a4583df2cd2897c8e601123415c124d AS build
 WORKDIR /src
 RUN apk add --no-cache ca-certificates=20261020-r0 git=2.56.1-r0
 COPY go.mod go.sum ./

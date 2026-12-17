@@ -2132,6 +2132,18 @@ test('every checkout leaves the job token out of the Git configuration', () => {
   assert.ok(checkouts >= 14, `expected every workflow job to check out, found ${checkouts}`)
 })
 
+test('both CI architectures use the Docker Hub mirror for daemon and BuildKit pulls', () => {
+  for (const name of ['container', 'arm64-sandbox']) {
+    const job = ciJobBlock(name)
+    const mirror = stepBlock(job, 'Configure Docker Hub mirror')
+    assert.match(mirror, /CI_RUNNER_ENVIRONMENT: \$\{\{ runner\.environment \}\}/)
+    assert.match(mirror, /run: \.\/scripts\/configure-ci-docker-mirror\.sh/)
+    assert.ok(job.indexOf(mirror) < job.indexOf('uses: docker/'), name)
+    const buildx = stepBlock(job, 'Set up Docker Buildx')
+    assert.match(buildx, /buildkitd-config-inline: \|\n +\[registry\."docker\.io"\]\n +mirrors = \["mirror\.gcr\.io"\]/)
+  }
+})
+
 const pinnedImage = (repository, tag) => new RegExp(`^docker\\.io/${repository.replace('/', '\\/')}:${tag}@sha256:[0-9a-f]{64}$`)
 
 // setup-qemu-action otherwise runs docker.io/tonistiigi/binfmt:latest

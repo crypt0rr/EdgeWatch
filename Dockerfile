@@ -88,7 +88,7 @@ RUN if [ "$PREBUILT_EDGEWATCH" = "1" ]; then \
     fi
 
 FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
-RUN apk add --no-cache busybox=1.38.0-r9 busybox-binsh=1.38.0-r9 ca-certificates=20261020-r0 gcompat=1.1.0-r5 libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 nmap=7.992-r0 nmap-scripts=7.992-r0 ssl_client=1.38.0-r9 tzdata=2026f-r0 zlib=1.4-r0 \
+RUN apk add --no-cache busybox=1.38.0-r13 busybox-binsh=1.38.0-r13 ca-certificates=20261020-r0 gcompat=1.1.0-r5 libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 nmap=7.992-r0 nmap-scripts=7.992-r0 ssl_client=1.38.0-r13 tzdata=2026f-r0 zlib=1.4-r0 \
     && mkdir -p /etc/edgewatch /var/lib/edgewatch /run/secrets \
     && chmod 0750 /etc/edgewatch /var/lib/edgewatch /run/secrets \
     && addgroup -S -g 65532 edgewatch-scanner \

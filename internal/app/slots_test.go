@@ -334,8 +334,10 @@ func TestSlotPoolIdleKeyDoesNotLoseItsTurn(t *testing.T) {
 		byKey[currentKey] = queue(currentKey)
 		waitForSlotWaiters(t, p, currentKey, 1)
 
-		select {
-		case gotC := <-c:
+		// Release grants the next slot before returning, but C's goroutine
+		// may not have sent its result yet. Check who holds the slot first.
+		if p.CapacitySnapshot().Keys["C"].InUse == 1 {
+			gotC := receiveSlot(t, c)
 			delete(pending, c)
 			if gotC.err != nil {
 				t.Fatalf("acquire C: %v", gotC.err)
@@ -343,7 +345,6 @@ func TestSlotPoolIdleKeyDoesNotLoseItsTurn(t *testing.T) {
 			gotC.release()
 			t.Logf("C was granted after %d competing releases", releaseCount)
 			return
-		default:
 		}
 
 		if currentKey == "L1" {

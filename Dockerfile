@@ -87,7 +87,7 @@ RUN if [ "$PREBUILT_EDGEWATCH" = "1" ]; then \
       CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/edgewatch ./cmd/edgewatch; \
     fi
 
-FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 RUN apk add --no-cache busybox=1.38.0-r13 busybox-binsh=1.38.0-r13 ca-certificates=20261020-r0 gcompat=1.1.0-r5 libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 nmap=7.992-r0 nmap-scripts=7.992-r0 ssl_client=1.38.0-r13 tzdata=2026f-r0 zlib=1.4-r0 \
     && mkdir -p /etc/edgewatch /var/lib/edgewatch /run/secrets \
     && chmod 0750 /etc/edgewatch /var/lib/edgewatch /run/secrets \

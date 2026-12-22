@@ -145,7 +145,8 @@ It follows stage inheritance, `COPY --from`, and `RUN --mount=from`. For every
 reachable stage, the test approves the exact ordered list of complete `RUN`
 instructions in the current Dockerfile. An added, removed, reordered,
 duplicated, or changed reachable `RUN` fails closed, even when its command does
-not mention npm. The test resolves the two reviewed release conditionals using
+not mention npm. The one accepted alternative is the runtime stage's
+[pins per architecture](#alpine-version-splits). The test resolves the two reviewed release conditionals using
 the build arguments from that image action and checks stage `ARG` defaults and
 values against their allowed forms. A reachable `ENV` or `SHELL`, a global
 `ARG`, or a dynamic base or stage dependency also fails closed. Triggered
@@ -165,7 +166,7 @@ The same checks keep dependency provenance current. Renovate reads the
 golangci-lint pin from `.golangci-lint-version` using GitHub Releases, and its
 Alpine package manager must match every Alpine minor version used by the
 Dockerfile. The workflow test parses continued `apk add` commands so every
-package stays version-pinned and Renovate-managed. It also compares the bundled
+package stays version-pinned and Renovate-managed, on both architectures. It also compares the bundled
 Naabu version and immutable commit in `THIRD_PARTY_LICENSES.md` with the
 Dockerfile arguments. The release manifest takes its GoReleaser version from
 the release workflow's canonical pin; an explicit `GORELEASER_VERSION` must
@@ -222,11 +223,91 @@ exports the image's filesystem without starting the image and fails when:
   Dockerfile's `apk add` line and add the package to the repology manager in
   `renovate.json`, which the workflow test requires for every pin. Accept a
   finding only after triage, with a narrow ignore rule and its reason in
-  `.grype.yaml`.
+  `.grype.yaml`. If Alpine has the fixed version for one architecture only,
+  follow [Alpine version splits](#alpine-version-splits).
 
 Grype ignores Go modules because govulncheck checks the Go binaries more
 precisely. `make vulncheck` checks EdgeWatch's own module and the standard
 library of the Go version that runs it.
+
+### Alpine version splits
+
+Alpine can publish an update for one architecture days before the other. Until
+the other build follows, no single version of the package is in both indexes.
+A pin to the new version cannot be installed on the platform that is behind.
+A pin to the old version keeps the fix from the other platform, and the
+vulnerability scan can then fail for every pull request.
+
+`./scripts/check-apk-pins.sh` recognizes this. For a pin that serves both
+architectures, it prints `split:` instead of `stale:`, lists the build in each
+index, and exits with status 1. Do not update such a pin to either version. If
+the new build is not urgent, wait until both indexes list it. Otherwise, pin
+the package per architecture for as long as the split lasts.
+
+#### Pin per architecture
+
+In the last stage of the Dockerfile, replace `RUN apk add --no-cache` with
+these lines, using the versions that the check lists. `amd64` is Alpine's
+x86_64, and `arm64` is its aarch64:
+
+```dockerfile
+ARG TARGETARCH
+RUN case "${TARGETARCH}" in \
+      amd64) set -- busybox=1.38.0-r13 busybox-binsh=1.38.0-r13 ssl_client=1.38.0-r13 ;; \
+      arm64) set -- busybox=1.38.0-r9 busybox-binsh=1.38.0-r9 ssl_client=1.38.0-r9 ;; \
+      *) echo "no apk pins for ${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+    && apk add --no-cache "$@"
+```
+
+After `"$@"`, keep the packages that did not split, and leave the rest of the
+`RUN` as it is. Both architectures name the same packages, in the order of the
+original line, and no package is named twice. Change nothing else in the form.
+Then run both checks that read it:
+
+- `./scripts/check-apk-pins.sh` compares each of these pins only with the index
+  of its own architecture;
+- `node --test scripts/release-workflow.test.mjs` accepts `ARG TARGETARCH` and
+  the `case` in the runtime stage only in this form.
+
+Both refuse another selector, an unknown or missing architecture, and an
+unpinned or repeated package. The build stages have no such form, because they
+run on the build platform and not on the target architecture. If one of their
+packages splits, wait until both indexes agree.
+
+Renovate reads the pins of both architectures, but it looks up one version per
+package. During the split it therefore proposes the same version for both.
+Leave that pull request open: CI cannot build it for the platform that is
+behind, and Renovate skips a version whose pull request you close.
+
+#### Ignore the finding on the platform that is behind
+
+The vulnerability scan can still fail for the platform that is behind, because
+a fixed package exists. Triage each finding first. If you accept it for the
+duration of the split, add a temporary rule to `.grype.yaml` for each CVE and
+package, as the example in that file shows. Limit the rule to the CVE ID, the
+package name, and the old version, so it cannot hide another CVE or a finding
+in the new build. Grype rules do not expire. Give the date and the condition
+for removal in the reason.
+
+A rule matches the version on both platforms. Until you publish a release with
+the new pins, it also hides the finding in the daily scan of the published
+image, so publish a patch release soon.
+
+#### Return to one pin
+
+The split is over when both indexes list the same version. The old pin is then
+stale, so the daily check fails and prints `note: the split of PACKAGE is
+over`. In one pull request:
+
+1. Restore the single `apk add` line with the version in the note, and remove
+   the `case` and `ARG TARGETARCH`.
+2. Remove the temporary rules from `.grype.yaml`.
+
+Then publish a patch release, which gives the fix to the platform that was
+behind. If you merged Renovate's update of the old pin instead, both
+architectures name the same version. The check then passes but still prints the
+note. Return to one pin in that case too.
 
 ### Scheduled checks
 
@@ -245,8 +326,9 @@ changes outside the repository, so it can fail without a new commit:
   Alpine branch keeps only the newest build of each package and removes the
   pinned build when it publishes an update. CI keeps passing because its image
   builds reuse a cached layer, but the release builds without a cache and
-  fails. When the check fails, update each stale pin to the version it lists;
-  Renovate proposes the same update once Repology lists it;
+  fails. When the check fails, update each `stale` pin to the version it lists;
+  Renovate proposes the same update once Repology lists it. For a `split` pin,
+  follow [Alpine version splits](#alpine-version-splits);
 - the vulnerability scan runs on both platforms of the published `latest`
   image, so a finding in the bundled Naabu or the Alpine packages that is
   published after a release fails the run. Fix or triage the finding as

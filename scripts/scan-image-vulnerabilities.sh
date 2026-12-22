@@ -9,7 +9,9 @@
 #   accepts it.
 # - Grype checks the Alpine packages of the image and fails on a
 #   vulnerability of high or critical severity that a newer package fixes,
-#   unless an ignore rule in .grype.yaml accepts it.
+#   unless an ignore rule in .grype.yaml accepts it. While Alpine has the
+#   fixed package for one architecture only, the other platform fails without
+#   a version to update to; .grype.yaml describes the temporary rules for it.
 # The image is never started. Its root filesystem is exported and scanned on
 # disk, and Grype runs from a digest-pinned image without capabilities, with
 # that filesystem mounted read-only. Set GRYPE_DB_CACHE_DIR to share Grype's

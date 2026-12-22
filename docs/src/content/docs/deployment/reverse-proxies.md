@@ -4,8 +4,11 @@ description: Configure HTTPS access, host validation, and trusted proxy headers.
 ---
 
 Keep EdgeWatch bound to loopback when exposing it through Tailscale Serve or a
-reverse proxy. Serve the public hostname over HTTPS and add the hostname that
-users open to `web.allowed_hosts`:
+reverse proxy on the Docker host. For a proxy in its own container, such as
+Traefik on a bridge network, see
+[A proxy in another container](#a-proxy-in-another-container). Serve the
+public hostname over HTTPS and add the hostname that users open to
+`web.allowed_hosts`:
 
 ```yaml
 web:
@@ -56,8 +59,124 @@ curl -i -H 'Host: edgewatch.example.ts.net:8443' \
 
 Both requests should return a successful response. If the direct request works
 but the request with the proxy `Host` returns `421`, correct
-`web.allowed_hosts`. The listener remains loopback-only; this setting approves
-the public name, not a new network bind address.
+`web.allowed_hosts`. This setting approves the public name, not a new network
+bind address.
+
+## A proxy in another container
+
+The bundled `compose.yaml` uses host networking, so a proxy on the Docker host
+reaches the loopback listener. A proxy in a container on a bridge network does
+not: the loopback address of EdgeWatch is not reachable from another container,
+and the proxy answers `502 Bad Gateway`. For such a proxy, let EdgeWatch listen
+on its container address and name the proxy as the only peer that may connect:
+
+```yaml
+web:
+  listen: 0.0.0.0:8080
+  allowed_peers:
+    - 172.30.0.2
+  trusted_proxies:
+    - 172.30.0.2
+  allowed_hosts:
+    - edgewatch.example.com
+```
+
+`web.allowed_peers` lists exact IP addresses, never networks or container
+names. EdgeWatch closes a connection from any other address before it reads
+from it, on every path, and logs the refused address at most once a minute.
+Loopback connections inside the container still work. EdgeWatch refuses to start
+on an address that is not loopback without `web.allowed_peers`, without
+`web.allowed_hosts`, with `web.forwarded_header: none`, or when
+`web.trusted_proxies` contains none of the peers, or `0.0.0.0/0` or `::/0`. It
+also refuses its own address in `web.allowed_peers`.
+
+In your copy of `compose.yaml`, replace `network_mode: host` with a network on
+which the proxy has a fixed address, and keep the other settings:
+
+```yaml
+services:
+  edgewatch:
+    networks:
+      - proxy
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.edgewatch.rule: Host(`edgewatch.example.com`)
+      traefik.http.routers.edgewatch.entrypoints: websecure
+      traefik.http.routers.edgewatch.tls: "true"
+      traefik.http.services.edgewatch.loadbalancer.server.port: "8080"
+
+  traefik:
+    # Your Traefik service, with a fixed address on the same network.
+    networks:
+      proxy:
+        ipv4_address: 172.30.0.2
+
+networks:
+  proxy:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+          gateway: 172.30.0.1
+          # Containers without a fixed address get one from this range, so
+          # none of them can get the address of the proxy.
+          ip_range: 172.30.0.128/25
+```
+
+If Traefik runs in its own Compose project, define the network there, with the
+same `ipam` settings and a fixed `name`, and start that project first. In the
+project of EdgeWatch, refer to the network by that name:
+
+```yaml
+networks:
+  proxy:
+    name: proxy
+    external: true
+```
+
+Before you use this setup:
+
+- Serve the console over HTTPS at the proxy. EdgeWatch marks the session cookie
+  `Secure` for every peer that is not loopback. Over plain HTTP the sign-in
+  succeeds, but the browser drops the cookie and shows the sign-in page again.
+- Do not publish the port of EdgeWatch itself. The proxy is the only way in.
+- Put only containers that you trust on the network. The connection from the
+  proxy to EdgeWatch is plain HTTP, and EdgeWatch recognizes the proxy by its
+  address alone.
+- Let the proxy overwrite `X-Forwarded-For`, as Traefik does by default. Traefik
+  passes the `Forwarded` header of a client on, so do not set
+  `web.forwarded_header: forwarded` with it.
+- List a container that is no proxy, such as Prometheus, in `web.allowed_peers`
+  only. It can then connect, and EdgeWatch ignores the client addresses that it
+  sends.
+- Scans leave through the container network. Targets outside it see the address
+  of the Docker host, and scans get no MAC addresses of hosts on your LAN. Jobs
+  can also reach the other containers on the network. To keep them and the
+  notification destinations of business units away from it, add the network to
+  `scanner.target_exclusions`, together with the
+  [default ranges](/reference/configuration/#defaults-and-limits).
+
+After the first sign-in from another computer, check its source address in the
+audit log. A sign-in on the Docker host itself, for example through an SSH
+tunnel, shows the gateway on a correct setup too. When another computer appears
+as the address of the proxy or of the network's gateway, such as `172.30.0.1`,
+the proxy sends no `X-Forwarded-For`, or the container engine hides the clients
+from the proxy, as rootless port forwarding can. All clients then share one set
+of rate limits and one audit address. For the proxy's own address, wrong
+passwords cause the
+[two-second cooldown](/reference/configuration/#defaults-and-limits) of a shared
+address. For the gateway, five wrong passwords block every client for five
+minutes. If the proxy overwrites `X-Forwarded-For`, you can add the exact address
+of the gateway to `web.trusted_proxies`, but not to `web.allowed_peers`, to get
+the cooldown instead. A network that contains the gateway does not have this
+effect.
+
+EdgeWatch's own tests use Docker.
+
+Releases before v0.46.0 refuse `web.allowed_peers`. Before a rollback to one,
+remove the setting, set `web.listen` to a loopback address, and put
+`network_mode: host` back in place of `networks` in `compose.yaml`. The console
+is then reachable only on the Docker host or through an SSH tunnel, not through
+the proxy container.
 
 ## Live updates
 
@@ -96,15 +215,17 @@ working.
 `GET /healthz` answers only `{"status":"ready"}`, `{"status":"starting"}`,
 or `{"status":"unhealthy"}`, needs no session, and accepts any `Host`, as the
 public status pages do, so an uptime checker can reach it through the proxy
-or on the loopback listener. The daemon answers it while it migrates the
-database too; until the console is up, the proxy gets `503` for every other
-path. It is rate limited to 120 requests a minute for
-each client; behind a proxy that `web.trusted_proxies` does not list, every
+or on the loopback listener. On a listener that is not loopback, a checker in
+another container that does not use the proxy must be in `web.allowed_peers`.
+The daemon answers `/healthz` while it migrates the database too; until the
+console is up, the proxy gets `503` for every other path. The endpoint is rate
+limited to 120 requests a minute for each client; behind a proxy that `web.trusted_proxies` does not list, every
 client shares the proxy's budget.
 
 Keep the opt-in `GET /metrics` off the public proxy, even though it needs a
-bearer token. Let Prometheus scrape it on the loopback listener or a private
-network, and refuse the path at the proxy, for example in nginx:
+bearer token. Let Prometheus scrape it on the loopback listener or, from
+another container, as [a listed peer](#a-proxy-in-another-container), and
+refuse the path at the proxy, for example in nginx:
 
 ```nginx
 location = /metrics {

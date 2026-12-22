@@ -52,7 +52,7 @@ docker compose logs edgewatch | grep setup_token
 
 Open **http://127.0.0.1:8080** and create the first administrator with the
 one-time setup token, which expires after 15 minutes. The listener is
-loopback-only. For a remote host, tunnel from your workstation:
+loopback-only by default. For a remote host, tunnel from your workstation:
 
 ```sh
 ssh -L 8080:127.0.0.1:8080 user@docker-host

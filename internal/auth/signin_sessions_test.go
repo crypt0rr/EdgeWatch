@@ -569,11 +569,12 @@ func tokenRedemptions() []tokenRedemption {
 // cooldown that sign-in gets: after five wrong tokens every redemption
 // through the peer waits two seconds, and no number of wrong tokens blocks
 // the peer for five minutes. The valid token is redeemed once the cooldown
-// ends.
+// ends. A trusted proxy that names no client, on a listener that is not
+// loopback, gets the same.
 func TestSharedLoopbackPeerCoolsDownTokenRedemptions(t *testing.T) {
 	t.Parallel()
 	for _, operation := range tokenRedemptions() {
-		for _, peer := range []string{"127.0.0.1:443", "[::1]:443"} {
+		for _, peer := range []string{"127.0.0.1:443", "[::1]:443", remoteProxyPeer} {
 			t.Run(operation.name+" from "+peer, func(t *testing.T) {
 				s, err := store.Open(storetest.FreshPath(t))
 				if err != nil {
@@ -581,6 +582,9 @@ func TestSharedLoopbackPeerCoolsDownTokenRedemptions(t *testing.T) {
 				}
 				t.Cleanup(func() { s.Close() })
 				m := NewManager(s)
+				if peer == remoteProxyPeer {
+					trustRemoteProxy(t, m)
+				}
 				now := time.Date(2026, time.September, 24, 12, 0, 0, 0, time.UTC)
 				m.Now = func() time.Time { return now }
 				token := operation.prepare(t, m, &now)

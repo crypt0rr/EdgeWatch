@@ -252,8 +252,9 @@ scanner launches fail closed. They do not fall back to UID 0. Where the kernel
 provides Landlock, EdgeWatch also restricts the files the scanners can open;
 this needs no Compose change. See
 [Landlock](/deployment/container-hardening/#landlock). Host networking is intentional, and the administration
-listener accepts only loopback addresses. Keep the service on the Docker host
-or reach it through an authenticated SSH tunnel.
+listener is a loopback address by default. Keep the service on the Docker host
+or reach it through an authenticated SSH tunnel or a
+[reverse proxy](/deployment/reverse-proxies/).
 
 Naabu SYN discovery additionally needs `NET_ADMIN`. The normal Compose setup uses
 connect discovery and does not grant that capability. If you have reviewed the

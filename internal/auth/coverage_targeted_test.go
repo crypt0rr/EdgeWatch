@@ -227,6 +227,9 @@ func TestForwardedAddressAndLimiterHelpers(t *testing.T) {
 		{"bracketed", "[2001:db8::8]", "2001:db8::8"},
 		{"ipv4-port", "198.51.100.9:443", "198.51.100.9"},
 		{"ipv6-port", "[2001:db8::9]:443", "2001:db8::9"},
+		{"ipv6-zone", "fe80::9%eth0", "fe80::9%eth0"},
+		{"ipv6-zone-port", `"[FE80::9%eth0]:443"`, "fe80::9%eth0"},
+		{"ipv4-zone", "198.51.100.9%eth0", ""},
 		{"hostname", "proxy.example:443", ""},
 		{"malformed", "[2001:db8::9", ""},
 	} {

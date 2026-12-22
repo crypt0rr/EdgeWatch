@@ -8,10 +8,15 @@ retention: 90d
 # runs its schedule in its own timezone field.
 # timezone: Europe/Amsterdam
 
-# The administration UI is loopback-only. Access it on the Docker
+# The administration UI is loopback-only by default. Access it on the Docker
 # host at http://127.0.0.1:8080 or through an SSH tunnel.
 web:
   listen: 127.0.0.1:8080
+  # Only for a reverse proxy in another container: a listen address that is not
+  # loopback, such as 0.0.0.0:8080, needs the exact address of each peer that
+  # may connect, and the proxy's address in trusted_proxies and its host name in
+  # allowed_hosts. Every other connection is closed. Networks are refused.
+  # allowed_peers: [172.30.0.2]
   # Optional host names accepted when the UI is reached through a reverse
   # proxy or tunnel. Loopback addresses and localhost are always accepted.
   # allowed_hosts: [edgewatch.example.com]

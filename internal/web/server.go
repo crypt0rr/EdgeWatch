@@ -253,6 +253,7 @@ func NewServer(a *app.App, s *store.Store, logger *slog.Logger) *Server {
 		if err := v.Auth.SetIPv6RateLimitPrefix(a.Config.Web.RateLimitIPv6Prefix()); err != nil {
 			logger.Error("IPv6 rate-limit prefix configuration rejected", "error", err)
 		}
+		configureRemoteListener(v.Auth, a.Config.Web)
 		v.configureMetrics(a.Config.Web.Metrics)
 		if len(a.Config.Web.AllowedHosts) > 0 && (len(a.Config.Web.TrustedProxies) == 0 || strings.EqualFold(strings.TrimSpace(a.Config.Web.ForwardedHeader), "none")) {
 			logger.Warn("approved proxy hosts have no trusted client-IP forwarding; remote clients share the loopback login cooldown and audit identity", "hint", "configure web.trusted_proxies and the sanitized web.forwarded_header")
@@ -369,17 +370,27 @@ func (s *Server) noteUntrustedProxy(r *http.Request) {
 }
 
 func (s *Server) ListenAndServe(ctx context.Context, address string) error {
-	listener, address, err := listenConsole(address)
+	settings := config.Web{}
+	if s.App != nil && s.App.Config != nil {
+		settings = s.App.Config.Web
+	}
+	settings.Listen = address
+	listener, address, err := listenConsole(settings, s.Log)
 	if err != nil {
 		return err
 	}
 	return s.serveListener(ctx, listener, address, s.Handler())
 }
 
-// listenConsole opens the console's listener on address, or on
-// 127.0.0.1:8080 when it is empty, after checking that it is a loopback
-// address. It returns the address that it listens on.
-func listenConsole(address string) (net.Listener, string, error) {
+// listenConsole opens the console's listener on settings.Listen, or on
+// 127.0.0.1:8080 when it is empty. Another address than a loopback one needs
+// settings.AllowedPeers, and only those peers can connect to it; see
+// listenRemote. It returns the address that it listens on.
+func listenConsole(settings config.Web, logger *slog.Logger) (net.Listener, string, error) {
+	if settings.RemoteListener() {
+		return listenRemote(settings, logger)
+	}
+	address := settings.Listen
 	if address == "" {
 		address = "127.0.0.1:8080"
 	}
@@ -555,7 +566,8 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 }
 
 // validateRequestHost accepts only loopback/localhost host names, the
-// configured listener host, or an explicitly configured reverse-proxy name.
+// configured loopback listener host, or an explicitly configured
+// reverse-proxy name.
 // The public dashboard intentionally does not use this guard: it is an
 // unauthenticated publication endpoint and may be served under a public host.
 func (s *Server) validateRequestHost(r *http.Request) bool {
@@ -577,7 +589,9 @@ func (s *Server) validateRequestHost(r *http.Request) bool {
 	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
 		return true
 	}
-	if configured := requestHostName(s.App.Config.Web.Listen); configured != "" && strings.EqualFold(host, configured) {
+	// A listener that is not loopback is reached through a proxy, under a name
+	// in AllowedHosts, so its own address, such as 0.0.0.0, is no host name.
+	if configured := requestHostName(s.App.Config.Web.Listen); configured != "" && !s.App.Config.Web.RemoteListener() && strings.EqualFold(host, configured) {
 		return true
 	}
 	for _, allowed := range s.App.Config.Web.AllowedHosts {

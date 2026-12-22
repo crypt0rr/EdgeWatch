@@ -222,6 +222,26 @@ then recreate the container after editing configuration. Follow
 [Reverse proxies](/deployment/reverse-proxies/) for the two-request diagnostic,
 forwarded HTTPS handling, and trusted client attribution.
 
+## A proxy in another container cannot reach the console
+
+A `502 Bad Gateway` from a proxy in another container means that the proxy gets
+no answer from EdgeWatch. With the default `web.listen: 127.0.0.1:8080`,
+EdgeWatch is not reachable from another container; follow
+[A proxy in another container](/deployment/reverse-proxies/#a-proxy-in-another-container).
+With another listen address, look for
+`refused a connection to the web interface` in the log. It names the address
+that connected. If that is your proxy, correct `web.allowed_peers` and
+`web.trusted_proxies`, and give the proxy a fixed address.
+
+A `404` from Traefik means that it has no route. Its Docker provider skips a
+container that is stopped, still starting, or unhealthy. Check
+`docker compose ps` and the log of EdgeWatch, which exits when a setting for
+this listener is missing.
+
+When a sign-in through the proxy succeeds but the console shows the sign-in page
+again, the browser dropped the `Secure` session cookie because the page came
+over plain HTTP. Open the console over HTTPS.
+
 ## Scans appear stuck or incomplete
 
 Open the run's live details first. Broad scans report scanner phase, process

@@ -95,6 +95,13 @@ func TestNormalizedConfigIncludesDeploymentAndLegacyJobMetadata(t *testing.T) {
 	if value["max_probe_count"] != int64(500) || value["rdap_enabled"] != true || value["legacy_jobs_inactive"] != true || value["notification_destinations"] != 1 {
 		t.Fatalf("normalized metadata = %#v", value)
 	}
+	if _, listed := value["web_allowed_peers"]; listed {
+		t.Fatalf("a loopback listener without peers prints web_allowed_peers = %#v", value["web_allowed_peers"])
+	}
+	cfg.Web.AllowedPeers = []string{"10.89.0.2"}
+	if peers, ok := normalizedConfig(cfg)["web_allowed_peers"].([]string); !ok || len(peers) != 1 || peers[0] != "10.89.0.2" {
+		t.Fatalf("normalized peers = %#v", normalizedConfig(cfg)["web_allowed_peers"])
+	}
 	jobs, ok := value["jobs"].([]map[string]any)
 	if !ok || len(jobs) != 1 || jobs[0]["name"] != "legacy" || jobs[0]["security_hash"] == "" {
 		t.Fatalf("normalized jobs = %#v", value["jobs"])

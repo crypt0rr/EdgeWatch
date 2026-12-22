@@ -102,7 +102,7 @@ docker compose logs edgewatch | grep setup_token
 ```
 
 The token expires after 15 minutes and creates the first admin account. The web
-listener is loopback-only. For a remote Docker host, create an SSH tunnel from
+listener is loopback-only by default. For a remote Docker host, create an SSH tunnel from
 your workstation:
 
 ```console

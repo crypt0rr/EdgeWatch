@@ -18,6 +18,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -60,6 +62,8 @@ const (
 	// A shared loopback peer cannot safely receive a hard source lockout. This
 	// short source-wide cooldown bounds guesses without making any account
 	// unavailable for five minutes or revealing whether a username exists.
+	// The shared address of a trusted proxy that names no client, on a listener
+	// that is not loopback, gets the same cooldown; see sharedProxy.
 	authSharedLoopbackRetryDelay = 2 * time.Second
 	// The limiter is process-local by design, but it must remain bounded when
 	// an attacker rotates source addresses. Keys are evicted from a bounded
@@ -195,6 +199,9 @@ type Manager struct {
 	// the warning to be logged.
 	untrustedProxy       UntrustedProxy
 	untrustedProxyLogged time.Time
+	// remotePeers holds the peers that SetRemoteListener recorded, and is nil
+	// for a loopback listener.
+	remotePeers atomic.Pointer[[]netip.Addr]
 }
 
 type forwardingConfig struct {
@@ -259,7 +266,7 @@ func (m *Manager) NoteForwarding(request *http.Request) (UntrustedProxy, bool) {
 			return UntrustedProxy{}, false
 		}
 	} else {
-		client, forwarder := walkForwardedChain(peer, forwardedCandidatesFor(request, policy.header), policy.trusted)
+		client, forwarder := walkForwardedChain(peer, m.forwardedChain(request, policy.header), policy.trusted)
 		if !forwarder {
 			return UntrustedProxy{}, false
 		}
@@ -409,12 +416,13 @@ func (m *Manager) SetIPv6RateLimitPrefix(bits int) error {
 // count the request: the address that ClientIP resolves, with an IPv6
 // address other than loopback replaced by its network of the configured
 // prefix length, so that a client cannot gain budgets by rotating the
-// addresses of its own network. A loopback address stays as it is, because
-// the limits recognize a shared loopback peer by it.
+// addresses of its own network. A loopback address stays as it is, and so does
+// the address of a proxy that named no client, because the limits recognize a
+// shared peer by it; see sharedProxy.
 func (m *Manager) RateLimitIdentity(request *http.Request) string {
 	client := limiterKey(m.ClientIP(request))
 	ip := net.ParseIP(client)
-	if ip == nil || ip.To4() != nil || ip.IsLoopback() {
+	if ip == nil || ip.To4() != nil || ip.IsLoopback() || m.sharedProxy(ip) {
 		return client
 	}
 	m.mu.Lock()
@@ -428,6 +436,49 @@ func (m *Manager) RateLimitIdentity(request *http.Request) string {
 	}
 	mask := net.CIDRMask(bits, 128)
 	return (&net.IPNet{IP: ip.Mask(mask), Mask: mask}).String()
+}
+
+// SetRemoteListener records that the web server listens on an address that is
+// not loopback, where only loopback and peers, the addresses of
+// web.allowed_peers, connect. Two rules then apply to requests from such a peer.
+// The session cookie is always Secure, whatever Host the peer sends, because
+// plain HTTP is only for loopback. And when the peer is a trusted proxy that
+// names no client, its clients share its address, so they get the limits of a
+// shared loopback peer; see sharedProxy.
+func (m *Manager) SetRemoteListener(peers []netip.Addr) {
+	peers = slices.Clone(peers)
+	m.remotePeers.Store(&peers)
+}
+
+// sharedProxy reports whether a resolved client address is the address of a
+// trusted proxy of a listener that is not loopback. The forwarding chain then
+// named no client, because the proxy sent no usable address or itself sees every
+// client as one address, so all of them share this one. A hard block of the
+// address would let any of them lock out the others.
+//
+// Only an address that the operator listed exactly counts: a trusted peer, or a
+// trusted proxy given as one address. A client whose address merely lies in a
+// trusted network keeps its own hard limits when the proxy overwrites the
+// forwarding header, and an IPv6 client there cannot gain budgets by rotating its
+// addresses. A loopback listener keeps the hard limits for every address that is
+// not loopback.
+func (m *Manager) sharedProxy(ip net.IP) bool {
+	if m == nil {
+		return false
+	}
+	peers := m.remotePeers.Load()
+	if peers == nil {
+		return false
+	}
+	trusted := m.forwardingPolicy().trusted
+	addr, _ := netip.AddrFromSlice(ip)
+	if slices.Contains(*peers, addr.Unmap()) {
+		return ipInNetworks(ip, trusted)
+	}
+	return slices.ContainsFunc(trusted, func(network *net.IPNet) bool {
+		ones, bits := network.Mask.Size()
+		return ones == bits && network.Contains(ip)
+	})
 }
 
 // IsTrustedProxy reports whether the directly connected peer belongs to the
@@ -447,8 +498,14 @@ func (m *Manager) IsTrustedProxy(request *http.Request) bool {
 
 // SessionCookieSecure reports whether a request should use the Secure session
 // cookie name. Forwarded protocol headers affect this decision only when the
-// request came directly from a configured proxy.
+// request came directly from a configured proxy. On a listener that is not
+// loopback, only a loopback peer may do without it; see SetRemoteListener.
 func (m *Manager) SessionCookieSecure(request *http.Request) bool {
+	if m != nil && m.remotePeers.Load() != nil {
+		if peer := net.ParseIP(limiterKey(requestRemote(request))); peer == nil || !peer.IsLoopback() {
+			return true
+		}
+	}
 	trustedForwardedTLS := m != nil && m.IsTrustedProxy(request) && forwardedRequestIsHTTPS(request)
 	return SessionCookieSecure(request, trustedForwardedTLS)
 }
@@ -564,7 +621,7 @@ func (m *Manager) ClientIP(request *http.Request) string {
 	if !ipInNetworks(peer, policy.trusted) {
 		return peer.String()
 	}
-	client, _ := walkForwardedChain(peer, forwardedCandidatesFor(request, policy.header), policy.trusted)
+	client, _ := walkForwardedChain(peer, m.forwardedChain(request, policy.header), policy.trusted)
 	return client.String()
 }
 
@@ -623,6 +680,21 @@ func ipInNetworks(ip net.IP, networks []*net.IPNet) bool {
 	return false
 }
 
+// forwardedChain returns the forwarded addresses of a request, the candidates of
+// walkForwardedChain, which cannot read an address with an IPv6 zone. On a
+// listener that is not loopback it leaves the zone out, because a client that
+// the proxy names with one would otherwise count as a client that the proxy did
+// not name, and get the short cooldown of sharedProxy instead of its own limits.
+func (m *Manager) forwardedChain(request *http.Request, header string) []string {
+	candidates := forwardedCandidatesFor(request, header)
+	if m != nil && m.remotePeers.Load() != nil {
+		for index, candidate := range candidates {
+			candidates[index], _, _ = strings.Cut(candidate, "%")
+		}
+	}
+	return candidates
+}
+
 func forwardedCandidates(request *http.Request) []string {
 	return forwardedCandidatesFor(request, forwardedHeaderXForwardedFor)
 }
@@ -664,25 +736,36 @@ func forwardedCandidatesFor(request *http.Request, header string) []string {
 	return nil
 }
 
+// parseForwardedAddress returns the address of one hop, with its IPv6 zone if it
+// has one, or "" when the hop names no address.
 func parseForwardedAddress(raw string) string {
 	value := strings.Trim(strings.TrimSpace(raw), `"`)
 	if value == "" || value == "unknown" || strings.HasPrefix(value, "_") {
 		return ""
 	}
-	if ip := net.ParseIP(value); ip != nil {
-		return ip.String()
+	if address := canonicalAddress(value); address != "" {
+		return address
 	}
 	if strings.HasPrefix(value, "[") {
 		if end := strings.IndexByte(value, ']'); end > 1 {
-			if ip := net.ParseIP(value[1:end]); ip != nil {
-				return ip.String()
+			if address := canonicalAddress(value[1:end]); address != "" {
+				return address
 			}
 		}
 	}
 	if host, _, err := netSplitHostPort(value); err == nil {
-		if ip := net.ParseIP(strings.Trim(host, "[]")); ip != nil {
-			return ip.String()
-		}
+		return canonicalAddress(strings.Trim(host, "[]"))
+	}
+	return ""
+}
+
+func canonicalAddress(raw string) string {
+	if ip := net.ParseIP(raw); ip != nil {
+		return ip.String()
+	}
+	// net.ParseIP accepts no zone.
+	if addr, err := netip.ParseAddr(raw); err == nil {
+		return addr.String()
 	}
 	return ""
 }
@@ -955,7 +1038,7 @@ func (m *Manager) LoginAs(ctx context.Context, request *http.Request, username, 
 	// still count each account's own failures. A shared loopback peer uses
 	// the source-wide cooldown instead.
 	loginClient := ""
-	if !sharedLoopbackSource(source, account) {
+	if !m.sharedLoopbackSource(source, account) {
 		loginClient = "login-client:" + strings.TrimPrefix(source, "source:")
 		if !m.allowLoginClient(loginClient) {
 			m.auditLoginRateLimit(ctx, identity, request)
@@ -1937,14 +2020,15 @@ func (m *Manager) allowScoped(source, account string) bool {
 	// long hard lockout. A short source-wide cooldown still bounds sequential
 	// guesses and keeps rate-limit behavior the same for existing and unknown
 	// usernames. The Argon2 admission semaphore and in-flight caps below also
-	// bound concurrent work. Once a proxy is explicitly trusted, ClientIP
+	// bound concurrent work. Once a trusted proxy names the client, ClientIP
 	// resolves the forwarded address and this exception no longer applies, so
 	// normal hard source/account limits remain for trustworthy client identities.
-	sharedLoopback := sharedLoopbackSource(source, account)
+	// A proxy that names no client is shared in the same way; see sharedProxy.
+	sharedLoopback := m.sharedLoopbackSource(source, account)
 	// A password or TOTP confirmation through a loopback peer counts its
 	// failures against the confirming account only; see
 	// loopbackConfirmation.
-	sourceBackstop := !loopbackConfirmation(source, account)
+	sourceBackstop := !m.loopbackConfirmation(source, account)
 	accountKey := scopedAccountKey(source, account)
 	if !sharedLoopback {
 		if legacy := legacySourceScope(source); sourceBackstop && legacy != "" {
@@ -1997,7 +2081,7 @@ func (m *Manager) allowScoped(source, account string) bool {
 }
 
 func (m *Manager) rateLimitError(source, account string) error {
-	if !sharedLoopbackSource(source, account) {
+	if !m.sharedLoopbackSource(source, account) {
 		return ErrRateLimited
 	}
 	m.mu.Lock()
@@ -2231,20 +2315,20 @@ func (m *Manager) failedScoped(source, account, loginClient string) {
 	now := m.now()
 	m.ensureScopedLimiterMapsLocked()
 	m.sweepLimiterIfDueLocked(now)
-	if source != "" && !loopbackConfirmation(source, account) {
+	if source != "" && !m.loopbackConfirmation(source, account) {
 		recordFailureLocked(now, source, authSourceFailureThreshold, m.fails, m.blocked)
 	}
-	if account != "" && !sharedLoopbackSource(source, account) {
+	if account != "" && !m.sharedLoopbackSource(source, account) {
 		// Keep normal failure buckets source-scoped. Shared loopback logins use
 		// one short source-wide cooldown instead of account-specific blocks, so
 		// rate-limit responses do not disclose whether the account exists.
 		accountKey := scopedAccountKey(source, account)
 		recordFailureLocked(now, accountKey, authFailureThreshold, m.accountFails, m.accountBlocked)
 	}
-	if loginClient != "" && !sharedLoopbackSource(source, account) {
+	if loginClient != "" && !m.sharedLoopbackSource(source, account) {
 		recordFailureLocked(now, loginClient, authFailureThreshold, m.loginClientFails, m.loginClientBlocked)
 	}
-	if sharedLoopbackSource(source, account) && len(m.fails[source]) >= authFailureThreshold {
+	if m.sharedLoopbackSource(source, account) && len(m.fails[source]) >= authFailureThreshold {
 		// The normal source backstop is five minutes at a much higher threshold.
 		// Replace it for a shared loopback sign-in, setup, or activation with
 		// the same brief cooldown for known-account and unknown-account
@@ -2266,7 +2350,7 @@ func (m *Manager) clearScoped(source, account string) {
 	accountKey := scopedAccountKey(source, account)
 	delete(m.accountFails, accountKey)
 	delete(m.accountBlocked, accountKey)
-	if sharedLoopbackSource(source, account) {
+	if m.sharedLoopbackSource(source, account) {
 		return
 	}
 	delete(m.fails, source)
@@ -2286,42 +2370,43 @@ func scopedAccountKey(source, account string) string {
 	return strings.TrimSpace(source) + "\x00" + strings.TrimSpace(account)
 }
 
-// sharedLoopbackSource reports whether the operation comes from a loopback
-// peer that is not a trusted proxy, which every client of an unconfigured
-// tunnel or reverse proxy on the host may share, and is one of the anonymous
+// sharedLoopbackSource reports whether the operation comes from a shared
+// address, as loopbackSource recognizes it, and is one of the anonymous
 // operations that get the short source-wide cooldown there instead of the
 // hard limits: sign-in, and the redemption of a setup, platform setup, or
 // activation token.
-func sharedLoopbackSource(source, account string) bool {
+func (m *Manager) sharedLoopbackSource(source, account string) bool {
 	account = strings.TrimSpace(account)
 	shared := false
 	for _, prefix := range []string{"login:", "setup:", "platform-setup:", "activation:"} {
 		shared = shared || strings.HasPrefix(account, prefix)
 	}
-	return shared && loopbackSource(source)
+	return shared && m.loopbackSource(source)
 }
 
 // loopbackConfirmation reports whether the operation is a password or TOTP
-// confirmation from a loopback peer that is not a trusted proxy. Every
+// confirmation from a shared address, as loopbackSource recognizes it. Every
 // signed-in account of every unit, and every platform administrator, may
-// confirm through that peer, so a failed confirmation there counts only in
+// confirm from that address, so a failed confirmation there counts only in
 // the source's bucket for the confirming account, never in the source
 // backstop: the failures of one unit's accounts cannot block the
 // confirmations of another unit or of the platform. Each account keeps its
 // own limit, and a confirmation needs a session of the account.
-func loopbackConfirmation(source, account string) bool {
+func (m *Manager) loopbackConfirmation(source, account string) bool {
 	account = strings.TrimSpace(account)
 	if !strings.HasPrefix(account, "confirm:") && !strings.HasPrefix(account, "totp-confirm:") {
 		return false
 	}
-	return loopbackSource(source)
+	return m.loopbackSource(source)
 }
 
-// loopbackSource reports whether the source's client address is a loopback
-// address.
-func loopbackSource(source string) bool {
+// loopbackSource reports whether many clients may share the source's client
+// address: a loopback address, which every client of a tunnel or reverse proxy
+// on the host has when the proxy is not trusted or names no client, or the
+// address of a proxy as sharedProxy recognizes it.
+func (m *Manager) loopbackSource(source string) bool {
 	ip := net.ParseIP(legacySourceScope(source))
-	return ip != nil && ip.IsLoopback()
+	return ip != nil && (ip.IsLoopback() || m.sharedProxy(ip))
 }
 
 func legacySourceScope(source string) string {
@@ -2660,8 +2745,9 @@ func newSessionCookieForName(name, raw string, maxAge int, secure bool) *http.Co
 func setLoopbackSessionCookie(w http.ResponseWriter, raw string, maxAge int) {
 	// This is the only intentionally insecure-cookie branch: it is selected
 	// exclusively for direct loopback HTTP access when no trusted proxy has
-	// supplied HTTPS evidence. Non-loopback listeners are rejected, and all
-	// externally served requests use Secure.
+	// supplied HTTPS evidence. On a listener that is not loopback, every peer
+	// that is not loopback gets the Secure cookie whatever Host it sends, and
+	// all externally served requests use Secure.
 	// codeql[go/cookie-secure-not-set]
 
 	http.SetCookie(w, newSessionCookieForName(SessionCookie, raw, maxAge, false))

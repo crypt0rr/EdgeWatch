@@ -23,7 +23,9 @@ into SYN discovery; the default deployment grants only `NET_RAW`.
 
 ## Accounts and network access
 
-Keep the application listener on loopback. Use an SSH tunnel or an HTTPS
+Keep the application listener on loopback. Only for a proxy in another
+container, listen on another address and list the proxy's exact address in
+`web.allowed_peers`. Use an SSH tunnel or an HTTPS
 reverse proxy, approve its hostname, and trust only proxies you control.
 Sanitize forwarding headers so rate limits and audit records identify the
 right client. Follow [Reverse proxies](/deployment/reverse-proxies/) and the
@@ -111,4 +113,6 @@ A unit's notification destinations cannot use the addresses that
 `scanner.target_exclusions` refuses, or loopback, link-local, and unspecified
 addresses, so a unit administrator cannot make the daemon send requests to the
 host's own services or to a cloud metadata endpoint; see
-[destination addresses](/user-guide/notifications/#destination-addresses).
+[destination addresses](/user-guide/notifications/#destination-addresses). On a
+listener that is not loopback, EdgeWatch also closes connections that come from
+its own addresses, so such a request does not reach the console.

@@ -49,8 +49,11 @@ The image and Compose deployment still apply the following controls:
   graceful-shutdown deadline;
 - container logs use the `json-file` driver with rotation bounded to 10 MB per
   file and three files, limiting log storage to about 30 MB per container;
-- scanner executables and their argument surface are fixed by EdgeWatch, and
-  the web listener remains loopback-only.
+- scanner executables and their argument surface are fixed by EdgeWatch;
+- the web listener is loopback-only. A deployment with a proxy in another
+  container can listen on another address, where EdgeWatch answers only the
+  exact addresses in `web.allowed_peers`; see
+  [A proxy in another container](/deployment/reverse-proxies/#a-proxy-in-another-container).
 
 CI renders `compose.yaml`, and `compose.yaml` with `compose.syn.yaml`, and
 `scripts/verify-compose-policy.sh` checks the capability, privilege,
@@ -61,7 +64,10 @@ these controls fails CI. CI and the release
 also start the image with `compose.yaml` itself, replacing only the image and
 the container name, in `scripts/verify-compose-deployment.sh`: the container
 must become healthy with the capabilities, `TMPDIR` and memory limit of the
-file, and `edgewatch health` must report both sandboxes enforced.
+file, and `edgewatch health` must report both sandboxes enforced. CI also starts
+the image on a bridge network with `web.allowed_peers`, in
+`scripts/verify-remote-listener.sh`, and requires it to refuse another
+container, a published port, and its own address.
 
 ## Compatibility matrix
 

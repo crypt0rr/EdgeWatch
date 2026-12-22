@@ -244,7 +244,8 @@ func TestStartupListenerCloseBeforeTheTakeover(t *testing.T) {
 	}
 }
 
-// ListenForStartup opens only a loopback address, as ListenAndServe does.
+// Without web.allowed_peers, ListenForStartup opens only a loopback address, as
+// ListenAndServe does.
 func TestListenForStartupChecksTheAddress(t *testing.T) {
 	t.Parallel()
 	if _, err := ListenForStartup(config.Web{Listen: "192.0.2.1:8080"}, filepath.Join(t.TempDir(), "edgewatch.db"), "", nil); err == nil {

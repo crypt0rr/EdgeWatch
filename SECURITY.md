@@ -305,8 +305,26 @@ ownership guidance, and the criteria for a non-root daemon are maintained in
 [`docs/src/content/docs/deployment/container-hardening.md`](docs/src/content/docs/deployment/container-hardening.md).
 
 The administration console is bound to a loopback address by default and uses
-server-side sessions, CSRF protection, and Argon2id password storage. Two
-endpoints on its listener answer outside the console's API. `GET /healthz`
+server-side sessions, CSRF protection, and Argon2id password storage. Another
+address, for a reverse proxy in another container, needs `web.allowed_peers`
+with the exact addresses that may connect; EdgeWatch refuses to start without
+it, and with a network in it. The daemon closes a connection from any other
+address, except loopback, when it accepts it and before it reads from it, so an
+unlisted peer reaches no path of the console, the public pages, `/healthz`,
+`/metrics`, or the startup server. The daemon's own addresses are refused as
+peers, so a unit's webhook cannot use the console as a proxy does. On such a
+listener the session cookie is always `Secure` for a peer that is not loopback,
+whatever `Host` it sends, the listener's own address is not an approved host
+name, and `web.trusted_proxies` must contain a listed peer and may not contain
+`0.0.0.0/0` or `::/0`. A peer that is listed but not trusted cannot choose its client
+address. The rules rest on the address that the container engine presents:
+whoever can take over the proxy's address on that network is trusted as the
+proxy, and the connection from the proxy is not encrypted. Give the proxy a
+fixed address outside the range for other containers, and do not publish the
+port of EdgeWatch. None of these rules changes a loopback listener.
+
+Two endpoints on the console's listener answer outside the console's API.
+`GET /healthz`
 needs no session and no approved host name, like the public status pages,
 and is limited to 120 requests a minute per client; it answers one word,
 `ready`, `starting`, `unhealthy`, or `rate_limited`, and never a reason, a
@@ -374,9 +392,16 @@ failure against the confirming account only: an account that fails five
 confirmations within five minutes is refused for five minutes, while every
 other account, in any unit or on the platform, keeps confirming, and the peer
 is never blocked after a hundred failed confirmations as an address that is
-not loopback is. For per-client rate limits and audit identities, configure
-only the actual proxy addresses in `web.trusted_proxies` and the sanitized
-`web.forwarded_header`.
+not loopback is. On a listener that is not loopback, the same cooldown and
+per-account limits apply to the address of a trusted proxy that names no client,
+because all of its clients share that address. Only an address that the operator
+listed exactly counts: one in `web.allowed_peers` that `web.trusted_proxies`
+contains, or a single address in `web.trusted_proxies`. A client whose address
+only lies in a trusted network keeps the limits below when the proxy overwrites
+the forwarding header. When the proxy appends to it, on any listener, such a
+client counts as a proxy and can name another address as its own. For per-client
+rate limits and audit identities, configure only the actual proxy addresses in
+`web.trusted_proxies` and the sanitized `web.forwarded_header`.
 A client identified by its own address has a budget of five failed sign-ins
 in five minutes. Every failed sign-in costs it the same, whether the username
 is unknown, the account is disabled or its unit is not active, or the
@@ -410,7 +435,8 @@ password and TOTP confirmations, and the anonymous requests for the public
 pages and the setup status. Set the prefix to 128 to count each IPv6
 address on its own, for example when unrelated clients share one /64. Audit
 records and the untrusted-proxy notice keep the full address. EdgeWatch
-keeps these limits for an address that is not loopback. When requests come
+keeps these limits for an address that is not loopback, except for the shared
+address of a trusted proxy as described above. When requests come
 through a proxy that EdgeWatch does not trust, it logs a warning that recommends
 `web.trusted_proxies`, at most once an hour, and the console shows the
 proxy's address to the administrators of a deployment with one unit and on
@@ -780,9 +806,10 @@ Some signals cross units by design:
 - Anonymous callers of `/api/v1/setup/status` can tell from
   `platform_setup_available` whether a platform setup token is waiting to be
   used.
-- Behind a proxy that is not listed in `web.trusted_proxies`, the shared
-  sign-in cooldown applies to the accounts of every unit. Password and TOTP
-  confirmations there are limited per account, so they do not cross units.
+- Behind a proxy that is not listed in `web.trusted_proxies`, or a listed one
+  that sends no client address, the shared sign-in limits apply to the accounts
+  of every unit. Password and TOTP confirmations through a peer that gets the
+  shared cooldown are limited per account, so they do not cross units.
 - A redemption with a token that matches no link, such as a mistyped link of
   any unit or of a platform administrator's invitation, is recorded in the
   default unit's audit with its source address, because the token names no

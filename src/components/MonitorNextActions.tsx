@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom'
 import type { ScheduleSuggestion } from '../api'
-import { baselinePresentation } from '../baseline'
+import { baselineNotConverging, baselinePresentation } from '../baseline'
 import { ErrorNotice } from './ErrorNotice'
 import { formatDateTimeInTimeZone } from '../format'
 import type { ActiveScan, Job, Pagination, QueuedRun, ScanCycle } from '../types'
@@ -72,6 +72,7 @@ export function MonitorNextActions({
   jobLinkState,
 }: MonitorNextActionsProps) {
   const presentation = baselinePresentation(job.baseline)
+  const notConverging = baselineNotConverging(job.baseline)
   const requiredSamples = Math.max(0, job.job.baseline_samples ?? 0)
   const collectedSamples = Math.max(0, job.baseline.samples ?? 0)
   const samplesRemaining = Math.max(0, requiredSamples - collectedSamples)
@@ -87,9 +88,12 @@ export function MonitorNextActions({
     && (cycleExists || (presentation.status !== 'complete' && samplesRemaining > 0))
   const nextActionLabel = cycleExists
     ? 'Resume saved scan'
-    : job.baseline.status === 'stalled'
+    : job.baseline.status === 'stalled' && !notConverging
       ? 'Retry baseline scan'
       : collectedSamples === 0 ? 'Run first sample' : 'Run another sample'
+  // Only DNS names have answers that rotate, and only the default mode
+  // compares them.
+  const rotatingDNSPossible = (job.scan_estimate?.unknown_dns ?? 0) > 0 && job.job.dns_comparison_mode !== 'aggregate'
   const latestAttempt = scans ? latestAttemptOf(scans) : undefined
   const latestFailedAttempt = latestAttempt && latestAttempt.status !== 'success' ? latestAttempt : undefined
   const zeroPositivePorts = canReadBaseline
@@ -120,6 +124,15 @@ export function MonitorNextActions({
             <span className="muted">EdgeWatch compares the configured targets and selected TCP/UDP ports. This status does not claim coverage outside that scope.</span>
             {job.baseline.status === 'updating' && <span className="muted">The stored scope is re-keyed by the next finalized scan or job save.</span>}
             {zeroPositivePorts && <span className="muted">This is a valid complete baseline with zero positive ports in the configured coverage.</span>}
+          </div>
+        </div>
+      ) : notConverging ? (
+        <div className="baseline-box">
+          <span className="amber-icon" aria-hidden="true">⚠</span>
+          <div>
+            <strong>Consecutive scans differ, so no baseline has formed yet.</strong>
+            <span className="muted">{job.baseline.attempts ?? 0} complete scans did not give {requiredSamples} matching results in a row. Changes are not reported until a baseline forms. Learning continues with every complete scan and finishes as soon as enough scans in a row match.</span>
+            <span className="muted">Compare the recent scans to find the port or target that keeps changing, and take it out of the job.{rotatingDNSPossible && ' If the answers of a DNS name rotate, set DNS comparison to Aggregate port and service surface in the job editor.'} If a recent scan shows the expected results, open it and choose Use as baseline.</span>
           </div>
         </div>
       ) : job.baseline.status === 'stalled' ? (
@@ -190,8 +203,8 @@ export function MonitorNextActions({
           )}
           {canOfferRun && <p className="muted">If all unit scan slots are busy, the request waits in the queue and can be canceled before it starts.</p>}
           {canOfferRun && <button className="button secondary" type="button" onClick={onRun} disabled={runBusy}>{runBusy ? 'Starting…' : nextActionLabel}</button>}
-          {job.baseline.status === 'stalled' && canReadScans && !latestFailedAttempt && !scansLoading && !scansError && <Link className="button ghost" to={`/jobs/${encodeURIComponent(job.id)}#recent-scans`} state={jobLinkState}>Review recent scan evidence →</Link>}
-          {job.baseline.status === 'stalled' && canRun && !job.archived && <Link className="button ghost" to={`/jobs/${encodeURIComponent(job.id)}/edit`} state={jobLinkState}>Review targets and scanner profile →</Link>}
+          {job.baseline.status === 'stalled' && canReadScans && (notConverging || !latestFailedAttempt) && !scansLoading && !scansError && <Link className="button ghost" to={`/jobs/${encodeURIComponent(job.id)}#recent-scans`} state={jobLinkState}>Review recent scan evidence →</Link>}
+          {job.baseline.status === 'stalled' && canRun && !job.archived && <Link className="button ghost" to={`/jobs/${encodeURIComponent(job.id)}/edit`} state={jobLinkState}>{notConverging ? 'Review targets and ports →' : 'Review targets and scanner profile →'}</Link>}
         </div>
       )}
 

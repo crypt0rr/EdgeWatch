@@ -48,7 +48,7 @@ import { MonitorNextActions } from '../components/MonitorNextActions'
 import { JobChangeWindows } from '../components/JobChangeWindows'
 import { SurfaceUnitList } from '../components/SurfaceUnitList'
 import type { ActiveScan, QueuedRun, ScanBudget, WorkEstimate } from '../types'
-import { baselinePresentation } from '../baseline'
+import { baselineNotConverging, baselinePresentation } from '../baseline'
 import { formatDateTime } from '../format'
 import { changeKindLabel, changeTargetLabel, jobStatePresentation, scanOutcomeTone, severityTone } from '../status'
 import { consumeFirstScanIntent } from '../firstScanIntent'
@@ -107,6 +107,9 @@ export function JobDetail() {
   const runRequests = useRef(new Map<string, { inFlight: boolean; skipped: boolean }>())
   const runActionGeneration = useRef(0)
   const [dialog, setDialog] = useState<JobDialog | null>(null)
+  const recentScansRef = useRef<HTMLElement>(null)
+  // The navigation whose #recent-scans target already received focus.
+  const recentScansVisit = useRef('')
   const job = useQuery({ queryKey: ['job', id], queryFn: () => getJob(id) })
   const session = useQuery({ queryKey: ['session'], queryFn: getSession })
   // Wait for the principal before enabling scan/action queries. Besides
@@ -218,6 +221,30 @@ export function JobDetail() {
       document.getElementById('pending-changes')?.scrollIntoView({ block: 'center' })
     }
   }, [job.data?.baseline.pending])
+
+  // A link to #recent-scans moves to that panel. The router does not do this
+  // itself, and the panel appears only when the job has loaded.
+  const recentScansShown = !!job.data && canReadScans
+  // This panel and the ones above it grow when their data arrives, which moves
+  // it, so follow each step until all have loaded.
+  const recentScansLoading = [scans.isLoading, latest.isLoading, latestResults.isLoading, baseline.isLoading].join()
+  useEffect(() => {
+    if (location.hash !== '#recent-scans' || !recentScansShown) return
+    // The console focuses its main region after a page change. Move after it.
+    const frame = window.requestAnimationFrame(() => {
+      const panel = recentScansRef.current
+      if (!panel) return
+      if (recentScansVisit.current !== location.key) {
+        recentScansVisit.current = location.key
+        panel.focus({ preventScroll: true })
+      } else if (document.activeElement !== panel) {
+        // The reader moved on while the results loaded.
+        return
+      }
+      panel.scrollIntoView?.({ block: 'start' })
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [location.hash, location.key, recentScansLoading, recentScansShown])
 
   useEffect(() => {
     if (!pendingScanRequest) return
@@ -751,6 +778,8 @@ export function JobDetail() {
           <span className="muted">
             {baselineStatus.status === 'complete'
               ? `Established from ${value.baseline.scan_id?.slice(0, 8) ?? 'scan'}`
+              : baselineNotConverging(value.baseline)
+                ? `${value.baseline.attempts ?? 0} complete scans, but consecutive scans differ; learning continues`
               : value.baseline.status === 'stalled'
                 ? `${value.baseline.incomplete_attempts ?? 0} incomplete scans; coverage is blocking baseline learning`
                 : `${value.baseline.samples ?? 0} of ${value.job.baseline_samples} samples`}
@@ -805,6 +834,14 @@ export function JobDetail() {
                     New changes will be confirmed after {value.job.change_confirmations} matching scan{value.job.change_confirmations === 1 ? '' : 's'}.
                     {value.baseline.status === 'updating' && ' Its stored scope uses an older port spelling and is updated by the next finalized scan or job save.'}
                   </span>
+                </div>
+              </>
+            ) : baselineNotConverging(value.baseline) ? (
+              <>
+                <TimerReset className="amber-icon" size={22} />
+                <div>
+                  <strong>Baseline is not converging</strong>
+                  <span className="muted">Consecutive scans differ, so no expected results are active yet. Learning continues with every complete scan. Compare the recent scans to find what changes, or open one that shows the expected results and choose Use as baseline.</span>
                 </div>
               </>
             ) : value.baseline.status === 'stalled' ? (
@@ -863,10 +900,10 @@ export function JobDetail() {
           ) : <div className="inline-empty">No successful scans have run yet.</div>}
         </div>}
 
-        {canReadScans && <div className="panel" id="recent-scans">
+        {canReadScans && <section ref={recentScansRef} className="panel" id="recent-scans" tabIndex={-1} aria-labelledby="recent-scans-title">
           <div className="panel-heading">
             <div>
-              <h2>Recent scans</h2>
+              <h2 id="recent-scans-title">Recent scans</h2>
               <p className="muted">Successful scans feed the baseline and change engine.</p>
             </div>
             <Clock3 size={18} className="muted-icon" />
@@ -907,7 +944,7 @@ export function JobDetail() {
             </div>
           ) : <div className="inline-empty">No scans have run yet.</div>}
           <Pagination page={scans.data?.pagination} onChange={changeScanPage} label="Scan history pagination" />
-        </div>}
+        </section>}
       </div>
       {dialog === 'reset' && <ActionDialog title="Reset this baseline?" description="New scans will be learned before changes are reported. Existing history is preserved." confirmLabel="Reset baseline" destructive onConfirm={() => reset()} onCancel={() => { setDialog(null); setActionError('') }} error={actionError} />}
       {dialog === 'approve' && <ActionDialog title="Use this scan as the baseline?" description="This successful scan matches the current security scope. Future scans will compare against its results." confirmLabel="Use as baseline" onConfirm={() => approve()} onCancel={() => { setDialog(null); setActionError('') }} error={actionError} />}

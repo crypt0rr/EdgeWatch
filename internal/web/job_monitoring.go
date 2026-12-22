@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/crypt0rr/edgewatch/internal/app"
+	"github.com/crypt0rr/edgewatch/internal/engine"
 	"github.com/crypt0rr/edgewatch/internal/store"
 	"github.com/robfig/cron/v3"
 )
@@ -67,7 +68,7 @@ func latestAttemptMatchesJobScope(record store.JobRecord, attempt *store.JobScan
 func jobMonitoringSummary(
 	record store.JobRecord,
 	execution store.JobExecutionSummary,
-	budgetSkipAlertKey string,
+	runtime store.RuntimeStateSummary,
 	historyAvailable bool,
 	appActivity string,
 	appActivityAvailable bool,
@@ -155,7 +156,7 @@ func jobMonitoringSummary(
 	case view.Activity != nil && (*view.Activity == "queued" || *view.Activity == "running" || *view.Activity == "in_progress"):
 		// Only current queued/running work supersedes an older result. An
 		// unavailable activity lookup cannot erase a known outcome.
-	case budgetSkipAlertKey != "":
+	case runtime.BudgetSkipAlertKey != "":
 		// This persisted marker records the last scheduled budget skip; it does
 		// not predict whether changed DNS answers or budgets block the next run.
 		view.AttentionReason = "probe_budget_skipped"
@@ -166,6 +167,12 @@ func jobMonitoringSummary(
 		case "incomplete":
 			view.AttentionReason = "incomplete"
 		}
+	}
+	// A baseline that does not converge is the outcome of many scans, so
+	// queued or running work does not supersede it. Every other reason names
+	// the more recent or more direct problem and comes first.
+	if view.AttentionReason == "none" && baselineStallReason(runtime, record.Job.Baseline.Samples) == engine.BaselineStallNotConverged {
+		view.AttentionReason = "baseline_not_converged"
 	}
 	return view
 }

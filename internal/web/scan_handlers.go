@@ -1186,7 +1186,7 @@ func (s *Server) jobBaseline(w http.ResponseWriter, r *http.Request, ts *store.T
 		"job":           record.Job.Name,
 		"revision":      record.Revision,
 		"security_hash": record.Job.SecurityHash(),
-		"baseline":      baselineJSONFromSummary(summary, record.Job.SecurityHash()),
+		"baseline":      baselineJSONFromSummary(summary, record.Job.Baseline.Samples, record.Job.SecurityHash()),
 		"snapshot":      nil,
 		"pagination":    paginationJSON(offset, limit, 0),
 	}

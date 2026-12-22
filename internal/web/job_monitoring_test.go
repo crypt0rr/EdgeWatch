@@ -40,7 +40,7 @@ func monitoringView(record store.JobRecord, attempt *store.JobScanStatusSummary,
 	if cycleAvailable && cycleStatus != "" {
 		cycle = &store.ScanCycleSummary{ID: "cycle-id", Status: cycleStatus, TotalUnits: 2, ExpiresAt: time.Date(2026, 10, 20, 8, 0, 0, 0, time.UTC)}
 	}
-	return jobMonitoringSummary(record, store.JobExecutionSummary{LatestAttempt: attempt}, "", historyAvailable, appActivity, appActivityAvailable, cycle, cycleAvailable, now.Add(-time.Hour), false, now)
+	return jobMonitoringSummary(record, store.JobExecutionSummary{LatestAttempt: attempt}, store.RuntimeStateSummary{}, historyAvailable, appActivity, appActivityAvailable, cycle, cycleAvailable, now.Add(-time.Hour), false, now)
 }
 
 func TestJobMonitoringSummaryStatusPrecedenceAndAvailability(t *testing.T) {
@@ -117,17 +117,17 @@ func TestJobMonitoringReportsProgressingResumableCycleWithoutFailureAttention(t 
 	}
 	now := time.Date(2026, 10, 11, 8, 0, 0, 0, time.UTC)
 	reference := now.Add(-time.Hour)
-	view := jobMonitoringSummary(record, store.JobExecutionSummary{LatestAttempt: attempt}, "", true, "", true, cycle, true, reference, false, now)
+	view := jobMonitoringSummary(record, store.JobExecutionSummary{LatestAttempt: attempt}, store.RuntimeStateSummary{}, true, "", true, cycle, true, reference, false, now)
 	if view.Activity == nil || *view.Activity != "in_progress" || !view.CycleInProgress || view.CycleCompletedUnits != 1 || view.CycleTotalUnits != 2 || view.AttentionReason != "none" {
 		t.Fatalf("monitoring summary = %+v; want visible progress without failure attention", view)
 	}
-	view = jobMonitoringSummary(record, store.JobExecutionSummary{LatestAttempt: attempt}, "", true, "", false, cycle, true, reference, false, now)
+	view = jobMonitoringSummary(record, store.JobExecutionSummary{LatestAttempt: attempt}, store.RuntimeStateSummary{}, true, "", false, cycle, true, reference, false, now)
 	if view.Activity == nil || *view.Activity != "in_progress" || view.Availability != "unavailable" || view.AttentionReason != "none" {
 		t.Fatalf("monitoring summary without live activity = %+v; want durable progress without failure attention", view)
 	}
 
 	cycle.CompletedUnits = 0
-	view = jobMonitoringSummary(record, store.JobExecutionSummary{LatestAttempt: attempt}, "", true, "", true, cycle, true, reference, false, now)
+	view = jobMonitoringSummary(record, store.JobExecutionSummary{LatestAttempt: attempt}, store.RuntimeStateSummary{}, true, "", true, cycle, true, reference, false, now)
 	if view.CycleInProgress || view.AttentionReason != "failed" {
 		t.Fatalf("no-progress resumable cycle summary = %+v; want failure attention", view)
 	}
@@ -135,7 +135,7 @@ func TestJobMonitoringReportsProgressingResumableCycleWithoutFailureAttention(t 
 	cycle.NoProgressAttempts = 1
 	cycle.UpdatedAt = now
 	cycle.LastProgressAt = now.Add(-72 * time.Hour)
-	view = jobMonitoringSummary(record, store.JobExecutionSummary{LatestAttempt: attempt}, "", true, "", true, cycle, true, reference, false, now)
+	view = jobMonitoringSummary(record, store.JobExecutionSummary{LatestAttempt: attempt}, store.RuntimeStateSummary{}, true, "", true, cycle, true, reference, false, now)
 	if view.CycleInProgress || view.AttentionReason != "failed" {
 		t.Fatalf("no-progress pause after a stale checkpoint = %+v; want failure attention", view)
 	}
@@ -163,7 +163,7 @@ func TestJobMonitoringDoesNotReportProgressForPausedCycleFromOldScope(t *testing
 		ExpiresAt:      time.Date(2026, 10, 20, 8, 0, 0, 0, time.UTC),
 	}
 	now := time.Date(2026, 10, 11, 8, 0, 0, 0, time.UTC)
-	view := jobMonitoringSummary(record, store.JobExecutionSummary{LatestAttempt: attempt}, "", true, "", true, cycle, true, now.Add(-time.Hour), false, now)
+	view := jobMonitoringSummary(record, store.JobExecutionSummary{LatestAttempt: attempt}, store.RuntimeStateSummary{}, true, "", true, cycle, true, now.Add(-time.Hour), false, now)
 	if view.CycleInProgress || view.CycleCompletedUnits != 0 || view.CycleTotalUnits != 0 {
 		t.Fatalf("stale-scope cycle progress = %+v; want no resumable progress", view)
 	}
@@ -196,7 +196,48 @@ func TestJobMonitoringScheduledBudgetSkipPrecedence(t *testing.T) {
 			if test.cycleLoaded && test.cycle != "" {
 				cycle = &store.ScanCycleSummary{ID: "cycle-id", Status: test.cycle}
 			}
-			view := jobMonitoringSummary(record, failed, "scope-hash|65536", true, test.activity, test.activityLoaded, cycle, test.cycleLoaded, now.Add(-time.Hour), false, now)
+			view := jobMonitoringSummary(record, failed, store.RuntimeStateSummary{BudgetSkipAlertKey: "scope-hash|65536"}, true, test.activity, test.activityLoaded, cycle, test.cycleLoaded, now.Add(-time.Hour), false, now)
+			if view.AttentionReason != test.want {
+				t.Fatalf("attention reason = %q, want %q", view.AttentionReason, test.want)
+			}
+		})
+	}
+}
+
+// A first baseline that does not converge needs attention when nothing more
+// recent or more direct does, also while the next scan waits or runs.
+func TestJobMonitoringUnconvergedBaselinePrecedence(t *testing.T) {
+	t.Parallel()
+	record := monitoringTestJob()
+	record.Job.Baseline.Samples = 2
+	unconverged := store.RuntimeStateSummary{CandidateCount: 1, CandidateAttempts: 6}
+	now := time.Date(2026, 10, 11, 8, 0, 0, 0, time.UTC)
+	for _, test := range []struct {
+		name     string
+		runtime  store.RuntimeStateSummary
+		attempt  string
+		activity string
+		cycle    string
+		want     string
+	}{
+		{name: "unconverged baseline needs attention after a successful scan", runtime: unconverged, attempt: "success", activity: "none", want: "baseline_not_converged"},
+		{name: "a canceled scan keeps it", runtime: unconverged, attempt: "canceled", activity: "none", want: "baseline_not_converged"},
+		{name: "queued work does not supersede it", runtime: unconverged, attempt: "success", activity: "queued", want: "baseline_not_converged"},
+		{name: "running work does not supersede it", runtime: unconverged, attempt: "success", activity: "running", want: "baseline_not_converged"},
+		{name: "a failed latest scan comes first", runtime: unconverged, attempt: "failed", activity: "none", want: "failed"},
+		{name: "an incomplete latest scan comes first", runtime: unconverged, attempt: "incomplete", activity: "none", want: "incomplete"},
+		{name: "a budget skip comes first", runtime: store.RuntimeStateSummary{CandidateCount: 1, CandidateAttempts: 6, BudgetSkipAlertKey: "scope-hash|65536"}, attempt: "success", activity: "none", want: "probe_budget_skipped"},
+		{name: "a stalled cycle comes first", runtime: unconverged, attempt: "success", activity: "none", cycle: "stalled", want: "stalled_cycle"},
+		{name: "learning below the limit is normal", runtime: store.RuntimeStateSummary{CandidateCount: 1, CandidateAttempts: 5}, attempt: "success", activity: "none", want: "none"},
+		{name: "incomplete coverage is the reason instead", runtime: store.RuntimeStateSummary{CandidateCount: 1, CandidateAttempts: 6, IncompleteCandidateAttempts: 3}, attempt: "canceled", activity: "none", want: "none"},
+		{name: "an active baseline that relearns its scope is not affected", runtime: store.RuntimeStateSummary{HasBaseline: true, CandidateCount: 1, CandidateAttempts: 6}, attempt: "success", activity: "none", want: "none"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var cycle *store.ScanCycleSummary
+			if test.cycle != "" {
+				cycle = &store.ScanCycleSummary{ID: "cycle-id", Status: test.cycle}
+			}
+			view := jobMonitoringSummary(record, store.JobExecutionSummary{LatestAttempt: monitoringAttempt(test.attempt)}, test.runtime, true, test.activity, true, cycle, true, now.Add(-time.Hour), false, now)
 			if view.AttentionReason != test.want {
 				t.Fatalf("attention reason = %q, want %q", view.AttentionReason, test.want)
 			}
@@ -219,7 +260,7 @@ func TestJobMonitoringSummaryNextRunUsesCronTimezoneDSTSemantics(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			record := monitoringTestJob()
 			record.Job.Schedule = test.schedule
-			view := jobMonitoringSummary(record, store.JobExecutionSummary{}, "", true, "", true, nil, true, test.now.Add(-time.Hour), false, test.now)
+			view := jobMonitoringSummary(record, store.JobExecutionSummary{}, store.RuntimeStateSummary{}, true, "", true, nil, true, test.now.Add(-time.Hour), false, test.now)
 			if view.ScheduleState != "scheduled" || view.NextRunAt == nil || !view.NextRunAt.Equal(test.want) {
 				t.Fatalf("next run = %+v, state %q; want %s", view.NextRunAt, view.ScheduleState, test.want)
 			}
@@ -240,7 +281,7 @@ func TestJobMonitoringSummaryScanIDsAndNullTimesRespectPermission(t *testing.T) 
 	record := monitoringTestJob()
 	scan := &store.JobScanStatusSummary{ID: "scan-private-id", Status: "failed"}
 	now := time.Now().UTC()
-	view := jobMonitoringSummary(record, store.JobExecutionSummary{LatestAttempt: scan}, "", true, "", true, nil, true, now.Add(-time.Hour), false, now)
+	view := jobMonitoringSummary(record, store.JobExecutionSummary{LatestAttempt: scan}, store.RuntimeStateSummary{}, true, "", true, nil, true, now.Add(-time.Hour), false, now)
 	encoded, err := json.Marshal(view)
 	if err != nil {
 		t.Fatal(err)
@@ -248,7 +289,7 @@ func TestJobMonitoringSummaryScanIDsAndNullTimesRespectPermission(t *testing.T) 
 	if strings.Contains(string(encoded), "scan-private-id") || !strings.Contains(string(encoded), `"started_at":null`) || !strings.Contains(string(encoded), `"finished_at":null`) {
 		t.Fatalf("jobs.read monitoring data = %s; scan ID must be omitted and missing times explicit", encoded)
 	}
-	allowed := jobMonitoringSummary(record, store.JobExecutionSummary{LatestAttempt: scan}, "", true, "", true, nil, true, now.Add(-time.Hour), true, now)
+	allowed := jobMonitoringSummary(record, store.JobExecutionSummary{LatestAttempt: scan}, store.RuntimeStateSummary{}, true, "", true, nil, true, now.Add(-time.Hour), true, now)
 	if allowed.LatestAttempt == nil || allowed.LatestAttempt.ScanID != scan.ID {
 		t.Fatalf("scans.read latest attempt = %+v", allowed.LatestAttempt)
 	}

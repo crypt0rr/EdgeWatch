@@ -21,7 +21,7 @@ import (
 // stateBaselineJSON is how the job detail derived its baseline summary
 // from the fully decoded runtime state before it used the bounded store
 // summary. The tests below compare the two.
-func stateBaselineJSON(state model.JobState, currentHash string) map[string]any {
+func stateBaselineJSON(state model.JobState, job config.Job) map[string]any {
 	summary := store.RuntimeStateSummary{HasBaseline: state.Baseline != nil, BaselineScanID: state.BaselineScanID, BaselineConfigHash: state.BaselineConfigHash, BaselineModified: state.BaselineModified, CandidateCount: state.CandidateCount, CandidateAttempts: state.CandidateAttempts, IncompleteCandidateAttempts: state.IncompleteCandidateAttempts, IncidentCount: len(state.Incidents), PendingCount: len(state.Pending)}
 	if state.Baseline != nil {
 		summary.BaselineHostCount = len(state.Baseline.Hosts)
@@ -31,7 +31,7 @@ func stateBaselineJSON(state model.JobState, currentHash string) map[string]any 
 			}
 		}
 	}
-	return baselineJSONFromSummary(summary, currentHash)
+	return baselineJSONFromSummary(summary, job.Baseline.Samples, job.SecurityHash())
 }
 
 // runtimeTestJob creates a job for the runtime read tests.
@@ -203,7 +203,7 @@ func TestJobDetailBaselineMatchesFullRuntimeState(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := jsonValue(t, stateBaselineJSON(state, record.Job.SecurityHash()))
+		want := jsonValue(t, stateBaselineJSON(state, record.Job))
 		got := getJobJSON(t, server, admin, record.ID)["baseline"]
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: job detail baseline = %v, want %v", record.Job.Name, got, want)
@@ -349,7 +349,7 @@ func TestJobBaselinePageLeavesOutHostStatesAndStaysBounded(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := jsonValue(t, stateBaselineJSON(state, record.Job.SecurityHash())); !reflect.DeepEqual(payload["baseline"], want) {
+		if want := jsonValue(t, stateBaselineJSON(state, record.Job)); !reflect.DeepEqual(payload["baseline"], want) {
 			t.Errorf("%d hosts: baseline = %v, want %v", hosts, payload["baseline"], want)
 		}
 		if _, beyond := page(record, fmt.Sprintf("?limit=5&offset=%d", hosts)); !reflect.DeepEqual(beyond["snapshot"].(map[string]any)["units"], []any{}) {

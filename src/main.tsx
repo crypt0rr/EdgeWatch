@@ -467,7 +467,7 @@ export function Jobs() {
           </div>
           {filter === 'attention' && unavailableMonitoringCount > 0 ? <p className="job-monitoring-unavailable" role="status">Monitoring data is incomplete for {unavailableMonitoringCount} job{unavailableMonitoringCount === 1 ? '' : 's'}; known attention reasons remain visible in this filter.</p> : null}
           {noSearchResults ? <div className="empty"><h2>{searchMatchesHiddenByFilter ? 'No jobs that need attention match your search' : 'No jobs match your search'}</h2><p>{searchMatchesHiddenByFilter ? 'Matches are available in All jobs.' : 'Try another name or target, or clear your search to see jobs in the selected filter.'}</p>{searchMatchesHiddenByFilter && <button className="button secondary" type="button" onClick={() => { updateFilter('all'); filterInputRef.current?.focus() }}>Show all jobs</button>}</div> : null}
-          {!normalizedSearch && filter === 'attention' && allJobs.length > 0 && attentionJobs.length === 0 ? <div className="empty"><h2>No available jobs need attention</h2><p>No available job shows a latest failed or incomplete attempt, a stalled cycle, or a saved probe-budget skip.</p></div> : null}
+          {!normalizedSearch && filter === 'attention' && allJobs.length > 0 && attentionJobs.length === 0 ? <div className="empty"><h2>No available jobs need attention</h2><p>No available job shows a latest failed or incomplete attempt, a stalled cycle, a saved probe-budget skip, or a baseline that does not converge.</p></div> : null}
           <div className="job-grid">
           {visibleJobs.map(job => {
             const baseline = baselinePresentation(job.baseline)
@@ -482,7 +482,7 @@ export function Jobs() {
                 <p className="muted">{job.job.targets.length} target{job.job.targets.length === 1 ? '' : 's'} · {protocolSummary(job)}</p>
                 <div className="job-card-bottom">
                   <span className={`baseline${baseline.status === 'complete' ? ' complete' : baseline.status === 'stalled' ? ' stalled' : ''}`}>
-                    {baseline.marker} {baseline.status === 'complete' ? `Baseline ${baseline.label.toLowerCase()}` : baseline.status === 'stalled' ? 'Baseline stalled' : `Collecting ${job.baseline.samples ?? 0}/${job.job.baseline_samples}`}
+                    {baseline.marker} {baseline.status === 'complete' || baseline.status === 'stalled' ? `Baseline ${baseline.label.toLowerCase()}` : `Collecting ${job.baseline.samples ?? 0}/${job.job.baseline_samples}`}
                   </span>
                   <span>{job.job.schedule}</span>
                 </div>
@@ -524,6 +524,7 @@ function JobMonitoringStatus({ job, canReadScans, returnTo }: { job: Job; canRea
     : monitoring.attention_reason === 'incomplete' ? 'Latest scan incomplete'
       : monitoring.attention_reason === 'stalled_cycle' ? 'Scan cycle stalled'
         : monitoring.attention_reason === 'probe_budget_skipped' ? 'Last scheduled run skipped (probe budget)'
+        : monitoring.attention_reason === 'baseline_not_converged' ? 'Consecutive scans differ'
         : undefined
   return (
     <div className="job-monitoring" aria-label={`Monitoring summary for ${job.job.name}`}>

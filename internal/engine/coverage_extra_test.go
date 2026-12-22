@@ -317,6 +317,86 @@ func TestEngineFingerprintAndApplyChangeEdgeBranches(t *testing.T) {
 	}
 }
 
+// A first baseline whose complete scans keep differing sends one
+// baseline-stalled event, however long that lasts, while its stall reason
+// stays set until enough samples match.
+func TestUnconvergedBaselineReportsOneStallEvent(t *testing.T) {
+	for _, test := range []struct{ samples, limit int }{{samples: 2, limit: 6}, {samples: 5, limit: 15}} {
+		job := config.Job{Name: "flapping", Baseline: config.Baseline{Samples: test.samples}, Change: config.Change{Confirmations: 1}}
+		state := model.JobState{}
+		scan := func(attempt int, ports ...int) []model.Event {
+			t.Helper()
+			unit := model.Unit{Target: "192.0.2.10", Protocol: "tcp"}
+			for _, port := range ports {
+				unit.Ports = append(unit.Ports, model.PortState{Port: port, State: "open"})
+			}
+			events, _, err := processSuccessWithChanges(&state, job, model.Scan{
+				ID: fmt.Sprintf("scan-%d", attempt), Job: job.Name, Status: "success", ConfigHash: "hash", FinishedAt: time.Unix(int64(attempt), 0).UTC(),
+				Snapshot: model.Snapshot{Scopes: []model.Scope{{Target: "192.0.2.10", Protocol: "tcp", Ports: "80,8443"}}, Units: []model.Unit{unit}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return events
+		}
+		reason := func() string {
+			return BaselineStallReason(test.samples, state.CandidateAttempts, state.IncompleteCandidateAttempts)
+		}
+		attempts := test.limit * 4
+		for attempt := 1; attempt <= attempts; attempt++ {
+			ports := []int{80}
+			if attempt%2 == 0 {
+				ports = append(ports, 8443)
+			}
+			events := scan(attempt, ports...)
+			if attempt == test.limit {
+				if len(events) != 1 || events[0].Type != "baseline-stalled" {
+					t.Fatalf("%d samples: events at the limit = %#v", test.samples, events)
+				}
+			} else if len(events) != 0 {
+				t.Fatalf("%d samples: events after scan %d = %#v, want none", test.samples, attempt, events)
+			}
+			want := ""
+			if attempt >= test.limit {
+				want = BaselineStallNotConverged
+			}
+			if got := reason(); got != want {
+				t.Fatalf("%d samples: stall reason after scan %d = %q, want %q", test.samples, attempt, got, want)
+			}
+		}
+		// The last scan opened both ports; matching scans complete learning.
+		for sample := 2; sample <= test.samples; sample++ {
+			events := scan(attempts+sample, 80, 8443)
+			if complete := len(events) == 1 && events[0].Type == "baseline-complete"; complete != (sample == test.samples) {
+				t.Fatalf("%d samples: events of matching sample %d = %#v", test.samples, sample, events)
+			}
+		}
+		if state.Baseline == nil || reason() != "" {
+			t.Fatalf("%d samples: baseline = %#v, stall reason %q", test.samples, state.Baseline, reason())
+		}
+	}
+}
+
+func TestBaselineStallReason(t *testing.T) {
+	for _, test := range []struct {
+		required, attempts, incomplete int
+		want                           string
+	}{
+		{required: 2, attempts: 0, incomplete: 0, want: ""},
+		{required: 2, attempts: 5, incomplete: 2, want: ""},
+		{required: 2, attempts: 6, incomplete: 2, want: BaselineStallNotConverged},
+		{required: 2, attempts: 7, incomplete: 0, want: BaselineStallNotConverged},
+		{required: 0, attempts: 2, incomplete: 0, want: ""},
+		{required: 0, attempts: 3, incomplete: 0, want: BaselineStallNotConverged},
+		{required: 10, attempts: 0, incomplete: 3, want: BaselineStallIncomplete},
+		{required: 2, attempts: 6, incomplete: 3, want: BaselineStallIncomplete},
+	} {
+		if got := BaselineStallReason(test.required, test.attempts, test.incomplete); got != test.want {
+			t.Errorf("BaselineStallReason(%d, %d, %d) = %q, want %q", test.required, test.attempts, test.incomplete, got, test.want)
+		}
+	}
+}
+
 func TestIncompleteScanLearningStallAndServiceFiltering(t *testing.T) {
 	job := config.Job{Name: "incomplete", Baseline: config.Baseline{Samples: 2}, Change: config.Change{Confirmations: 1}}
 	hosts := make([]model.HostObservation, 0, 9)

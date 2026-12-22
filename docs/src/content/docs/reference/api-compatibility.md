@@ -317,6 +317,53 @@ The `baseline` object of `GET /api/v1/jobs/{jobID}`, of the job create and
 update responses, and of `GET /api/v1/jobs` is built from the same compact
 runtime summary, so its `host_count` is the same in all of them.
 
+## Baseline status
+
+The `status` of the `baseline` object is one of these values:
+
+| `status` | Meaning |
+| --- | --- |
+| `collecting` | The job has no baseline yet and is learning one. |
+| `stalled` | The job has no baseline yet, and learning does not finish. `stalled_reason` says why. |
+| `complete` | The baseline is active. |
+| `updating` | The baseline is active, but it was recorded for another spelling or an earlier version of the job's scope. |
+
+`stalled_reason` is present only with the status `stalled`:
+
+| `stalled_reason` | Meaning |
+| --- | --- |
+| `incomplete` | At least three scans since the last complete one had incomplete coverage, so they did not count as samples. `incomplete_attempts` counts them. |
+| `not_converged` | The job completed at least three times its `baseline_samples` scans, and at least three, without that many matching scans in a row. `attempts` counts the complete scans since learning started, and `samples` counts the current matching scans in a row. |
+
+`incomplete` is reported when both are true. A `stalled` job keeps learning,
+and its status becomes `complete` when enough scans in a row match.
+
+Releases up to v0.45.19 do not return `stalled_reason`. They report `stalled`
+only for incomplete coverage, and a baseline that does not converge as
+`collecting`. Clients should treat `stalled` without a reason, or with an
+unknown one, as stalled learning.
+
+## Job monitoring summary
+
+Each job of `GET /api/v1/jobs` has a `monitoring` object. Its
+`attention_reason` names the most important known problem, in this order:
+
+| `attention_reason` | Meaning |
+| --- | --- |
+| `stalled_cycle` | The saved scan cycle stalled and needs a manual retry. |
+| `probe_budget_skipped` | The last scheduled run was skipped because it exceeded the probe budget. |
+| `failed` | The latest scan attempt failed or timed out. |
+| `incomplete` | The latest scan attempt was incomplete. |
+| `baseline_not_converged` | The `baseline` object reports `stalled` with the reason `not_converged`. |
+| `none` | No problem is known. |
+
+Queued, running, or progressing work hides `probe_budget_skipped`, `failed`,
+and `incomplete`, because its result replaces the older one. It does not hide
+`stalled_cycle` or `baseline_not_converged`.
+
+Releases up to v0.45.19 do not return `baseline_not_converged`. Clients should
+treat an unknown reason as a job that needs attention.
+
 ## Per-address port changes
 
 A change in scan `changes`, an incident, a pending change, or an event can

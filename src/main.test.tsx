@@ -610,6 +610,31 @@ describe('application shell', () => {
     expect(screen.getByText(/Needs attention · Last scheduled run skipped \(probe budget\)/)).toBeInTheDocument()
   })
 
+  it('shows a baseline that does not converge on its card and under Needs attention', async () => {
+    const monitoring = (attention: string) => ({
+      availability: 'available', history_available: true, activity: 'none', schedule_state: 'scheduled',
+      next_run_at: '2026-10-12T00:00:00Z', timezone: 'UTC', latest_attempt: null,
+      latest_successful_scan: null, attention_reason: attention,
+    })
+    vi.mocked(listJobs).mockResolvedValue({ jobs: [
+      { id: 'learning', revision: 1, enabled: true, archived: false, job: { name: 'Learning monitor', targets: ['198.51.100.10'], schedule: '0 * * * *', baseline_samples: 2 }, baseline: { status: 'collecting', samples: 1, attempts: 1 }, monitoring: monitoring('none') },
+      { id: 'flapping', revision: 1, enabled: true, archived: false, job: { name: 'Flapping monitor', targets: ['198.51.100.20'], schedule: '0 * * * *', baseline_samples: 2 }, baseline: { status: 'stalled', stalled_reason: 'not_converged', samples: 1, attempts: 24 }, monitoring: monitoring('baseline_not_converged') },
+    ] } as never)
+    vi.mocked(getSession).mockResolvedValue({ role: 'viewer', user_id: 'viewer', username: 'viewer', permissions: ['jobs.read'], csrf_token: '', totp_enabled: false, password_requirements: { minimum_length: 12 } } as never)
+    renderWithProviders(<Jobs />)
+
+    const card = await screen.findByRole('article', { name: 'Flapping monitor' })
+    expect(card).toHaveTextContent('⚠ Baseline not converging')
+    expect(card).toHaveTextContent('Needs attention · Consecutive scans differ')
+    expect(screen.getByRole('article', { name: 'Learning monitor' })).toHaveTextContent('◌ Collecting 1/2')
+    expect(screen.getByRole('article', { name: 'Learning monitor' })).not.toHaveTextContent('Needs attention')
+
+    fireEvent.change(screen.getByRole('combobox', { name: 'Filter jobs' }), { target: { value: 'attention' } })
+    expect(screen.getByRole('article', { name: 'Flapping monitor' })).toBeInTheDocument()
+    expect(screen.queryByRole('article', { name: 'Learning monitor' })).not.toBeInTheDocument()
+    expect(screen.getByText('Showing 1 of 2 jobs')).toBeInTheDocument()
+  })
+
   it('searches job names and configured targets, composes with attention, and clears to that filter', async () => {
     const allJobs = [
       { id: 'gateway', revision: 1, enabled: true, archived: false, job: { name: 'Gateway monitor', targets: ['192.0.2.10'], schedule: '0 * * * *' }, baseline: { status: 'complete', samples: 1 }, monitoring: { availability: 'available', attention_reason: 'none' } },

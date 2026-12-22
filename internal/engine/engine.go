@@ -467,6 +467,39 @@ const totalLossConfirmationScans = 2
 // operator is warned that baseline learning cannot converge.
 const BaselineStallThreshold = 3
 
+// Reasons that learning of a first baseline counts as stalled.
+const (
+	// BaselineStallIncomplete means that repeated scans had incomplete
+	// coverage, so they did not count as samples.
+	BaselineStallIncomplete = "incomplete"
+	// BaselineStallNotConverged means that complete scans keep differing, so
+	// the required number of matching samples was not reached.
+	BaselineStallNotConverged = "not_converged"
+)
+
+// baselineConvergenceLimit is the number of complete scans after which a job
+// that needs required matching samples counts as not converging.
+func baselineConvergenceLimit(required int) int {
+	return max(required*3, BaselineStallThreshold)
+}
+
+// BaselineStallReason says why a job without a baseline counts as stalled, or
+// returns an empty string while its learning progresses normally. attempts
+// counts the complete scans and incomplete the scans without complete
+// coverage. Missing coverage is reported first, because no sample can count
+// until it is resolved. The reason stays set past its limit, while the
+// baseline-stalled event is sent only by the scan that reaches the limit.
+func BaselineStallReason(required, attempts, incomplete int) string {
+	switch {
+	case incomplete >= BaselineStallThreshold:
+		return BaselineStallIncomplete
+	case attempts >= baselineConvergenceLimit(required):
+		return BaselineStallNotConverged
+	default:
+		return ""
+	}
+}
+
 // guardTotalLoss returns a scan-level anomaly event while a zero-positive
 // result is awaiting one matching confirmation. Once the confirmation count
 // is reached, the confirmed state is kept for the rest of the outage so later
@@ -1075,11 +1108,8 @@ func advanceCandidateWithDNSMode(state *model.JobState, scan model.Scan, require
 		}
 		return []model.Event{{Type: typeName, Job: scan.Job, ScanID: scan.ID, Message: message, CreatedAt: scan.FinishedAt}}
 	}
-	stallAt := required * 3
-	if stallAt < BaselineStallThreshold {
-		stallAt = BaselineStallThreshold
-	}
-	if state.CandidateAttempts == stallAt {
+	// The exact match sends the event once, not after every later scan.
+	if state.CandidateAttempts == baselineConvergenceLimit(required) {
 		return []model.Event{{Type: "baseline-stalled", Job: scan.Job, ScanID: scan.ID, Message: fmt.Sprintf("Baseline has not converged after %d scans", state.CandidateAttempts), CreatedAt: scan.FinishedAt}}
 	}
 	return nil

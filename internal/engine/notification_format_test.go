@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/crypt0rr/edgewatch/internal/model"
 )
@@ -171,5 +172,88 @@ func TestScanOutcomeMessageSanitizesUntrustedErrorText(t *testing.T) {
 	want := "Scan failed: Nmap: probe ‹＠everyone› hidden"
 	if got != want {
 		t.Fatalf("scanOutcomeMessage() = %q, want %q", got, want)
+	}
+}
+
+func portChanges(count int, criticalEvery int) []model.Change {
+	changes := make([]model.Change, count)
+	for index := range changes {
+		changes[index] = model.Change{Kind: "port", Target: fmt.Sprintf("host-%03d.example", index), Protocol: "tcp", Port: 443, Old: "not-open", New: "open", Severity: "warning"}
+		if criticalEvery > 0 && index%criticalEvery == criticalEvery-1 {
+			changes[index].Severity = "critical"
+		}
+	}
+	return changes
+}
+
+func TestFormatEventWithinShortensOnlyAMessageThatIsTooLong(t *testing.T) {
+	t.Parallel()
+	event := model.Event{Type: "changes-detected", Job: "edge", ScanID: "scan-1", Changes: portChanges(100, 25)}
+	full := FormatEvent(event)
+	if got := FormatEventWithin(event, len(full)); got != full {
+		t.Fatalf("a message of exactly the limit changed:\n%s", got)
+	}
+	if got := FormatEventWithin(event, len(full)-1); len(got) >= len(full) || !strings.HasSuffix(got, "\nand 1 more change (see the console)") {
+		t.Errorf("a message of one byte too many = %q", got)
+	}
+	for _, limit := range []int{len(full) - 200, 4086, 1000, 300} {
+		got := FormatEventWithin(event, limit)
+		if len(got) > limit || len(got) < limit-100 {
+			t.Errorf("limit %d: the message has %d bytes", limit, len(got))
+		}
+		if !strings.HasPrefix(got, "🔴 EdgeWatch: 100 baseline changes confirmed\nJob: edge\nScan: scan-1\n- [critical] host-024.example") {
+			t.Errorf("limit %d: the message does not start with its headline and a critical change:\n%s", limit, got)
+		}
+		lines := strings.Split(got, "\n")
+		listed := strings.Count(got, "\n- [")
+		if want := fmt.Sprintf("and %d more changes (see the console)", 100-listed); lines[len(lines)-1] != want {
+			t.Errorf("limit %d: the last line is %q, want %q", limit, lines[len(lines)-1], want)
+		}
+		if last := strings.LastIndex(got, "[critical]"); strings.Contains(got[:last], "[warning]") {
+			t.Errorf("limit %d: a critical change follows another one:\n%s", limit, got)
+		}
+	}
+	if len(event.Changes) != 100 || event.Changes[0].Severity != "warning" {
+		t.Fatal("shortening the message changed the event")
+	}
+}
+
+func TestFormatEventWithinCountsEveryOmittedChange(t *testing.T) {
+	t.Parallel()
+	// The last change is too long to list, and the shorter one after it fits.
+	changes := portChanges(3, 0)
+	changes[1].Target = strings.Repeat("a", 400)
+	event := model.Event{Type: "changes-detected", Job: "edge", Changes: changes}
+	want := "EdgeWatch: 3 baseline changes confirmed\nJob: edge\n- [warning] host-000.example tcp/443: not-open -> open\n- [warning] host-002.example tcp/443: not-open -> open\nand 1 more change (see the console)"
+	if got := FormatEventWithin(event, 300); got != want {
+		t.Errorf("message = %q, want %q", got, want)
+	}
+	// An event above the payload limit is stored without its changes, and its
+	// headline keeps the total and the critical marker.
+	stored, _, err := model.MarshalBoundedEvent(model.Event{Type: "changes-detected", Job: "edge", Changes: portChanges(1000, 1000)}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := FormatEventWithin(stored, 4086), "🔴 EdgeWatch: 1000 baseline changes confirmed (details truncated)\nJob: edge"; got != want {
+		t.Errorf("message = %q, want %q", got, want)
+	}
+}
+
+func TestFormatEventWithinNeverSplitsACharacter(t *testing.T) {
+	t.Parallel()
+	for _, event := range []model.Event{
+		{Type: "scan-anomaly", Job: strings.Repeat("é", 300), Message: strings.Repeat("€", 300)},
+		{Type: "changes-detected", Job: strings.Repeat("🔒", 300), Changes: portChanges(3, 0)},
+	} {
+		full := FormatEvent(event)
+		for limit := range len(full) {
+			got := FormatEventWithin(event, limit)
+			if !utf8.ValidString(got) {
+				t.Fatalf("limit %d: the message %q is not valid UTF-8", limit, got)
+			}
+			if limit >= 100 && (len(got) > limit || len(got) < limit-120) {
+				t.Fatalf("limit %d: the message has %d bytes", limit, len(got))
+			}
+		}
 	}
 }

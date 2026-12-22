@@ -215,10 +215,10 @@ func notificationChildEnvironment() []string {
 // process globals until exit. A failed send is a ChildExitError, whose exit
 // status reports the class of the failure.
 func RunSendChild(input io.Reader) error {
-	return runSendChild(input, sendInProcessWithPolicyForChild)
+	return runSendChild(input, sendInProcessWithPolicyForChild, sendInProcessForChild)
 }
 
-func runSendChild(input io.Reader, guardedSend func(context.Context, string, string, *destinationPolicy) error) error {
+func runSendChild(input io.Reader, guardedSend func(context.Context, string, string, *destinationPolicy) error, plainSend func(string, string) error) error {
 	if input == nil {
 		return errors.New("notification child input is required")
 	}
@@ -237,7 +237,7 @@ func runSendChild(input io.Reader, guardedSend func(context.Context, string, str
 	if policy != nil {
 		err = guardedSend(context.Background(), request.URL, request.Message, policy)
 	} else {
-		err = sendInProcess(request.URL, request.Message)
+		err = plainSend(request.URL, request.Message)
 	}
 	if err != nil {
 		return &ChildExitError{code: notificationChildExitCode(err), err: err}

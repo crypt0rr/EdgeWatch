@@ -934,7 +934,7 @@ func (n *Notifier) deliverOne(ctx context.Context, delivery store.Delivery, dest
 			return n.Store.System().BeginDeliveryAttempt(attemptCtx, delivery.ID, delivery.ClaimToken)
 		}))
 		attemptCtx = withDestinationPolicy(attemptCtx, activePolicy)
-		sendErr = safeSendContext(attemptCtx, raw, alertMessage(delivery.Event, time.Now()))
+		sendErr = safeSendContext(attemptCtx, raw, alertMessage(delivery.Event, time.Now(), messageLimit(raw)))
 		if errors.Is(sendErr, store.ErrDeliveryWindowHeld) {
 			// The final durable gate already released the claim without a
 			// provider attempt. The row will be coalesced into the close review.
@@ -964,13 +964,31 @@ func (n *Notifier) deliverOne(ctx context.Context, delivery store.Delivery, dest
 
 // alertMessage formats the message of an alert. An alert that is delivered
 // late, after a provider outage or a redelivery, names when it was raised,
-// so its recipients do not take it for a new one.
-func alertMessage(event model.Event, now time.Time) string {
-	message := engine.FormatEvent(event)
+// so its recipients do not take it for a new one. A message longer than limit
+// bytes is shortened to fit, with that line; a limit of 0 means no limit.
+func alertMessage(event model.Event, now time.Time, limit int) string {
+	raised := ""
 	if !event.CreatedAt.IsZero() && now.Sub(event.CreatedAt) > lateAlertAge {
-		message += "\nRaised at " + event.CreatedAt.UTC().Format("2006-01-02 15:04 UTC")
+		raised = "\nRaised at " + event.CreatedAt.UTC().Format("2006-01-02 15:04 UTC")
 	}
-	return message
+	if limit <= 0 {
+		return engine.FormatEvent(event) + raised
+	}
+	return engine.FormatEventWithin(event, limit-len(raised)) + raised
+}
+
+// messageLimits are the message sizes in UTF-8 bytes above which Shoutrrr
+// refuses a message without sending anything. Telegram counts the title line
+// that Shoutrrr adds after its own check toward the same 4096 characters.
+var messageLimits = map[string]int{
+	"telegram": 4096 - len(notificationTitle+"\n"),
+	"zulip":    10000,
+}
+
+// messageLimit returns the longest message that the provider of a destination
+// URL accepts, or 0 for a provider without a known limit.
+func messageLimit(rawURL string) int {
+	return messageLimits[providerForURL(rawURL)]
 }
 
 // recordResult records the outcome of a send. The result write gets a fresh
@@ -1051,6 +1069,19 @@ func send(ctx context.Context, rawURL, message string) error {
 var notificationIsTestBinary = isTestBinary
 var notificationProcessRunner notificationSendFunc = runNotificationProcess
 
+// notificationTitle is the title of every message, for the providers that
+// have one.
+const notificationTitle = "EdgeWatch"
+
+// sendInProcessForChild is sendInProcess for the notification child. It also
+// reports a failed request that the provider does not report. The recorder
+// stays in place until the child exits, so a send that timed out cannot race
+// with its removal.
+func sendInProcessForChild(rawURL, message string) error {
+	recorder := recordSend()
+	return recorder.result(sendInProcess(rawURL, message))
+}
+
 // sendInProcess sends with the provider code in this process and returns
 // errProviderTimeout when the provider does not answer within the provider
 // timeout.
@@ -1066,7 +1097,7 @@ func sendInProcess(rawURL, message string) error {
 			return err
 		}
 		sender.Timeout = routerTimeout
-		return errors.Join(sender.Send(message, &types.Params{"title": "EdgeWatch"})...)
+		return errors.Join(sender.Send(message, &types.Params{"title": notificationTitle})...)
 	})
 }
 
@@ -1126,6 +1157,7 @@ func sendInProcessWithPolicyLifetime(ctx context.Context, rawURL, message string
 	// The child preflight ran through the same Resolver hook, but the SMTP
 	// classification below is about the provider's own lookup only.
 	blocked.reset()
+	recorder := recordSend()
 	err = withProviderTimeout(func() error {
 		service, err := (&router.ServiceRouter{}).Locate(rawURL)
 		if err != nil {
@@ -1134,8 +1166,9 @@ func sendInProcessWithPolicyLifetime(ctx context.Context, rawURL, message string
 		if err := guardProviderClient(policy, service); err != nil {
 			return err
 		}
-		return service.Send(message, &types.Params{"title": "EdgeWatch"})
+		return service.Send(message, &types.Params{"title": notificationTitle})
 	})
+	err = recorder.result(err)
 	if providerRefusedDestination(err) || smtpDestinationWasRefused(err, rawURL, blocked) {
 		return ErrDestinationExcluded
 	}

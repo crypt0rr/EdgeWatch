@@ -342,7 +342,7 @@ Lowering `baseline_samples` keeps the counters of a job that is learning, so
 `samples` can already reach the new number. Such a job is not reported as
 `not_converged`, and the next matching scan completes its baseline.
 
-Releases up to v0.45.19 do not return `stalled_reason`. They report `stalled`
+Releases up to v0.45.20 do not return `stalled_reason`. They report `stalled`
 only for incomplete coverage, and a baseline that does not converge as
 `collecting`. Clients should treat `stalled` without a reason, or with an
 unknown one, as stalled learning.
@@ -365,7 +365,7 @@ Queued, running, or progressing work hides `probe_budget_skipped`, `failed`,
 and `incomplete`, because its result replaces the older one. It does not hide
 `stalled_cycle` or `baseline_not_converged`.
 
-Releases up to v0.45.19 do not return `baseline_not_converged`. Clients should
+Releases up to v0.45.20 do not return `baseline_not_converged`. Clients should
 treat an unknown reason as a job that needs attention.
 
 ## Per-address port changes

@@ -240,9 +240,17 @@ vulnerability scan can then fail for every pull request.
 
 `./scripts/check-apk-pins.sh` recognizes this. For a pin that serves both
 architectures, it prints `split:` instead of `stale:`, lists the build in each
-index, and exits with status 1. Do not update such a pin to either version. If
-the new build is not urgent, wait until both indexes list it. Otherwise, pin
-the package per architecture for as long as the split lasts.
+index and the Dockerfile lines with the pin, and exits with status 1. Do not
+update such a pin to either version.
+
+If the new build is not urgent, you can wait until both indexes list it. While
+you wait, a release can fail: it builds without a cache, and the index of the
+platform that is ahead no longer has the pinned build. The build then passes
+only if the base image already contains that build. The Alpine image contains
+BusyBox and OpenSSL, for example, but not nmap.
+
+If the new build is urgent, or if you must release before the split is over,
+pin the package per architecture for as long as the split lasts.
 
 #### Pin per architecture
 
@@ -271,9 +279,20 @@ Then run both checks that read it:
   the `case` in the runtime stage only in this form.
 
 Both refuse another selector, an unknown or missing architecture, and an
-unpinned or repeated package. The build stages have no such form, because they
-run on the build platform and not on the target architecture. If one of their
-packages splits, wait until both indexes agree.
+unpinned or repeated package.
+
+The build stages have no such form, because they run on the build platform and
+not on the target architecture. If one of their packages splits, wait until
+both indexes agree. While x86_64 is ahead, a release can fail for the reason
+above, because it builds these stages on x86_64. For git it always fails,
+because the `golang` image does not contain git. Do not update the pin to the
+new build either: CI also builds these stages on ARM64, which does not have it
+yet.
+
+`ca-certificates` is pinned in the runtime stage and in the build stages. After
+you pin it per architecture in the runtime stage, the check still reports its
+split and exits with status 1. The lines that it lists are then those of the
+build stages, which have to wait.
 
 Renovate reads the pins of both architectures, but it looks up one version per
 package. During the split it therefore proposes the same version for both.

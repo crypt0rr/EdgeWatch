@@ -26,7 +26,8 @@
 # 1  A pin needs attention: it is stale, because its index no longer has the
 #    pinned version, or it is one pin for both architectures during a split.
 #    Such a pin fails even when one index still has it, because the other
-#    index does not.
+#    index does not. A build stage cannot pin per architecture, so the split
+#    of its package keeps this status until it is over.
 # 2  The Dockerfile or an index cannot be read, or the Dockerfile has an
 #    `apk add` that this check does not support.
 #
@@ -50,14 +51,15 @@ fi
 workdir="$(mktemp -d)"
 trap 'rm -rf "$workdir"' EXIT
 
-# Print "BRANCH ARCHITECTURE PACKAGE=VERSION" for each package of each
+# Print "BRANCH ARCHITECTURE PACKAGE=VERSION LINE" for each package of each
 # `apk add`, after joining continuation lines and dropping comment and blank
 # lines as Docker does. ARCHITECTURE is "all" unless the pin is for one target
-# architecture. A stage takes its branch from an alpine:3.N base or an image
-# tag ending in -alpine3.N, or from the earlier stage it builds on. An unpinned
-# package, a package that one RUN pins twice, an apk option that can change the
-# repository or the installed set, a stage whose branch is unknown, and any
-# other way to select packages by TARGETARCH fail closed.
+# architecture, and LINE is where its RUN starts. A stage takes its branch from
+# an alpine:3.N base or an image tag ending in -alpine3.N, or from the earlier
+# stage it builds on. An unpinned package, a package that one RUN pins twice,
+# an apk option that can change the repository or the installed set, a stage
+# whose branch is unknown, and any other way to select packages by TARGETARCH
+# fail closed.
 awk '
 function fail(message) {
   print FILENAME ":" start ": " message > "/dev/stderr"
@@ -127,12 +129,12 @@ function architecture_pins(words,    position, names, total, i) {
   for (total = 0; words[position] != ";;"; position++) {
     names[++total] = package_name(words[position])
     claim(names[total])
-    print branch " x86_64 " words[position]
+    print branch " x86_64 " words[position] " " start
   }
   position = expect(words, position, ";; arm64) set --")
   for (i = 0; words[position] != ";;"; position++) {
     if (package_name(words[position]) != names[++i]) break
-    print branch " aarch64 " words[position]
+    print branch " aarch64 " words[position] " " start
   }
   if (total == 0 || i != total || words[position] != ";;") {
     fail("amd64 and arm64 must pin the same apk packages in the same order")
@@ -185,7 +187,7 @@ function instruction(text,    words, count, image, index_, word, selected) {
       packages++
       if (index_ == selected) continue
       claim(package_name(word))
-      print branch " all " word
+      print branch " all " word " " start
     }
     if (packages == 0) fail("apk add installs no package")
   }
@@ -210,7 +212,9 @@ END {
   if (failed) exit 2
   if (logical != "") { sub(/^[ \t]+/, "", logical); sub(/[ \t]+$/, "", logical); instruction(logical) }
 }
-' "$dockerfile" | LC_ALL=C sort -u > "$workdir/pins" || exit 2
+' "$dockerfile" | LC_ALL=C sort -u > "$workdir/pin-lines" || exit 2
+# Stages can share a pin. It counts once.
+cut -d' ' -f1-3 "$workdir/pin-lines" | LC_ALL=C uniq > "$workdir/pins"
 if [[ ! -s "$workdir/pins" ]]; then
   echo "$dockerfile has no apk add package" >&2
   exit 2
@@ -279,6 +283,10 @@ while read -r branch; do
       for architecture in "${architectures[@]}"; do
         echo "  $architecture: $(paste -sd, "$workdir/listed-$architecture")" >&2
       done
+      # Only the runtime stage can pin per architecture, so name every RUN
+      # that still has this one pin.
+      echo "  Dockerfile lines: $(awk -v pin="$branch all $pin" '$1 " " $2 " " $3 == pin { print $4 }' "$workdir/pin-lines" |
+        sort -n | paste -sd, -)" >&2
     else
       stale=$((stale + 1))
       echo "stale: $label is no longer in the Alpine v$branch index; it lists" >&2

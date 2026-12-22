@@ -2461,6 +2461,8 @@ test('the apk pin check reports a split when no version is in both Alpine indexe
   const check = await apkPinChecker(t)
   const total = new Set(apkPackagePins(singlePin(newVersion))).size
   const split = await mirror(t, newVersion, oldVersion)
+  const lines = (source, name) => dockerfileInstructions(source)
+    .filter((instruction) => instruction.name === 'RUN' && instruction.args.includes(` ${name}=`)).map(({ line }) => line).join(',')
 
   // Neither the old nor the new version may be recommended: each breaks the
   // platform that does not have it.
@@ -2469,7 +2471,7 @@ test('the apk pin check reports a split when no version is in both Alpine indexe
     assert.equal(result.status, 1, result.stderr)
     for (const name of ['busybox', 'busybox-binsh', 'ssl_client']) {
       assert.ok(result.stderr.includes(`split: ${name}=${version} cannot match both architectures, because the Alpine v${alpineBranch} indexes list different builds\n` +
-        `  x86_64: ${name}=${newVersion}\n  aarch64: ${name}=${oldVersion}\n`), result.stderr)
+        `  x86_64: ${name}=${newVersion}\n  aarch64: ${name}=${oldVersion}\n  Dockerfile lines: ${lines(singlePin(version), name)}\n`), result.stderr)
     }
     assert.match(result.stderr, new RegExp(`^3 of ${total} apk pins in .*Dockerfile cannot match both architectures; do not update them to one version, but follow "Alpine version splits" in the maintainer guide$`, 'm'))
     assert.doesNotMatch(result.stderr, /stale|update them to the listed versions/)
@@ -2485,6 +2487,47 @@ test('the apk pin check reports a split when no version is in both Alpine indexe
   assert.match(both.stderr, new RegExp(`^1 of ${total} apk pins .* are stale; update them to the listed versions$`, 'm'))
   assert.match(contributingGuide, /^### Alpine version splits$/m,
     'the check must name a section of the maintainer guide')
+})
+
+// The build stages run on the build platform, so they keep one pin during a
+// split. After the runtime stage pins the package per architecture, the check
+// must show that only the build stages are left.
+test('the apk pin check names the lines of a split pin that build stages still share', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'edgewatch-apk-split-lines-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const mirror = await createAlpineMirror(t, '3.24', {
+    x86_64: { main: ['ca-certificates=2-r0', 'zlib=1.0-r0'], community: [] },
+    aarch64: { main: ['ca-certificates=1-r0', 'zlib=1.0-r0'], community: [] },
+  })
+  const check = async (runtime) => {
+    await writeFile(join(directory, 'Dockerfile'), [
+      'FROM --platform=$BUILDPLATFORM golang:1.27.3-alpine3.24 AS first',
+      'RUN apk add --no-cache ca-certificates=1-r0',
+      'FROM --platform=$BUILDPLATFORM golang:1.27.3-alpine3.24 AS second',
+      'RUN apk add --no-cache zlib=1.0-r0 \\',
+      '    ca-certificates=1-r0',
+      'FROM alpine:3.24.2',
+      ...runtime,
+    ].join('\n') + '\n')
+    return runApkPinCheck(mirror, join(directory, 'Dockerfile'))
+  }
+  const split = (lines) => 'split: ca-certificates=1-r0 cannot match both architectures, because the Alpine v3.24 indexes list different builds\n' +
+    `  x86_64: ca-certificates=2-r0\n  aarch64: ca-certificates=1-r0\n  Dockerfile lines: ${lines}\n`
+
+  const before = await check(['RUN \\', '  # The runtime stage.', '  apk add --no-cache ca-certificates=1-r0 zlib=1.0-r0'])
+  assert.equal(before.status, 1, before.stderr)
+  assert.ok(before.stderr.includes(split('2,4,7')), before.stderr)
+  assert.match(before.stderr, /^1 of 2 apk pins /m, 'a pin that stages share counts once')
+
+  const after = await check([
+    'ARG TARGETARCH',
+    'RUN case "${TARGETARCH}" in amd64) set -- ca-certificates=2-r0 ;; arm64) set -- ca-certificates=1-r0 ;; *) echo "no apk pins for ${TARGETARCH}" >&2; exit 1 ;; esac && apk add --no-cache "$@" zlib=1.0-r0',
+  ])
+  assert.equal(after.status, 1, after.stderr)
+  assert.ok(after.stderr.includes(split('2,4')), after.stderr)
+  assert.match(after.stderr, /^1 of 4 apk pins /m)
+  assert.match(after.stdout, /^current: ca-certificates=2-r0 for x86_64 /m)
+  assert.match(after.stdout, /^current: ca-certificates=1-r0 for aarch64 /m)
 })
 
 test('the apk pin check compares a pin per architecture only with its own index', async (t) => {

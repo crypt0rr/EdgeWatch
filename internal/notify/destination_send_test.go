@@ -116,13 +116,13 @@ func TestTeamsHostQueryIsCheckedAtProviderAndFinalDial(t *testing.T) {
 		t.Fatalf("preflight opened another connection: %d", got)
 	}
 
-	service, err := (&router.ServiceRouter{}).Locate(rawURL)
+	restore, err := installDestinationGuards(policy, &blockedDNSNames{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	guarded, _ := service.(guardedHTTPClient)
-	restore, err := installDestinationGuards(policy, guarded, &blockedDNSNames{})
+	service, err := (&router.ServiceRouter{}).Locate(rawURL)
 	if err != nil {
+		restore()
 		t.Fatal(err)
 	}
 	providerErr := service.Send("guarded Teams target", &types.Params{"title": "EdgeWatch"})
@@ -387,7 +387,7 @@ func TestPolicyRedirectKeepsTheRedirectLimit(t *testing.T) {
 
 func TestInstallDestinationGuardsWithoutPolicyIsNoOp(t *testing.T) {
 	oldResolver, oldClient, oldTransport := net.DefaultResolver, http.DefaultClient, http.DefaultTransport
-	restore, err := installDestinationGuards(nil, nil, nil)
+	restore, err := installDestinationGuards(nil, nil)
 	if err != nil || restore == nil {
 		t.Fatalf("policy-free guard install returned restore=%t, error=%v; want no-op restore", restore != nil, err)
 	}
@@ -952,7 +952,7 @@ func TestInProcessGuardedSendRestoresGlobalsAfterProxyRefusal(t *testing.T) {
 	}
 }
 
-func TestInstallDestinationGuardsRestoresGlobalsForUnsupportedProviderTransport(t *testing.T) {
+func TestUnsupportedProviderTransportFailsAndGuardsRestoreGlobals(t *testing.T) {
 	oldResolver := net.DefaultResolver
 	oldHTTPClient := http.DefaultClient
 	oldDefaultTransport := http.DefaultTransport
@@ -965,15 +965,21 @@ func TestInstallDestinationGuardsRestoresGlobalsForUnsupportedProviderTransport(
 	oldProxy, oldDial := defaultTransport.Proxy, defaultTransport.DialContext
 	serviceClient := &http.Client{Transport: destinationOpaqueRoundTripper{}}
 
-	restore, err := installDestinationGuards(destinationTestPolicy(t), destinationTestHTTPService{client: serviceClient}, &blockedDNSNames{})
-	if err == nil || restore != nil || err.Error() != "notification provider transport is unavailable" {
-		t.Fatalf("installDestinationGuards returned restore=%t, error=%v; want a sanitized transport error and no restore function", restore != nil, err)
+	policy := destinationTestPolicy(t)
+	restore, err := installDestinationGuards(policy, &blockedDNSNames{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = guardProviderClient(policy, destinationTestHTTPService{client: serviceClient})
+	restore()
+	if err == nil || err.Error() != "notification provider transport is unavailable" {
+		t.Fatalf("guardProviderClient = %v, want a sanitized transport error", err)
 	}
 	if net.DefaultResolver != oldResolver || http.DefaultClient != oldHTTPClient || http.DefaultTransport != oldDefaultTransport || http.DefaultClient.Transport != oldClientTransport {
-		t.Fatal("failed guard installation did not restore resolver and HTTP transport globals")
+		t.Fatal("the guards did not restore resolver and HTTP transport globals")
 	}
 	if !sameDestinationTestFunc(http.DefaultClient.CheckRedirect, oldClientRedirect) || !sameDestinationTestFunc(defaultTransport.Proxy, oldProxy) || !sameDestinationTestFunc(defaultTransport.DialContext, oldDial) {
-		t.Fatal("failed guard installation did not restore redirect, proxy, and dial hooks")
+		t.Fatal("the guards did not restore redirect, proxy, and dial hooks")
 	}
 	if _, ok := serviceClient.Transport.(destinationOpaqueRoundTripper); !ok {
 		t.Fatal("failed guard installation mutated the provider's unsupported transport")

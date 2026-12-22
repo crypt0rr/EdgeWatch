@@ -762,24 +762,53 @@ type guardedHTTPClient interface {
 	GetHTTPClient() *http.Client
 }
 
+// guardProviderClient confines the HTTP client that a provider created for
+// itself, which the process-wide guards do not reach. The client belongs to
+// this one send, so there is nothing to restore.
+func guardProviderClient(policy *destinationPolicy, service any) error {
+	provider, ok := service.(guardedHTTPClient)
+	if !ok {
+		return nil
+	}
+	client := provider.GetHTTPClient()
+	if client == nil || client == http.DefaultClient {
+		return nil
+	}
+	roundTripper := client.Transport
+	if roundTripper == nil {
+		roundTripper = http.DefaultTransport
+	}
+	transport, ok := roundTripper.(*http.Transport)
+	if !ok {
+		return errors.New("notification provider transport is unavailable")
+	}
+	guarded := transport.Clone()
+	guarded.Proxy = destinationProxyPolicy(transport.Proxy)
+	guarded.DialContext = destinationAddressDialer{policy: policy}.DialContext
+	client.Transport = guarded
+	client.CheckRedirect = policyRedirect(policy, client.CheckRedirect)
+	return nil
+}
+
 // installDestinationGuards confines policy-bearing provider code to checked
 // destinations and returns a cleanup for callers that run inside a longer-
-// lived process. The one-request production child uses
+// lived process. Install the guards before the provider is initialized, and
+// call guardProviderClient after that. The one-request production child uses
 // installDestinationGuardsForProcessExit instead.
-func installDestinationGuards(policy *destinationPolicy, service guardedHTTPClient, blocked *blockedDNSNames) (func(), error) {
-	return installDestinationGuardsWithLifetime(policy, service, blocked, false)
+func installDestinationGuards(policy *destinationPolicy, blocked *blockedDNSNames) (func(), error) {
+	return installDestinationGuardsWithLifetime(policy, blocked, false)
 }
 
 // installDestinationGuardsForProcessExit installs the destination policy for
 // the one-request notification child. The child deliberately keeps these
 // process globals until exit, so an in-flight provider dial cannot race with
 // restoration to the parent defaults.
-func installDestinationGuardsForProcessExit(policy *destinationPolicy, service guardedHTTPClient, blocked *blockedDNSNames) error {
-	_, err := installDestinationGuardsWithLifetime(policy, service, blocked, true)
+func installDestinationGuardsForProcessExit(policy *destinationPolicy, blocked *blockedDNSNames) error {
+	_, err := installDestinationGuardsWithLifetime(policy, blocked, true)
 	return err
 }
 
-func installDestinationGuardsWithLifetime(policy *destinationPolicy, service guardedHTTPClient, blocked *blockedDNSNames, processOwnsGlobalsUntilExit bool) (func(), error) {
+func installDestinationGuardsWithLifetime(policy *destinationPolicy, blocked *blockedDNSNames, processOwnsGlobalsUntilExit bool) (func(), error) {
 	if policy == nil {
 		return func() {}, nil
 	}
@@ -817,41 +846,7 @@ func installDestinationGuardsWithLifetime(policy *destinationPolicy, service gua
 	}
 	http.DefaultClient.CheckRedirect = policyRedirect(policy, oldDefaultClientRedirect)
 
-	var serviceClient *http.Client
-	var serviceTransport *http.Transport
-	var oldServiceTransport http.RoundTripper
-	var oldServiceRedirect func(*http.Request, []*http.Request) error
-	if service != nil {
-		serviceClient = service.GetHTTPClient()
-		if serviceClient != nil && serviceClient != http.DefaultClient {
-			oldServiceTransport = serviceClient.Transport
-			if serviceClient.Transport == nil {
-				serviceTransport = defaultTransport
-			} else {
-				serviceTransport, ok = serviceClient.Transport.(*http.Transport)
-			}
-			if !ok {
-				http.DefaultClient.Transport = oldDefaultClientTransport
-				http.DefaultClient.CheckRedirect = oldDefaultClientRedirect
-				defaultTransport.Proxy = oldDefaultTransportProxy
-				defaultTransport.DialContext = oldDefaultTransportDial
-				net.DefaultResolver = oldResolver
-				destinationGuardMu.Unlock()
-				return nil, errors.New("notification provider transport is unavailable")
-			}
-			cloned := serviceTransport.Clone()
-			cloned.Proxy = destinationProxyPolicy(serviceTransport.Proxy)
-			cloned.DialContext = guardedDial
-			serviceClient.Transport = cloned
-			oldServiceRedirect = serviceClient.CheckRedirect
-			serviceClient.CheckRedirect = policyRedirect(policy, oldServiceRedirect)
-		}
-	}
 	restore := func() {
-		if serviceClient != nil && serviceClient != http.DefaultClient {
-			serviceClient.Transport = oldServiceTransport
-			serviceClient.CheckRedirect = oldServiceRedirect
-		}
 		http.DefaultClient.Transport = oldDefaultClientTransport
 		http.DefaultClient.CheckRedirect = oldDefaultClientRedirect
 		defaultTransport.Proxy = oldDefaultTransportProxy

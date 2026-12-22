@@ -21,6 +21,11 @@ Choose a built-in provider to enter connection details in separate fields:
 - **Advanced Shoutrrr URL:** use this for any other provider Shoutrrr supports
   or when you already have a URL.
 
+EdgeWatch checks the form of a URL when you save it. It does not contact the
+provider and does not log in, so wrong credentials, such as a mistyped Matrix
+password, show only in the destination test or the first delivery. Send a test
+after you save.
+
 The form never reads a saved credential back. To rotate a saved destination,
 edit it and enter all fields for its new provider configuration; leaving the
 Advanced URL blank keeps its existing credentials. Replacing credentials
@@ -59,6 +64,8 @@ for providers such as the generic webhook, ntfy, Gotify, Matrix, Mattermost,
 and SMTP, and the `host` parameter for Teams. Providers that connect to a fixed
 public service, such as Discord, Slack, and Telegram, use that service's host
 instead of the URL host; the child still checks their final HTTP connections.
+A URL must name the host to connect to; a URL without a host is refused as
+well.
 
 The rule follows `scanner.target_exclusions`, with the same override: set it
 to an explicitly empty list, `[]`, to allow every address, which also lets the

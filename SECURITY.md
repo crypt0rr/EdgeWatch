@@ -938,7 +938,12 @@ prohibited A or AAAA answer before Go can connect. Literal addresses and
 hosts-file results are checked in the child's preflight; the DNS packet filter
 does not inspect hosts-file lookups. The system resolver and hosts file are
 host-operator-controlled, and their configuration is assumed stable for the
-short send. While the policy is active, saving a destination or replacing its
+short send. A URL that names no host is refused too, because there is no
+address to check. The daemon itself never contacts a provider: it checks only
+the form of a URL and the address of its host, and the child installs these
+guards before it initializes the provider.
+
+While the policy is active, saving a destination or replacing its
 URL also requires the host to resolve. A DNS error, empty answer, or lookup
 timeout is a fixed, redacted `400 validation_failed` response and saves
 nothing. During delivery, DNS errors, empty answers, malformed responses, and

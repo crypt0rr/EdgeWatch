@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/containrrr/shoutrrr"
 	"github.com/containrrr/shoutrrr/pkg/format"
 	"github.com/containrrr/shoutrrr/pkg/services/discord"
 	"github.com/containrrr/shoutrrr/pkg/services/ntfy"
@@ -52,7 +51,7 @@ func CompileProviderConfig(input ProviderConfig) (string, error) {
 	if err != nil {
 		return "", ErrInvalidProviderConfiguration
 	}
-	if _, err := shoutrrr.CreateSender(raw); err != nil {
+	if err := checkProviderURL(raw); err != nil {
 		return "", ErrInvalidProviderConfiguration
 	}
 	return raw, nil

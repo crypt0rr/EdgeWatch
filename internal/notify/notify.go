@@ -18,7 +18,6 @@ import (
 	"github.com/containrrr/shoutrrr"
 	"github.com/containrrr/shoutrrr/pkg/router"
 	"github.com/containrrr/shoutrrr/pkg/services/matrix"
-	"github.com/containrrr/shoutrrr/pkg/types"
 	"github.com/crypt0rr/edgewatch/internal/engine"
 	"github.com/crypt0rr/edgewatch/internal/model"
 	"github.com/crypt0rr/edgewatch/internal/store"
@@ -977,10 +976,12 @@ func alertMessage(event model.Event, now time.Time, limit int) string {
 	return engine.FormatEventWithin(event, limit-len(raised)) + raised
 }
 
-// messageLimits are the message sizes in UTF-8 bytes above which Shoutrrr
-// refuses a message without sending anything. Telegram counts the title line
-// that Shoutrrr adds after its own check toward the same 4096 characters.
+// messageLimits are the message sizes in UTF-8 bytes above which a provider
+// refuses a message. Shoutrrr sends nothing to Telegram or Zulip then. Discord
+// and Telegram count the title as well; Shoutrrr adds it to a Telegram message
+// after its own check of the 4096 characters.
 var messageLimits = map[string]int{
+	"discord":  discordMessageLimit - len(notificationTitle),
 	"telegram": 4096 - len(notificationTitle+"\n"),
 	"zulip":    10000,
 }
@@ -1086,18 +1087,14 @@ func sendInProcessForChild(rawURL, message string) error {
 // errProviderTimeout when the provider does not answer within the provider
 // timeout.
 func sendInProcess(rawURL, message string) error {
-	// The router's own timer reports a timeout only as text. It gets longer,
-	// so the provider timeout ends a slow send and reports it as a timeout.
-	routerTimeout := notificationProviderTimeout + time.Second
 	return withProviderTimeout(func() error {
 		// Some providers contact their server while their URL is parsed, so
 		// this counts toward the timeout as well.
-		sender, err := shoutrrr.CreateSender(rawURL)
+		service, err := (&router.ServiceRouter{}).Locate(rawURL)
 		if err != nil {
 			return err
 		}
-		sender.Timeout = routerTimeout
-		return errors.Join(sender.Send(message, &types.Params{"title": notificationTitle})...)
+		return sendToService(service, message)
 	})
 }
 
@@ -1118,8 +1115,7 @@ func withProviderTimeout(run func() error) error {
 }
 
 // sendInProcessWithPolicy applies a unit destination policy in the isolated
-// notification child. It locates the same Shoutrrr service and supplies the
-// same title parameter as the ordinary router path, while guarding the
+// notification child. It sends as sendInProcess does, while guarding the
 // provider's actual HTTP and SMTP network paths.
 func sendInProcessWithPolicy(ctx context.Context, rawURL, message string, policy *destinationPolicy) error {
 	return sendInProcessWithPolicyLifetime(ctx, rawURL, message, policy, false)
@@ -1166,7 +1162,7 @@ func sendInProcessWithPolicyLifetime(ctx context.Context, rawURL, message string
 		if err := guardProviderClient(policy, service); err != nil {
 			return err
 		}
-		return service.Send(message, &types.Params{"title": notificationTitle})
+		return sendToService(service, message)
 	})
 	err = recorder.result(err)
 	if providerRefusedDestination(err) || smtpDestinationWasRefused(err, rawURL, blocked) {

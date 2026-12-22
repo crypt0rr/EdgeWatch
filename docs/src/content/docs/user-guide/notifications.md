@@ -327,18 +327,21 @@ from it, the chats before it can receive the alert again with every retry, and
 the chats after it may not receive it. To avoid this, use a separate
 destination for each chat.
 
-Telegram and Zulip refuse long messages. An alert with too many changes for
-them keeps its headline with the total, its job, and its scan, lists the
-changes that fit with critical changes first, and ends with a line such as
-`and 214 more changes (see the console)`. For the rest, open the scan that the
-alert names or the job's incidents. A Telegram message has room for 4,086
-bytes and a Zulip message for 10,000.
+Discord, Telegram, and Zulip refuse long messages. An alert with too many
+changes for them keeps its headline with the total, its job, and its scan,
+lists the changes that fit with critical changes first, and ends with a line
+such as `and 214 more changes (see the console)`. For the rest, open the scan
+that the alert names or the job's incidents. A Discord message has room for
+5,991 bytes, a Telegram message for 4,086, and a Zulip message for 10,000.
+
+Discord shows an alert as one block, and continues an alert of more than 4,096
+bytes in another block of the same message. The `splitLines` and `json`
+settings of a Discord URL have no effect.
 
 EdgeWatch does not shorten alerts for other destinations, and their own limits
-apply. With its default settings, a Discord destination can lose lines of an
-alert with more than ten lines, including the headline. An alert with more than
-64 KiB of detail, which is several hundred changes, lists no changes at any
-destination: its headline gives the total and says `(details truncated)`.
+apply. An alert with more than 64 KiB of detail, which is several hundred
+changes, lists no changes at any destination: its headline gives the total and
+says `(details truncated)`.
 
 Delivery is at least once. After a provider accepts an alert, EdgeWatch
 retries recording the delivery for up to a minute if the database is busy.

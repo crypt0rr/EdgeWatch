@@ -347,10 +347,17 @@ not a success, such as a page from a proxy on the way, still counts as a
 delivery.
 
 Shoutrrr refuses a message above 4,096 bytes for Telegram and above 10,000
-bytes for Zulip before it sends anything. `messageLimits` in
-`internal/notify/notify.go` holds these limits, less the title line that
-Telegram counts too, and `engine.FormatEventWithin` shortens an alert to them.
-Check both when a Shoutrrr update changes a provider's message handling.
+bytes for Zulip before it sends anything, and Discord refuses a message above
+6,000 characters. `messageLimits` in `internal/notify/notify.go` holds these
+limits, less the title that Discord and Telegram count too, and
+`engine.FormatEventWithin` shortens an alert to them.
+
+EdgeWatch does not use the message splitting of Shoutrrr's Discord service,
+which overwrites lines that it has not sent yet. `discordEmbeds` in
+`internal/notify/discord.go` divides a message into embeds of at most 4,096
+bytes, and `sendToService` sends them in one request with `SendItems`. Check the
+limits and the splitting when a Shoutrrr update changes a provider's message
+handling.
 
 The pinned Shoutrrr v0.8.0 provider inventory is split by destination:
 

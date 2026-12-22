@@ -134,6 +134,7 @@ func (p *destinationPolicy) refuses(addr netip.Addr) bool {
 // that its provider connects to is, or resolves to, an address that the
 // policy refuses. An address that cannot be resolved is refused as well: the
 // active policy must verify a destination before allowing it to be contacted.
+// So is a URL that names no host, because there is no address to check.
 // The check runs when a unit's destination is saved and again in the
 // notification child immediately before a send.
 func (p *destinationPolicy) check(ctx context.Context, rawURL string) error {
@@ -146,7 +147,11 @@ func (p *destinationPolicy) check(ctx context.Context, rawURL string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	for _, host := range destinationHosts(rawURL) {
+	hosts, unnamed := checkedDestinationHosts(rawURL)
+	if unnamed {
+		return ErrDestinationExcluded
+	}
+	for _, host := range hosts {
 		if addr, err := netip.ParseAddr(host); err == nil {
 			if p.refuses(addr) {
 				return ErrDestinationExcluded
@@ -221,9 +226,16 @@ const teamsDefaultHost = "outlook.office.com"
 // candidate is checked because map iteration makes the provider's winner
 // nondeterministic.
 func destinationHosts(rawURL string) []string {
+	hosts, _ := checkedDestinationHosts(rawURL)
+	return hosts
+}
+
+// checkedDestinationHosts returns the hosts of destinationHosts, and whether
+// the URL leaves a host that the provider connects to empty.
+func checkedDestinationHosts(rawURL string) (result []string, unnamed bool) {
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	scheme := strings.ToLower(parsed.Scheme)
 	provider := scheme
@@ -238,9 +250,10 @@ func destinationHosts(rawURL string) []string {
 			if strings.EqualFold(key, "host") && len(values) > 0 {
 				hasHostOverride = true
 				host := providerHostname(values[0])
-				if host == "" {
+				if strings.TrimSpace(values[0]) == "" {
 					// Shoutrrr's Teams provider uses LegacyHost when the host
-					// parameter is explicitly empty.
+					// parameter is explicitly empty. A parameter with only a
+					// port names no host.
 					host = teamsDefaultHost
 				}
 				hosts = append(hosts, host)
@@ -261,13 +274,14 @@ func destinationHosts(rawURL string) []string {
 		hosts = append(hosts, parsed.Hostname())
 	}
 	if len(hosts) == 0 {
-		return nil
+		return nil, false
 	}
-	result := make([]string, 0, len(hosts))
+	result = make([]string, 0, len(hosts))
 	seen := make(map[string]struct{}, len(hosts))
 	for _, host := range hosts {
 		host = strings.Trim(strings.TrimSpace(host), "[]")
 		if host == "" {
+			unnamed = true
 			continue
 		}
 		key := strings.ToLower(host)
@@ -278,7 +292,7 @@ func destinationHosts(rawURL string) []string {
 		result = append(result, host)
 	}
 	sort.Strings(result)
-	return result
+	return result, unnamed
 }
 
 func providerHostname(value string) string {

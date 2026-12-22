@@ -313,6 +313,13 @@ permissions are checked before shared-scope access.
 
 ## Notification destination policy
 
+The daemon checks destination URLs with `checkProviderURL`, which never uses
+the network. Only the notification child initializes a provider for a send,
+after the guards below are installed and inside the provider timeout.
+Shoutrrr's Matrix service logs in while it initializes, so the daemon checks a
+Matrix URL without its user. `TestURLCheckUsesNoNetworkForAnyProvider` fails
+when another provider uses the network at that point.
+
 The notification child applies the unit destination policy at the provider's
 actual connection path. HTTP uses a guarded dial to the checked numeric IP,
 while leaving the request URL hostname intact for the HTTP `Host` header and
@@ -340,13 +347,17 @@ The pinned Shoutrrr v0.8.0 provider inventory is split by destination:
   component, so the destination inventory records each provider's actual API
   host instead. Their HTTP connections still use the guarded transport.
 
+The policy can only check a host that the URL names. It refuses a URL that
+leaves the host of the first group empty, and a Teams `host` property that
+holds only a port.
+
 The HTTP providers use `http.DefaultClient`, `http.Post`, or Shoutrrr's
 `jsonclient`. Telegram's package-level `jsonclient.DefaultClient` captures the
 original `http.DefaultClient` pointer during package initialization, so the
 child guards the captured client's existing transport rather than replacing
 that pointer. Gotify is the only pinned provider with a private `http.Client`;
-the child clones and guards its transport, preserving its TLS settings and
-originally direct proxy behavior. Shoutrrr's default environment proxy is
+the child clones and guards its transport after the provider is initialized,
+preserving its TLS settings and originally direct proxy behavior. Shoutrrr's default environment proxy is
 refused when it selects a proxy, and uninspectable custom proxy functions are
 refused; direct transports and environment `NO_PROXY` paths remain direct.
 

@@ -17,6 +17,7 @@ import (
 
 	"github.com/containrrr/shoutrrr"
 	"github.com/containrrr/shoutrrr/pkg/router"
+	"github.com/containrrr/shoutrrr/pkg/services/matrix"
 	"github.com/containrrr/shoutrrr/pkg/types"
 	"github.com/crypt0rr/edgewatch/internal/engine"
 	"github.com/crypt0rr/edgewatch/internal/model"
@@ -208,7 +209,7 @@ func newWithKeyFileContext(ctx context.Context, s *store.Store, urls []string, k
 	n := &Notifier{Store: s, fileURLs: map[string]string{}, fileLegacy: map[string]string{}, managed: map[string]managedDestination{}, keyPath: keyPath, autoCreateKey: autoCreateKey}
 	legacyURLs := make(map[string]string, len(urls))
 	for index, raw := range urls {
-		if _, err := shoutrrr.CreateSender(raw); err != nil {
+		if err := checkProviderURL(raw); err != nil {
 			// Name the position only: a digest of the URL would let a reader
 			// of the log confirm a guessed URL.
 			return nil, fmt.Errorf("invalid Shoutrrr destination: configured notification URL %d of %d", index+1, len(urls))
@@ -275,12 +276,42 @@ func providerForURL(raw string) string {
 	return strings.ToLower(parsed.Scheme)
 }
 
+// checkProviderURL checks a destination URL with the parser of its Shoutrrr
+// provider and never uses the network. The daemon uses it wherever it reads a
+// destination URL; only the notification child contacts a provider. Whether
+// the server accepts the credentials shows in the destination test and in the
+// first delivery.
+//
+// Matrix is the one provider that contacts its server while it initializes: it
+// logs in when its URL has a user. Its URL is therefore checked without the
+// user, which selects the access token form and parses everything else.
+//
+// Some of the parsers panic on a malformed URL, which is invalid as well.
+func checkProviderURL(raw string) (err error) {
+	defer func() {
+		if recover() != nil {
+			err = errors.New("notification URL cannot be parsed")
+		}
+	}()
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return err
+	}
+	if strings.EqualFold(parsed.Scheme, matrix.Scheme) && parsed.User != nil {
+		password, _ := parsed.User.Password()
+		parsed.User = url.UserPassword("", password)
+		raw = parsed.String()
+	}
+	_, err = shoutrrr.CreateSender(raw)
+	return err
+}
+
 func validateManagedURL(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return "", errors.New("notification URL is required")
 	}
-	if _, err := shoutrrr.CreateSender(raw); err != nil {
+	if err := checkProviderURL(raw); err != nil {
 		return "", errors.New("notification URL is not a valid Shoutrrr destination")
 	}
 	provider := providerForURL(raw)
@@ -1024,15 +1055,27 @@ var notificationProcessRunner notificationSendFunc = runNotificationProcess
 // errProviderTimeout when the provider does not answer within the provider
 // timeout.
 func sendInProcess(rawURL, message string) error {
-	sender, err := shoutrrr.CreateSender(rawURL)
-	if err != nil {
-		return err
-	}
 	// The router's own timer reports a timeout only as text. It gets longer,
-	// so the timer below ends a slow send and reports it as a timeout.
-	sender.Timeout = notificationProviderTimeout + time.Second
+	// so the provider timeout ends a slow send and reports it as a timeout.
+	routerTimeout := notificationProviderTimeout + time.Second
+	return withProviderTimeout(func() error {
+		// Some providers contact their server while their URL is parsed, so
+		// this counts toward the timeout as well.
+		sender, err := shoutrrr.CreateSender(rawURL)
+		if err != nil {
+			return err
+		}
+		sender.Timeout = routerTimeout
+		return errors.Join(sender.Send(message, &types.Params{"title": "EdgeWatch"})...)
+	})
+}
+
+// withProviderTimeout runs one provider's code and returns errProviderTimeout
+// when it does not finish within the provider timeout. The code is left
+// running then; the notification child exits and ends it.
+func withProviderTimeout(run func() error) error {
 	result := make(chan error, 1)
-	go func() { result <- errors.Join(sender.Send(message, &types.Params{"title": "EdgeWatch"})...) }()
+	go func() { result <- run() }()
 	timer := time.NewTimer(notificationProviderTimeout)
 	defer timer.Stop()
 	select {
@@ -1061,23 +1104,18 @@ func sendInProcessWithPolicyLifetime(ctx context.Context, rawURL, message string
 	if policy == nil {
 		return sendInProcess(rawURL, message)
 	}
-	// Some providers perform network work while their URL is being parsed.
-	// Check the destination first so their initialization cannot reach an
-	// excluded address before the provider transport is guarded.
 	if err := policy.check(ctx, rawURL); err != nil {
 		return err
 	}
-	service, err := (&router.ServiceRouter{}).Locate(rawURL)
-	if err != nil {
-		return err
-	}
+	// Install the guards first: they cover everything that the provider does,
+	// including its initialization.
 	blocked := &blockedDNSNames{}
-	guarded, _ := service.(guardedHTTPClient)
 	var restore func()
+	var err error
 	if processOwnsGlobalsUntilExit {
-		err = installDestinationGuardsForProcessExit(policy, guarded, blocked)
+		err = installDestinationGuardsForProcessExit(policy, blocked)
 	} else {
-		restore, err = installDestinationGuards(policy, guarded, blocked)
+		restore, err = installDestinationGuards(policy, blocked)
 	}
 	if err != nil {
 		return err
@@ -1088,24 +1126,20 @@ func sendInProcessWithPolicyLifetime(ctx context.Context, rawURL, message string
 	// The child preflight ran through the same Resolver hook, but the SMTP
 	// classification below is about the provider's own lookup only.
 	blocked.reset()
-	result := make(chan error, 1)
-	go func() {
-		result <- service.Send(message, &types.Params{"title": "EdgeWatch"})
-	}()
-	timer := time.NewTimer(notificationProviderTimeout)
-	defer timer.Stop()
-	select {
-	case err := <-result:
-		if err != nil && providerRefusedDestination(err) {
-			return ErrDestinationExcluded
+	err = withProviderTimeout(func() error {
+		service, err := (&router.ServiceRouter{}).Locate(rawURL)
+		if err != nil {
+			return err
 		}
-		if smtpDestinationWasRefused(err, rawURL, blocked) {
-			return ErrDestinationExcluded
+		if err := guardProviderClient(policy, service); err != nil {
+			return err
 		}
-		return err
-	case <-timer.C:
-		return errProviderTimeout
+		return service.Send(message, &types.Params{"title": "EdgeWatch"})
+	})
+	if providerRefusedDestination(err) || smtpDestinationWasRefused(err, rawURL, blocked) {
+		return ErrDestinationExcluded
 	}
+	return err
 }
 
 func providerRefusedDestination(err error) bool {

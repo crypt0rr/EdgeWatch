@@ -938,7 +938,12 @@ prohibited A or AAAA answer before Go can connect. Literal addresses and
 hosts-file results are checked in the child's preflight; the DNS packet filter
 does not inspect hosts-file lookups. The system resolver and hosts file are
 host-operator-controlled, and their configuration is assumed stable for the
-short send. While the policy is active, saving a destination or replacing its
+short send. A URL that names no host is refused too, because there is no
+address to check. The daemon itself never contacts a provider: it checks only
+the form of a URL and the address of its host, and the child installs these
+guards before it initializes the provider.
+
+While the policy is active, saving a destination or replacing its
 URL also requires the host to resolve. A DNS error, empty answer, or lookup
 timeout is a fixed, redacted `400 validation_failed` response and saves
 nothing. During delivery, DNS errors, empty answers, malformed responses, and
@@ -1281,7 +1286,9 @@ can publish runs npm packages, and no checkout keeps the job token. Before
 publishing, it scans the bundled Naabu with govulncheck and the image's
 Alpine packages with Grype, and runs the image natively on AMD64 and ARM64.
 Known vulnerabilities in the bundled Naabu that no Naabu release fixes yet
-are listed, and accepted, in `scripts/naabu-vulncheck-allowlist.txt`. The
+are listed, and accepted, in `scripts/naabu-vulncheck-allowlist.txt`. A
+finding in an Alpine package can be accepted in `.grype.yaml`, with its reason,
+for example while Alpine has the fixed package for one architecture only. The
 workflow publishes build provenance for the image and the archives; verify it
 and pin the image by digest as described in
 [Verify a release](docs/src/content/docs/deployment/updates.md#verify-a-release).

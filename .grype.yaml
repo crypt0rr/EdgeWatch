@@ -3,6 +3,25 @@
 # package fixes. Add a rule only after triage, as narrowly as the finding
 # allows (the vulnerability ID and the package name and version), with the
 # reason it is accepted.
+#
+# Alpine can publish a fixed package for one architecture days before the
+# other. The platform that is behind then fails the scan, although there is no
+# version to update it to. After triage, accept that finding temporarily with
+# one rule for each CVE and package, limited to the old version:
+#
+#   - vulnerability: CVE-YYYY-NNNNN
+#     package:
+#       name: busybox
+#       version: 1.38.0-r9
+#       type: apk
+#     reason: >-
+#       2026-12-18: Alpine v3.25 has the fix, 1.38.0-r13, for x86_64 only.
+#       Remove this rule when scripts/check-apk-pins.sh reports that the split
+#       of busybox is over.
+#
+# Rules do not expire, so the reason gives the date and when to remove the
+# rule. A rule applies to both platforms. The procedure is in "Alpine version
+# splits" in docs/src/content/docs/maintainers/contributing.md.
 ignore:
   # govulncheck checks the Go binaries in the image for the vulnerable
   # symbols they contain. Grype matches Go modules by version alone, so its

@@ -32,6 +32,7 @@ const goMod = await readRepositoryFile('go.mod')
 const developmentGuidePath = 'docs/src/content/docs/maintainers/development.md'
 const developmentGuide = await readRepositoryFile(developmentGuidePath)
 const golangciLintVersion = await readRepositoryFile('.golangci-lint-version')
+const contributingGuide = await readRepositoryFile('docs/src/content/docs/maintainers/contributing.md')
 const renovate = JSON.parse(await readRepositoryFile('renovate.json'))
 const thirdPartyLicenses = await readRepositoryFile('THIRD_PARTY_LICENSES.md')
 const releaseManifestScript = await readRepositoryFile('scripts/generate-release-manifest.sh')
@@ -753,6 +754,37 @@ function normalizeApkPinVersions(command) {
     'apk add --no-cache' + packageArgs.replace(/\b([a-z0-9._+-]+)=[0-9][0-9A-Za-z.+~-]*/g, '$1=<version>'))
 }
 
+// While Alpine lists different builds of a package per architecture, the
+// runtime stage may pin it per target architecture in this one form, which
+// the maintainer guide documents and scripts/check-apk-pins.sh reads. "$@"
+// holds the pins that the case selected; the packages after it have one pin.
+const architecturePinForm = /^case "\$\{TARGETARCH\}" in amd64\) set -- ([^;&|]+) ;; arm64\) set -- ([^;&|]+) ;; \*\) echo "no apk pins for \$\{TARGETARCH\}" >&2; exit 1 ;; esac && apk add --no-cache "\$@"((?: [^;&|\s]+)*)( && .*)?$/
+
+function architecturePins(command) {
+  const match = architecturePinForm.exec(command.replace(/[ \t]+/g, ' ').trim())
+  if (!match) return null
+  const [amd64, arm64, shared] = match.slice(1, 4).map((list) => list.split(' ').filter(Boolean))
+  return { amd64, arm64, shared, rest: match[4] ?? '' }
+}
+
+// The reviewed apk add line that a RUN with pins per architecture stands for,
+// so that the rest of the RUN and its packages are still compared with the
+// reviewed form. Both architectures and the packages after "$@" must keep the
+// order of that form, and together name each of its packages once.
+function withOnePinPerPackage(command, reviewed) {
+  const pins = architecturePins(command)
+  const line = /^apk add --no-cache ([^;&|]+?)(?= &&|$)/.exec(reviewed)
+  if (!pins || !line) return command
+  const names = (list) => list.map((pin) => pin.split('=')[0])
+  const selected = names(pins.amd64)
+  const packages = names(line[1].split(' '))
+  const sameNames = (left, right) => left.join(' ') === right.join(' ')
+  if (!sameNames(selected, names(pins.arm64)) ||
+      !sameNames(selected, packages.filter((name) => selected.includes(name))) ||
+      !sameNames(names(pins.shared), packages.filter((name) => !selected.includes(name)))) return command
+  return line[0] + pins.rest
+}
+
 const reviewedReleaseRunForms = new Map([
   ['frontend', [
     'if [ "$PREBUILT_FRONTEND" != "1" ]; then npm ci; fi',
@@ -802,8 +834,9 @@ function reviewedStageKey(stage, stages) {
   return stage.index === stages.length - 1 ? 'final' : stage.name
 }
 
-function reviewedStageInputs(stage, stageKey) {
-  const expected = reviewedStageArguments.get(stageKey) ?? new Map()
+function reviewedStageInputs(stage, stageKey, pinsPerArchitecture = false) {
+  const expected = new Map(reviewedStageArguments.get(stageKey) ?? [])
+  if (pinsPerArchitecture) expected.set('TARGETARCH', { automatic: true, value: /^(?:amd64|arm64)$/ })
   if (stage.argDeclarations.length !== expected.size) return false
   const seen = new Set()
   for (const declaration of stage.argDeclarations) {
@@ -896,7 +929,10 @@ function releaseDockerfileRunViolations(source, buildArgs, targetName) {
         violations.push({ stage: stage.name, line: declaration.line, command: declaration.args })
       }
     }
-    if (!reviewedStageInputs(stage, stageKey)) {
+    // Only the runtime stage runs on the target architecture. Its ARG
+    // TARGETARCH is allowed only for the pins per architecture.
+    const pinsPerArchitecture = stageKey === 'final' && stage.runs.some((run) => architecturePins(run.command))
+    if (!reviewedStageInputs(stage, stageKey, pinsPerArchitecture)) {
       violations.push({ stage: stage.name, line: stage.argDeclarations[0]?.line ?? 0, command: 'unreviewed ARG declarations or values' })
     }
 
@@ -907,7 +943,10 @@ function releaseDockerfileRunViolations(source, buildArgs, targetName) {
     for (let index = 0; index < Math.max(stage.runs.length, expectedRuns.length); index++) {
       const run = stage.runs[index]
       const expected = expectedRuns[index]
-      if (!run || normalizeApkPinVersions(run.command) !== normalizeApkPinVersions(expected ?? '')) {
+      const reviewable = run && pinsPerArchitecture && run.args.has('TARGETARCH')
+        ? withOnePinPerPackage(run.command, expected ?? '')
+        : run?.command
+      if (!run || normalizeApkPinVersions(reviewable) !== normalizeApkPinVersions(expected ?? '')) {
         violations.push({ stage: stage.name, line: run?.line ?? 0, command: run?.command.trim() ?? 'missing reviewed RUN' })
         continue
       }
@@ -924,13 +963,27 @@ function releaseDockerfileRunViolations(source, buildArgs, targetName) {
   return violations
 }
 
-function apkPackagePins(source) {
-  // Docker continues a line whose backslash only blanks follow.
-  const logicalLines = source.replace(/\\[ \t]*\r?\n[ \t]*/g, ' ')
-  return [...logicalLines.matchAll(/^RUN[ \t]+apk add --no-cache[ \t]+([^\n]*)/gm)].flatMap((match) => {
-    const packageArguments = match[1].split(/[ \t]+&&[ \t]+/, 1)[0]
-    return packageArguments.trim().split(/[ \t]+/).filter(Boolean)
+// The pins of each apk add in a Dockerfile: the shared ones, which every
+// architecture installs, and those that one target architecture installs.
+function apkInstalls(source) {
+  return dockerfileInstructions(source).filter(({ name }) => name === 'RUN').flatMap(({ args: command }) => {
+    const pins = architecturePins(command)
+    if (pins) return [pins]
+    const packages = /^apk add --no-cache[ \t]+(.*)$/.exec(command)?.[1]
+    if (packages === undefined) return []
+    return [{ amd64: [], arm64: [], shared: packages.split(/[ \t]+&&[ \t]+/, 1)[0].trim().split(/[ \t]+/).filter(Boolean) }]
   })
+}
+
+function apkPackagePins(source) {
+  return apkInstalls(source).flatMap(({ amd64, arm64, shared }) => [...amd64, ...arm64, ...shared])
+}
+
+// Every package pin that an image for one architecture installs in its
+// runtime stage, which is the last apk add of the Dockerfile.
+function runtimeApkPins(source, architecture) {
+  const runtime = apkInstalls(source).at(-1)
+  return [...runtime[architecture], ...runtime.shared]
 }
 
 function assertApkPinsManaged(source, config = renovate) {
@@ -944,6 +997,20 @@ function assertApkPinsManaged(source, config = renovate) {
     assert.ok(repologyPins.includes(pin), `Renovate must update the apk pin ${pin}`)
   }
   return pins
+}
+
+// The BusyBox packages of an image come from one build, on each architecture.
+function assertBusyboxPinsTogether(source, config = renovate) {
+  const busyboxPackages = ['busybox', 'busybox-binsh', 'ssl_client']
+  for (const architecture of ['amd64', 'arm64']) {
+    const pins = runtimeApkPins(source, architecture).map((pin) => pin.split('=')).filter(([name]) => busyboxPackages.includes(name))
+    assert.deepEqual(pins.map(([name]) => name).sort(), busyboxPackages, `the ${architecture} image must pin every BusyBox package once`)
+    assert.equal(new Set(pins.map(([, version]) => version)).size, 1, `BusyBox packages must use the same revision on ${architecture}`)
+  }
+  const updated = renovateDependencies('Dockerfile', source, config)
+    .filter(({ datasource, depName }) => datasource === 'repology' && busyboxPackages.includes(depName))
+  assert.ok(updated.length >= busyboxPackages.length && updated.every((pin) => renovateRuleSettings(pin, config).groupName === 'Alpine BusyBox packages'),
+    'Renovate must update the BusyBox packages together')
 }
 
 function assertAlpineRepologyMatchesBases(source, config = renovate) {
@@ -2220,13 +2287,7 @@ test('Renovate updates every pinned image, package, and the Naabu release', () =
   const apkPins = assertApkPinsManaged(dockerfile)
   assert.ok(apkPins.includes('zlib=1.3.2-r1') || apkPins.some((pin) => pin.startsWith('zlib=')), 'the image pins zlib')
   assertAlpineRepologyMatchesBases(dockerfile)
-  const busyboxPackages = ['busybox', 'busybox-binsh', 'ssl_client']
-  const busyboxPins = renovateDependencies('Dockerfile', dockerfile)
-    .filter(({ datasource, depName }) => datasource === 'repology' && busyboxPackages.includes(depName))
-  assert.deepEqual(busyboxPins.map(({ depName }) => depName).sort(), busyboxPackages)
-  assert.equal(new Set(busyboxPins.map(({ currentValue }) => currentValue)).size, 1, 'BusyBox packages must use the same revision')
-  assert.ok(busyboxPins.every((pin) => renovateRuleSettings(pin).groupName === 'Alpine BusyBox packages'),
-    'Renovate must update the BusyBox packages together')
+  assertBusyboxPinsTogether(dockerfile)
   const govulncheck = /^GOVULNCHECK_VERSION \?= (\S+)$/m.exec(makefile)?.[1]
   assert.deepEqual(renovateDependencies('Makefile', makefile), [{ datasource: 'go', depName: 'golang.org/x/vuln', currentValue: govulncheck, currentDigest: undefined }])
 
@@ -2309,33 +2370,317 @@ function runApkPinCheck(mirror, dockerfilePath) {
 // image build without a cache notices (#1620).
 test('the apk pin check accepts current pins and names each stale one with the published version', async (t) => {
   assert.match(alpineBranch, /^3\.\d+$/)
-  const pins = [...new Set(apkPackagePins(dockerfile))].sort()
-  assert.ok(pins.length >= 3, 'the image pins several apk packages')
-  const half = Math.ceil(pins.length / 2)
-  const index = (main, community = pins.slice(half)) => ({ main: ['unrelated-package=1.0-r0', ...main], community })
+  const installs = apkInstalls(dockerfile)
+  const shared = [...new Set(installs.flatMap((install) => install.shared))].sort()
+  const own = (architecture) => [...new Set(installs.flatMap((install) => install[architecture]))].sort()
+  const total = shared.length + own('amd64').length + own('arm64').length
+  assert.ok(shared.length >= 3, 'the image pins several apk packages')
+  const half = Math.ceil(shared.length / 2)
+  const index = (main, architecture) => ({ main: ['unrelated-package=1.0-r0', ...main, ...own(architecture)], community: shared.slice(half) })
   const current = await createAlpineMirror(t, alpineBranch, {
-    x86_64: index(pins.slice(0, half)),
-    aarch64: index(pins.slice(0, half)),
+    x86_64: index(shared.slice(0, half), 'amd64'),
+    aarch64: index(shared.slice(0, half), 'arm64'),
   })
   const passed = runApkPinCheck(current, resolve(repositoryRoot, 'Dockerfile'))
   assert.equal(passed.status, 0, passed.stderr)
-  assert.deepEqual([...passed.stdout.matchAll(/^current: (\S+) \(Alpine v(\S+)\)$/gm)].map(([, pin, branch]) => `${branch} ${pin}`).sort(),
-    pins.map((pin) => `${alpineBranch} ${pin}`), 'the script must check every pin that the workflow test reads')
-  assert.match(passed.stdout, new RegExp(`^all ${pins.length} apk pins in .*Dockerfile are current for x86_64 aarch64$`, 'm'))
+  assert.deepEqual([...passed.stdout.matchAll(/^current: (.+) \(Alpine v(\S+)\)$/gm)].map(([, pin, branch]) => `${branch} ${pin}`).sort(),
+    [...shared, ...own('amd64').map((pin) => `${pin} for x86_64`), ...own('arm64').map((pin) => `${pin} for aarch64`)]
+      .map((pin) => `${alpineBranch} ${pin}`).sort(), 'the script must check every pin that the workflow test reads')
+  assert.match(passed.stdout, new RegExp(`^all ${total} apk pins in .*Dockerfile are current for x86_64 aarch64$`, 'm'))
 
-  const [updated, removed] = pins
+  const [updated, removed] = shared
   const updatedName = updated.split('=')[0]
   const removedName = removed.split('=')[0]
   const stale = await createAlpineMirror(t, alpineBranch, {
-    x86_64: index([`${updatedName}=99.0-r0`, ...pins.slice(1, half)]),
-    aarch64: index(pins.slice(0, half).filter((pin) => pin !== removed)),
+    x86_64: index([`${updatedName}=99.0-r0`, ...shared.slice(1, half)], 'amd64'),
+    aarch64: index([`${updatedName}=99.0-r0`, ...shared.slice(2, half)], 'arm64'),
   })
   const failed = runApkPinCheck(stale, resolve(repositoryRoot, 'Dockerfile'))
   assert.equal(failed.status, 1, failed.stderr)
-  assert.ok(failed.stderr.includes(`stale: ${updated} is no longer in the Alpine v${alpineBranch} index; it lists\n  x86_64: ${updatedName}=99.0-r0\n`), failed.stderr)
+  assert.ok(failed.stderr.includes(`stale: ${updated} is no longer in the Alpine v${alpineBranch} index; it lists\n  x86_64: ${updatedName}=99.0-r0\n  aarch64: ${updatedName}=99.0-r0\n`), failed.stderr)
   assert.ok(failed.stderr.includes(`stale: ${removed} is no longer in the Alpine v${alpineBranch} index; it lists\n  aarch64: no ${removedName} package\n`), failed.stderr)
-  assert.match(failed.stderr, new RegExp(`^2 of ${pins.length} apk pins in .*Dockerfile are stale; update them to the listed versions$`, 'm'))
-  assert.equal([...failed.stdout.matchAll(/^current: /gm)].length, pins.length - 2)
+  assert.match(failed.stderr, new RegExp(`^2 of ${total} apk pins in .*Dockerfile are stale; update them to the listed versions$`, 'm'))
+  assert.doesNotMatch(failed.stderr, /^split:/m)
+  assert.equal([...failed.stdout.matchAll(/^current: /gm)].length, total - 2)
+})
+
+// Dockerfiles for a split of BusyBox in which only x86_64 has the new build
+// (#1921): with one pin per package, and with the pins per architecture that
+// the maintainer guide documents. Both keep the other pins and commands of the
+// Dockerfile, which may itself have either form.
+function busyboxSplit() {
+  const lines = /^```dockerfile\n(ARG TARGETARCH\n[^`]*?)\n```$/m.exec(contributingGuide)?.[1]
+  assert.ok(lines, 'the maintainer guide must document the pins per architecture')
+  const newVersion = /amd64\) set -- busybox=(\S+)/.exec(lines)?.[1]
+  const oldVersion = /arm64\) set -- busybox=(\S+)/.exec(lines)?.[1]
+  assert.ok(newVersion && oldVersion && newVersion !== oldVersion, 'the maintainer guide must show different BusyBox builds')
+
+  const isBusybox = (pin) => /^(?:busybox|busybox-binsh|ssl_client)=/.test(pin)
+  const busybox = (version) => ['busybox', 'busybox-binsh', 'ssl_client'].map((name) => `${name}=${version}`)
+  const inReviewedOrder = (pins) => apkPackagePins('RUN ' + reviewedReleaseRunForms.get('final')[0])
+    .map((reviewed) => pins.find((pin) => pin.split('=')[0] === reviewed.split('=')[0])).filter(Boolean)
+  const others = inReviewedOrder(runtimeApkPins(dockerfile, 'amd64').filter((pin) => !isBusybox(pin)))
+  const start = dockerfile.indexOf('\n', dockerfile.lastIndexOf('\nFROM ') + 1) + 1
+  const end = dockerfile.indexOf(' \\\n    && mkdir ', start)
+  assert.ok(start > 0 && end > start, 'the runtime stage must start with its apk add')
+  const withInstall = (install) => dockerfile.slice(0, start) + install + dockerfile.slice(end)
+  const withLines = (text) => withInstall([text, ...others].join(' '))
+  return {
+    newVersion,
+    oldVersion,
+    busybox,
+    others,
+    lines,
+    withLines,
+    perArchitecture: withLines(lines),
+    singlePin: (version) => withInstall(['RUN apk add --no-cache', ...inReviewedOrder([...busybox(version), ...others])].join(' ')),
+    mirror(t, x86_64, aarch64) {
+      const unsplit = [...apkInstalls(dockerfile).slice(0, -1).flatMap(({ shared }) => shared), ...others]
+      return createAlpineMirror(t, alpineBranch, {
+        x86_64: { main: [...busybox(x86_64), ...unsplit], community: [] },
+        aarch64: { main: [...busybox(aarch64), ...unsplit], community: [] },
+      })
+    },
+  }
+}
+
+// Run the check on a Dockerfile given as text.
+async function apkPinChecker(t) {
+  const directory = await mkdtemp(join(tmpdir(), 'edgewatch-apk-dockerfile-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  return async (mirror, source) => {
+    await writeFile(join(directory, 'Dockerfile'), source)
+    return runApkPinCheck(mirror, join(directory, 'Dockerfile'))
+  }
+}
+
+test('the apk pin check reports a split when no version is in both Alpine indexes', async (t) => {
+  const { newVersion, oldVersion, others, singlePin, mirror } = busyboxSplit()
+  const check = await apkPinChecker(t)
+  const total = new Set(apkPackagePins(singlePin(newVersion))).size
+  const split = await mirror(t, newVersion, oldVersion)
+  const lines = (source, name) => dockerfileInstructions(source)
+    .filter((instruction) => instruction.name === 'RUN' && instruction.args.includes(` ${name}=`)).map(({ line }) => line).join(',')
+
+  // Neither the old nor the new version may be recommended: each breaks the
+  // platform that does not have it.
+  for (const version of [oldVersion, newVersion, '1.0-r0']) {
+    const result = await check(split, singlePin(version))
+    assert.equal(result.status, 1, result.stderr)
+    for (const name of ['busybox', 'busybox-binsh', 'ssl_client']) {
+      assert.ok(result.stderr.includes(`split: ${name}=${version} cannot match both architectures, because the Alpine v${alpineBranch} indexes list different builds\n` +
+        `  x86_64: ${name}=${newVersion}\n  aarch64: ${name}=${oldVersion}\n  Dockerfile lines: ${lines(singlePin(version), name)}\n`), result.stderr)
+    }
+    assert.match(result.stderr, new RegExp(`^3 of ${total} apk pins in .*Dockerfile cannot match both architectures; do not update them to one version, but follow "Alpine version splits" in the maintainer guide$`, 'm'))
+    assert.doesNotMatch(result.stderr, /stale|update them to the listed versions/)
+    assert.equal([...result.stdout.matchAll(/^current: /gm)].length, total - 3)
+  }
+
+  // A stale pin next to a split still gets its update.
+  const zlib = others.find((pin) => pin.startsWith('zlib='))
+  const both = await check(split, singlePin(oldVersion).replace(zlib, 'zlib=0.1-r0'))
+  assert.equal(both.status, 1, both.stderr)
+  assert.ok(both.stderr.includes(`stale: zlib=0.1-r0 is no longer in the Alpine v${alpineBranch} index; it lists\n  x86_64: ${zlib}\n  aarch64: ${zlib}\n`), both.stderr)
+  assert.match(both.stderr, new RegExp(`^3 of ${total} apk pins .* cannot match both architectures;`, 'm'))
+  assert.match(both.stderr, new RegExp(`^1 of ${total} apk pins .* are stale; update them to the listed versions$`, 'm'))
+  assert.match(contributingGuide, /^### Alpine version splits$/m,
+    'the check must name a section of the maintainer guide')
+})
+
+// The build stages run on the build platform, so they keep one pin during a
+// split. After the runtime stage pins the package per architecture, the check
+// must show that only the build stages are left.
+test('the apk pin check names the lines of a split pin that build stages still share', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'edgewatch-apk-split-lines-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const mirror = await createAlpineMirror(t, '3.24', {
+    x86_64: { main: ['ca-certificates=2-r0', 'zlib=1.0-r0'], community: [] },
+    aarch64: { main: ['ca-certificates=1-r0', 'zlib=1.0-r0'], community: [] },
+  })
+  const check = async (runtime) => {
+    await writeFile(join(directory, 'Dockerfile'), [
+      'FROM --platform=$BUILDPLATFORM golang:1.27.3-alpine3.24 AS first',
+      'RUN apk add --no-cache ca-certificates=1-r0',
+      'FROM --platform=$BUILDPLATFORM golang:1.27.3-alpine3.24 AS second',
+      'RUN apk add --no-cache zlib=1.0-r0 \\',
+      '    ca-certificates=1-r0',
+      'FROM alpine:3.24.2',
+      ...runtime,
+    ].join('\n') + '\n')
+    return runApkPinCheck(mirror, join(directory, 'Dockerfile'))
+  }
+  const split = (lines) => 'split: ca-certificates=1-r0 cannot match both architectures, because the Alpine v3.24 indexes list different builds\n' +
+    `  x86_64: ca-certificates=2-r0\n  aarch64: ca-certificates=1-r0\n  Dockerfile lines: ${lines}\n`
+
+  const before = await check(['RUN \\', '  # The runtime stage.', '  apk add --no-cache ca-certificates=1-r0 zlib=1.0-r0'])
+  assert.equal(before.status, 1, before.stderr)
+  assert.ok(before.stderr.includes(split('2,4,7')), before.stderr)
+  assert.match(before.stderr, /^1 of 2 apk pins /m, 'a pin that stages share counts once')
+
+  const after = await check([
+    'ARG TARGETARCH',
+    'RUN case "${TARGETARCH}" in amd64) set -- ca-certificates=2-r0 ;; arm64) set -- ca-certificates=1-r0 ;; *) echo "no apk pins for ${TARGETARCH}" >&2; exit 1 ;; esac && apk add --no-cache "$@" zlib=1.0-r0',
+  ])
+  assert.equal(after.status, 1, after.stderr)
+  assert.ok(after.stderr.includes(split('2,4')), after.stderr)
+  assert.match(after.stderr, /^1 of 4 apk pins /m)
+  assert.match(after.stdout, /^current: ca-certificates=2-r0 for x86_64 /m)
+  assert.match(after.stdout, /^current: ca-certificates=1-r0 for aarch64 /m)
+})
+
+test('the apk pin check compares a pin per architecture only with its own index', async (t) => {
+  const { newVersion, oldVersion, busybox, perArchitecture, singlePin, mirror } = busyboxSplit()
+  const check = await apkPinChecker(t)
+  const split = await mirror(t, newVersion, oldVersion)
+  const passed = await check(split, perArchitecture)
+  assert.equal(passed.status, 0, passed.stderr)
+  assert.equal(passed.stderr, '')
+  for (const [architecture, version] of [['x86_64', newVersion], ['aarch64', oldVersion]]) {
+    for (const pin of busybox(version)) {
+      assert.ok(passed.stdout.includes(`current: ${pin} for ${architecture} (Alpine v${alpineBranch})\n`), passed.stdout)
+    }
+  }
+  assert.match(passed.stdout, new RegExp(`^all ${new Set(apkPackagePins(perArchitecture)).size} apk pins in .*Dockerfile are current for x86_64 aarch64$`, 'm'))
+
+  // Each index has the other architecture's pin, but not its own.
+  const swapped = await check(await mirror(t, oldVersion, newVersion), perArchitecture)
+  assert.equal(swapped.status, 1, swapped.stderr)
+  assert.ok(swapped.stderr.includes(`stale: busybox=${newVersion} for x86_64 is no longer in the Alpine v${alpineBranch} index; it lists\n  x86_64: busybox=${oldVersion}\n`), swapped.stderr)
+  assert.ok(swapped.stderr.includes(`stale: busybox=${oldVersion} for aarch64 is no longer in the Alpine v${alpineBranch} index; it lists\n  aarch64: busybox=${newVersion}\n`), swapped.stderr)
+  assert.doesNotMatch(swapped.stderr, /^(?:split|note):/m)
+
+  // Renovate proposes one version for both pins. That fails during the split.
+  const sameVersion = perArchitecture.replaceAll(`=${oldVersion}`, `=${newVersion}`)
+  const early = await check(split, sameVersion)
+  assert.equal(early.status, 1, early.stderr)
+  assert.ok(early.stderr.includes(`stale: busybox=${newVersion} for aarch64 is no longer`), early.stderr)
+  assert.doesNotMatch(early.stderr, /for x86_64 is no longer|^note:/m)
+
+  // After the split, the old pin is stale and one pin is enough again.
+  const joined = await mirror(t, newVersion, newVersion)
+  const over = await check(joined, perArchitecture)
+  assert.equal(over.status, 1, over.stderr)
+  assert.ok(over.stderr.includes(`stale: busybox=${oldVersion} for aarch64 is no longer`), over.stderr)
+  const note = `note: the split of busybox is over; replace its pins per architecture with one pin, busybox=${newVersion}\n`
+  assert.equal(over.stderr.split(note).length, 2, over.stderr)
+  const leftover = await check(joined, sameVersion)
+  assert.equal(leftover.status, 0, leftover.stderr)
+  assert.ok(leftover.stderr.includes(note), leftover.stderr)
+  const single = await check(joined, singlePin(newVersion))
+  assert.equal(single.status, 0, single.stderr)
+  assert.equal(single.stderr, '')
+})
+
+test('the runtime stage may pin packages per architecture only in the documented form', async (t) => {
+  const { newVersion, oldVersion, busybox, others, lines, withLines, perArchitecture, singlePin, mirror } = busyboxSplit()
+  const buildArgs = releaseImageBuildArgs()
+  const violations = (source, args = buildArgs) => releaseDockerfileRunViolations(source, args)
+  assert.deepEqual(violations(singlePin(newVersion)), [])
+  for (const TARGETARCH of ['amd64', 'arm64']) {
+    assert.deepEqual(violations(perArchitecture, { ...buildArgs, TARGETOS: 'linux', TARGETARCH }), [])
+  }
+  assert.deepEqual(violations(perArchitecture), [])
+  assert.deepEqual(runtimeApkPins(perArchitecture, 'amd64'), [...busybox(newVersion), ...others])
+  assert.deepEqual(runtimeApkPins(perArchitecture, 'arm64'), [...busybox(oldVersion), ...others])
+
+  // Renovate reads the pins of both architectures and keeps them in one group.
+  assertApkPinsManaged(perArchitecture)
+  assertBusyboxPinsTogether(perArchitecture)
+  assert.deepEqual(renovateDependencies('Dockerfile', perArchitecture)
+    .filter(({ depName }) => depName === 'busybox').map(({ currentValue }) => currentValue), [newVersion, oldVersion])
+  assert.throws(() => assertBusyboxPinsTogether(perArchitecture.replace(`ssl_client=${oldVersion}`, `ssl_client=${newVersion}`)),
+    /same revision on arm64/)
+
+  const check = await apkPinChecker(t)
+  // An empty mirror: the check must refuse these before it reads an index.
+  const emptyMirror = await createAlpineMirror(t, alpineBranch, {})
+  const zlib = others.find((pin) => pin.startsWith('zlib='))
+  const withoutArg = lines.replace('ARG TARGETARCH\n', '')
+  const edited = (...change) => withLines(lines.replace(...change))
+
+  // Docker drops a comment line inside a RUN, so it changes nothing.
+  const withComment = (source) => source.replace(/^ {6}arm64\) set --/m, '# aarch64 is behind.\n$&')
+  const commented = withComment(perArchitecture)
+  assert.notEqual(commented, perArchitecture)
+  assert.deepEqual(violations(commented), [])
+  assertBusyboxPinsTogether(commented)
+  assert.deepEqual(apkInstalls(commented), apkInstalls(perArchitecture))
+  const accepted = await check(await mirror(t, newVersion, oldVersion), commented)
+  assert.equal(accepted.status, 0, accepted.stderr)
+
+  for (const [name, source, expected] of [
+    ['an unknown architecture', edited('arm64) set', 'riscv64) set'), /expected arm64\) but found riscv64\)/],
+    ['an additional architecture', edited('      *) echo "no apk', `      riscv64) set -- ${busybox(oldVersion).join(' ')} ;; \\\n      *) echo "no apk`), /expected \*\) but found riscv64\)/],
+    ['a missing architecture', edited(/^ {6}arm64\) set.*\n/m, ''), /expected arm64\) but found \*\)/],
+    ['a missing fallback', edited(/^ {6}\*\) echo "no apk.*\n/m, ''), /expected \*\) but found esac/],
+    ['a fallback that continues', edited(/(\*\) echo "no apk[^;]*); exit 1/, '$1'), /expected >&2; but found >&2/],
+    ['no pin for either architecture', edited(/(?:amd64|arm64)\) set -- [^;]*/g, (arm) => arm.slice(0, arm.indexOf('--') + 3)), /same apk packages in the same order/],
+    ['an unpinned package', edited(`ssl_client=${oldVersion}`, 'ssl_client'), /apk package ssl_client must be pinned to a version/],
+    ['a command as a pin', edited(`ssl_client=${oldVersion}`, '$(npm ci)'), /apk package \$\(npm must be pinned to a version/],
+    ['an unpinned package after a comment line', withComment(edited(`ssl_client=${oldVersion}`, 'ssl_client')), /apk package ssl_client must be pinned to a version/],
+    ['a command as a version after a comment line', withComment(edited(`ssl_client=${oldVersion}`, 'ssl_client=$(</dev/tcp/x/1)')), /apk package ssl_client=\$\(<\/dev\/tcp\/x\/1\) must be pinned to a version/],
+    ['a package of one architecture only', edited(` ssl_client=${oldVersion}`, ''), /same apk packages in the same order/],
+    ['a package that one architecture pins twice', edited(`ssl_client=${newVersion}`, `busybox=${newVersion}`), /apk package busybox is pinned more than once/],
+    ['a package that is also in the shared list', perArchitecture.replace(zlib, `${zlib} ssl_client=${newVersion}`), /apk package ssl_client is pinned more than once/],
+    ['another command for one architecture', edited('amd64) set', 'amd64) npm ci && set'), /expected set but found npm/],
+    ['another selector', edited('case "${TARGETARCH}"', 'case "$(uname -m)"'), /expected "\$\{TARGETARCH\}" but found "\$\(uname/],
+    ['a list without quotes', edited('"$@"', '$@'), /expected "\$@" but found \$@/],
+    ['an install for each architecture', edited(/\) set -- /g, ') apk add --no-cache '), /expected set but found apk/],
+    ['no ARG TARGETARCH', withLines(withoutArg), /must declare ARG TARGETARCH first/],
+    ['an ARG TARGETARCH with a default', withLines(`ARG TARGETARCH=amd64\n${withoutArg}`), /must declare ARG TARGETARCH first, without a default/],
+    ['a late ARG TARGETARCH', withLines(withoutArg).replace('ENTRYPOINT ["edgewatch"]', 'ARG TARGETARCH\n$&'), /must declare ARG TARGETARCH first/],
+    // The naabu stage declares ARG TARGETARCH but runs on the build platform.
+    ['a stage on the build platform', perArchitecture.replace(/^RUN apk add --no-cache(?= ca-certificates=\S+ git=)/m, () => withoutArg), /only a stage without --platform/],
+  ]) {
+    assert.notEqual(source, perArchitecture, `${name} must change the fixture`)
+    assert.ok(violations(source).length > 0, `the workflow test must refuse ${name}`)
+    const result = await check(emptyMirror, source)
+    assert.equal(result.status, 2, `${name}: ${result.stdout}${result.stderr}`)
+    assert.match(result.stderr, expected, name)
+    assert.doesNotMatch(result.stderr, /could not download/, name)
+  }
+  for (const source of [perArchitecture, commented]) {
+    assert.deepEqual(violations(source.replace(`ssl_client=${oldVersion}`, 'ssl_client')).filter(({ stage }) => stage === '#apk-pins')
+      .map(({ command }) => command.split('\n')[0]), ['apk package ssl_client must be pinned to a version'],
+    'an unpinned package must fail with a pin-specific finding')
+  }
+
+  // Only the workflow test knows which packages and commands were reviewed.
+  for (const [name, source] of [
+    ['a package that no architecture pins', perArchitecture.replaceAll(/ ssl_client=\S+/g, '')],
+    ['a changed order', perArchitecture.replace(/busybox=(\S+) busybox-binsh=(\S+)/g, 'busybox-binsh=$2 busybox=$1')],
+    ['another command after the install', perArchitecture.replace('&& mkdir -p /etc/edgewatch ', '&& npm ci && mkdir -p /etc/edgewatch ')],
+  ]) {
+    assert.notEqual(source, perArchitecture, `${name} must change the fixture`)
+    assert.ok(violations(source).length > 0, `the workflow test must refuse ${name}`)
+  }
+  assert.deepEqual(violations(singlePin(newVersion).replace(/\nRUN apk add --no-cache busybox=/, '\nARG TARGETARCH$&'))
+    .map(({ command }) => command), ['unreviewed ARG declarations or values'], 'the runtime stage needs ARG TARGETARCH only for pins per architecture')
+})
+
+// Run the documented lines as Docker runs a RUN, with a stand-in for apk.
+test('the documented pins per architecture install only the pins of the target architecture', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'edgewatch-apk-run-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  await writeFile(join(directory, 'apk'), '#!/bin/sh\nprintf "%s\\n" "$@"\n')
+  await chmod(join(directory, 'apk'), 0o755)
+  const { newVersion, oldVersion, busybox, lines } = busyboxSplit()
+  const run = dockerfileInstructions(`${lines} zlib=1.0-r0\n`).find(({ name }) => name === 'RUN')
+  const install = (TARGETARCH) => spawnSync('sh', ['-c', run.args], {
+    encoding: 'utf8',
+    env: { PATH: `${directory}:${process.env.PATH}`, ...(TARGETARCH === undefined ? {} : { TARGETARCH }) },
+  })
+  for (const [architecture, version] of [['amd64', newVersion], ['arm64', oldVersion]]) {
+    const result = install(architecture)
+    assert.equal(result.status, 0, result.stderr)
+    assert.deepEqual(result.stdout.trim().split('\n'), ['add', '--no-cache', ...busybox(version), 'zlib=1.0-r0'])
+  }
+  for (const architecture of [undefined, '', 'riscv64']) {
+    const result = install(architecture)
+    assert.equal(result.status, 1, 'an unknown architecture must stop the build')
+    assert.equal(result.stdout, '')
+    assert.match(result.stderr, /^no apk pins for /)
+  }
 })
 
 test('the apk pin check reads Dockerfiles as Docker does and fails closed on what it cannot read', async (t) => {
@@ -2376,6 +2721,25 @@ test('the apk pin check reads Dockerfiles as Docker does and fails closed on wha
     '    new-package \\',
     '    && echo done',
   ], 2, /unpinned:2: apk package new-package must be pinned to a version/)
+  // A stage inherits the platform of the stage it builds on, too.
+  const architectureForm = [
+    'ARG TARGETARCH',
+    'RUN case "${TARGETARCH}" in \\',
+    '# a comment',
+    '      amd64) set -- zlib=1.0-r0 ;; \\',
+    '      arm64) set -- zlib=0.9-r0 ;; \\',
+    '      *) echo "no apk pins for ${TARGETARCH}" >&2; exit 1 ;; \\\t',
+    '    esac \\',
+    '    && apk add --no-cache "$@"',
+  ]
+  await check('per-architecture', ['FROM alpine:3.24.2 AS base', 'FROM base', ...architectureForm], 1,
+    /^current: zlib=1\.0-r0 for x86_64 \(Alpine v3\.24\)\nstale: zlib=0\.9-r0 for aarch64 is no longer in the Alpine v3\.24 index; it lists\n {2}aarch64: zlib=1\.0-r0$/m)
+  await check('per-architecture-build', ['FROM --platform=$BUILDPLATFORM alpine:3.24.2 AS base', 'FROM base', ...architectureForm], 2,
+    /per-architecture-build:4: only a stage without --platform may pin apk packages per TARGETARCH/)
+  await check('pinned-twice', [
+    'FROM alpine:3.24.2',
+    'RUN apk add --no-cache zlib=1.0-r0 zlib=0.9-r0',
+  ], 2, /pinned-twice:2: apk package zlib is pinned more than once/)
   await check('repository-option', [
     'FROM alpine:3.24.2',
     'RUN apk add --no-cache --repository https://example.invalid zlib=1.0-r0',

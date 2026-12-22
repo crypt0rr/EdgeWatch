@@ -1286,7 +1286,9 @@ can publish runs npm packages, and no checkout keeps the job token. Before
 publishing, it scans the bundled Naabu with govulncheck and the image's
 Alpine packages with Grype, and runs the image natively on AMD64 and ARM64.
 Known vulnerabilities in the bundled Naabu that no Naabu release fixes yet
-are listed, and accepted, in `scripts/naabu-vulncheck-allowlist.txt`. The
+are listed, and accepted, in `scripts/naabu-vulncheck-allowlist.txt`. A
+finding in an Alpine package can be accepted in `.grype.yaml`, with its reason,
+for example while Alpine has the fixed package for one architecture only. The
 workflow publishes build provenance for the image and the archives; verify it
 and pin the image by digest as described in
 [Verify a release](docs/src/content/docs/deployment/updates.md#verify-a-release).

@@ -229,6 +229,7 @@ func TestJobMonitoringUnconvergedBaselinePrecedence(t *testing.T) {
 		{name: "a budget skip comes first", runtime: store.RuntimeStateSummary{CandidateCount: 1, CandidateAttempts: 6, BudgetSkipAlertKey: "scope-hash|65536"}, attempt: "success", activity: "none", want: "probe_budget_skipped"},
 		{name: "a stalled cycle comes first", runtime: unconverged, attempt: "success", activity: "none", cycle: "stalled", want: "stalled_cycle"},
 		{name: "learning below the limit is normal", runtime: store.RuntimeStateSummary{CandidateCount: 1, CandidateAttempts: 5}, attempt: "success", activity: "none", want: "none"},
+		{name: "enough matching scans after lowering the samples are normal", runtime: store.RuntimeStateSummary{CandidateCount: 6, CandidateAttempts: 6}, attempt: "success", activity: "none", want: "none"},
 		{name: "incomplete coverage is the reason instead", runtime: store.RuntimeStateSummary{CandidateCount: 1, CandidateAttempts: 6, IncompleteCandidateAttempts: 3}, attempt: "canceled", activity: "none", want: "none"},
 		{name: "an active baseline that relearns its scope is not affected", runtime: store.RuntimeStateSummary{HasBaseline: true, CandidateCount: 1, CandidateAttempts: 6}, attempt: "success", activity: "none", want: "none"},
 	} {

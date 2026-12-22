@@ -131,7 +131,7 @@ export function MonitorNextActions({
           <span className="amber-icon" aria-hidden="true">⚠</span>
           <div>
             <strong>Consecutive scans differ, so no baseline has formed yet.</strong>
-            <span className="muted">{job.baseline.attempts ?? 0} complete scans did not give {requiredSamples} matching results in a row. Changes are not reported until a baseline forms. Learning continues with every complete scan and finishes as soon as enough scans in a row match.</span>
+            <span className="muted">{job.baseline.attempts ?? 0} complete scans have run, but the last {requiredSamples} results do not match. Changes are not reported until a baseline forms. Learning continues with every complete scan and finishes as soon as enough scans in a row match.</span>
             <span className="muted">Compare the recent scans to find the port or target that keeps changing, and take it out of the job.{rotatingDNSPossible && ' If the answers of a DNS name rotate, set DNS comparison to Aggregate port and service surface in the job editor.'} If a recent scan shows the expected results, open it and choose Use as baseline.</span>
           </div>
         </div>

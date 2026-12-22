@@ -474,17 +474,19 @@ answers and the addresses that expose each port. Service details do not have
 to match. A complete scan that differs from the one before it starts the count
 again at one.
 
-A baseline counts as not converging when it has not formed after three times
-the configured number of samples, and after at least three complete scans. With
-two samples that is the sixth complete scan. EdgeWatch then sends one alert,
-the job card shows **Baseline not converging**, and the job appears under
-**Needs attention**. Until a baseline forms, the job compares nothing and
+A baseline counts as not converging when the last samples do not match after
+three times the configured number of samples, and after at least three complete
+scans. With two samples that is the sixth complete scan. EdgeWatch then sends
+one alert, the job card shows **Baseline not converging**, and the job appears
+under **Needs attention**. Until a baseline forms, the job compares nothing and
 reports no changes. A port that opens in the meantime becomes part of the
 baseline when it forms.
 
 Learning continues with every complete scan, and the state clears as soon as
 enough scans in a row match. A baseline that needs many samples can therefore
-show this state for a while and still succeed. To resolve it:
+show this state for a while and still succeed. Lowering **Baseline samples**
+keeps the samples that already match; if they are enough, the next matching
+scan completes the baseline. To resolve the state:
 
 - Choose **Review recent scan evidence** in Next steps, which moves to
   **Recent scans** on the job page, and compare the results of the last scans

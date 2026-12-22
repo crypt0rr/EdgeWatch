@@ -24,8 +24,12 @@ const latestResults: Unit[] = Array.from({ length: 10 }, (_, index) => ({
   target: `192.0.2.${index + 1}`, protocol: 'tcp', addresses: [`192.0.2.${index + 1}`], ports: [{ port: 443, state: 'open' }],
 }))
 
-/** Serve the job. The latest scan's results wait for resultsGate. */
+/**
+ * Serve the job. The latest scan's results wait for resultsGate. Set
+ * latestScan to finish a later scan.
+ */
 async function mockFlappingJob(page: Page, resultsGate: Promise<void> = Promise.resolve()) {
+  const served = { latestScan: scans[0] }
   await mockConsole(page, 'administrator')
   await page.route('**/api/v1/jobs**', async route => {
     const path = new URL(route.request().url()).pathname.replace('/api/v1', '')
@@ -33,12 +37,14 @@ async function mockFlappingJob(page: Page, resultsGate: Promise<void> = Promise.
     if (path === '/jobs') return route.fulfill({ json: { jobs: [monitoredJob] } })
     if (path === '/jobs/job-1') return route.fulfill({ json: monitoredJob })
     if (path === '/jobs/job-1/scans') return route.fulfill({ json: { scans, pagination: { limit: 50, offset: 0, total: scans.length, has_more: false, next_offset: null } } })
-    if (path === '/jobs/job-1/scans/scan-1/results') {
+    if (path === '/jobs/job-1/scans/latest-successful') return route.fulfill({ json: { scan: served.latestScan } })
+    if (path === `/jobs/job-1/scans/${served.latestScan.id}/results`) {
       await resultsGate
       return route.fulfill({ json: { results: latestResults, pagination: { limit: 10, offset: 0, total: latestResults.length, has_more: false, next_offset: null } } })
     }
     return route.fallback()
   })
+  return served
 }
 
 const recentScans = (page: Page) => page.getByRole('region', { name: 'Recent scans' })
@@ -78,6 +84,29 @@ test('Review recent scan evidence moves to the Recent scans panel on the same pa
   // The link keeps the job list's filter for the way back.
   await page.getByRole('link', { name: '← Jobs' }).click()
   await expect(page).toHaveURL(/\/jobs\?filter=attention$/)
+})
+
+test('a later scan does not move a reader who scrolled away from the panel (#1920)', async ({ page }) => {
+  await page.clock.install()
+  const served = await mockFlappingJob(page)
+  await page.goto('/jobs/job-1')
+  await expect(resultOf(page, '192.0.2.10')).toBeVisible()
+  await page.getByRole('link', { name: 'Review recent scan evidence →' }).click()
+  await expectAtRecentScans(page)
+
+  // Scrolling with the wheel or by touch leaves the focus on the panel.
+  await page.evaluate(() => window.scrollTo(0, 0))
+  await expect(recentScans(page)).toBeFocused()
+  await expect(recentScans(page)).not.toBeInViewport()
+
+  served.latestScan = { ...scans[0], id: 'later-scan' }
+  const laterResults = page.waitForResponse('**/jobs/job-1/scans/later-scan/results?*')
+  await page.clock.runFor(10_000)
+  await (await laterResults).finished()
+  await expect(page.getByText('Scan later-sc')).toBeVisible()
+  await expect(resultOf(page, '192.0.2.10')).toBeVisible()
+  await page.clock.runFor(1_000)
+  expect(await page.evaluate(() => window.scrollY)).toBe(0)
 })
 
 test('a #recent-scans address moves to the panel when the page opens (#1920)', async ({ page }) => {

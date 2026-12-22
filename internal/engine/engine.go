@@ -484,16 +484,19 @@ func baselineConvergenceLimit(required int) int {
 }
 
 // BaselineStallReason says why a job without a baseline counts as stalled, or
-// returns an empty string while its learning progresses normally. attempts
-// counts the complete scans and incomplete the scans without complete
-// coverage. Missing coverage is reported first, because no sample can count
-// until it is resolved. The reason stays set past its limit, while the
-// baseline-stalled event is sent only by the scan that reaches the limit.
-func BaselineStallReason(required, attempts, incomplete int) string {
+// returns an empty string while its learning progresses normally. matching
+// counts the last scans in a row that match, attempts the complete scans, and
+// incomplete the scans without complete coverage. Missing coverage is reported
+// first, because no sample can count until it is resolved. An operator can
+// lower required while a job learns, so enough scans may already match; the
+// next matching scan then completes the baseline. The reason stays set past
+// its limit, while the baseline-stalled event is sent only by the scan that
+// reaches the limit.
+func BaselineStallReason(required, matching, attempts, incomplete int) string {
 	switch {
 	case incomplete >= BaselineStallThreshold:
 		return BaselineStallIncomplete
-	case attempts >= baselineConvergenceLimit(required):
+	case matching < required && attempts >= baselineConvergenceLimit(required):
 		return BaselineStallNotConverged
 	default:
 		return ""

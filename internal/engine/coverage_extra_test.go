@@ -340,7 +340,7 @@ func TestUnconvergedBaselineReportsOneStallEvent(t *testing.T) {
 			return events
 		}
 		reason := func() string {
-			return BaselineStallReason(test.samples, state.CandidateAttempts, state.IncompleteCandidateAttempts)
+			return BaselineStallReason(test.samples, state.CandidateCount, state.CandidateAttempts, state.IncompleteCandidateAttempts)
 		}
 		attempts := test.limit * 4
 		for attempt := 1; attempt <= attempts; attempt++ {
@@ -379,20 +379,24 @@ func TestUnconvergedBaselineReportsOneStallEvent(t *testing.T) {
 
 func TestBaselineStallReason(t *testing.T) {
 	for _, test := range []struct {
-		required, attempts, incomplete int
-		want                           string
+		required, matching, attempts, incomplete int
+		want                                     string
 	}{
-		{required: 2, attempts: 0, incomplete: 0, want: ""},
-		{required: 2, attempts: 5, incomplete: 2, want: ""},
-		{required: 2, attempts: 6, incomplete: 2, want: BaselineStallNotConverged},
-		{required: 2, attempts: 7, incomplete: 0, want: BaselineStallNotConverged},
-		{required: 0, attempts: 2, incomplete: 0, want: ""},
-		{required: 0, attempts: 3, incomplete: 0, want: BaselineStallNotConverged},
-		{required: 10, attempts: 0, incomplete: 3, want: BaselineStallIncomplete},
-		{required: 2, attempts: 6, incomplete: 3, want: BaselineStallIncomplete},
+		{required: 2, matching: 0, attempts: 0, incomplete: 0, want: ""},
+		{required: 2, matching: 1, attempts: 5, incomplete: 2, want: ""},
+		{required: 2, matching: 1, attempts: 6, incomplete: 2, want: BaselineStallNotConverged},
+		{required: 2, matching: 1, attempts: 7, incomplete: 0, want: BaselineStallNotConverged},
+		{required: 1, matching: 0, attempts: 2, incomplete: 0, want: ""},
+		{required: 1, matching: 0, attempts: 3, incomplete: 0, want: BaselineStallNotConverged},
+		// The operator lowered the samples to a number that already matches.
+		{required: 2, matching: 2, attempts: 6, incomplete: 0, want: ""},
+		{required: 2, matching: 6, attempts: 6, incomplete: 0, want: ""},
+		{required: 2, matching: 6, attempts: 6, incomplete: 3, want: BaselineStallIncomplete},
+		{required: 10, matching: 0, attempts: 0, incomplete: 3, want: BaselineStallIncomplete},
+		{required: 2, matching: 1, attempts: 6, incomplete: 3, want: BaselineStallIncomplete},
 	} {
-		if got := BaselineStallReason(test.required, test.attempts, test.incomplete); got != test.want {
-			t.Errorf("BaselineStallReason(%d, %d, %d) = %q, want %q", test.required, test.attempts, test.incomplete, got, test.want)
+		if got := BaselineStallReason(test.required, test.matching, test.attempts, test.incomplete); got != test.want {
+			t.Errorf("BaselineStallReason(%d, %d, %d, %d) = %q, want %q", test.required, test.matching, test.attempts, test.incomplete, got, test.want)
 		}
 	}
 }

@@ -385,7 +385,7 @@ func baselineStallReason(summary store.RuntimeStateSummary, samples int) string 
 	if summary.HasBaseline {
 		return ""
 	}
-	return engine.BaselineStallReason(samples, summary.CandidateAttempts, summary.IncompleteCandidateAttempts)
+	return engine.BaselineStallReason(samples, summary.CandidateCount, summary.CandidateAttempts, summary.IncompleteCandidateAttempts)
 }
 
 func baselineJSONFromSummary(summary store.RuntimeStateSummary, samples int, currentHash string) map[string]any {

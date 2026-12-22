@@ -343,6 +343,7 @@ func TestBaselineJSONReportsStalledLearning(t *testing.T) {
 		{name: "differing scans below the limit", summary: store.RuntimeStateSummary{CandidateCount: 1, CandidateAttempts: 5}, samples: 2, status: "collecting"},
 		{name: "differing scans at the limit", summary: store.RuntimeStateSummary{CandidateCount: 1, CandidateAttempts: 6}, samples: 2, status: "stalled", stalledReason: "not_converged"},
 		{name: "differing scans past the limit", summary: store.RuntimeStateSummary{CandidateCount: 1, CandidateAttempts: 24}, samples: 2, status: "stalled", stalledReason: "not_converged"},
+		{name: "the samples were lowered to a number that already matches", summary: store.RuntimeStateSummary{CandidateCount: 6, CandidateAttempts: 6}, samples: 2, status: "collecting"},
 		{name: "incomplete coverage wins", summary: store.RuntimeStateSummary{CandidateCount: 1, CandidateAttempts: 24, IncompleteCandidateAttempts: 3}, samples: 2, status: "stalled", stalledReason: "incomplete"},
 	} {
 		result := baselineJSONFromSummary(test.summary, test.samples, "")

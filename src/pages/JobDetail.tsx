@@ -108,8 +108,9 @@ export function JobDetail() {
   const runActionGeneration = useRef(0)
   const [dialog, setDialog] = useState<JobDialog | null>(null)
   const recentScansRef = useRef<HTMLElement>(null)
-  // The navigation whose #recent-scans target already received focus.
-  const recentScansVisit = useRef('')
+  // The navigation whose #recent-scans target already received focus, and
+  // whether the page still follows that panel.
+  const recentScansVisit = useRef({ key: '', following: false })
   const job = useQuery({ queryKey: ['job', id], queryFn: () => getJob(id) })
   const session = useQuery({ queryKey: ['session'], queryFn: getSession })
   // Wait for the principal before enabling scan/action queries. Besides
@@ -226,25 +227,30 @@ export function JobDetail() {
   // itself, and the panel appears only when the job has loaded.
   const recentScansShown = !!job.data && canReadScans
   // This panel and the ones above it grow when their data arrives, which moves
-  // it, so follow each step until all have loaded.
-  const recentScansLoading = [scans.isLoading, latest.isLoading, latestResults.isLoading, baseline.isLoading].join()
+  // it, so follow each step until all have loaded. A later scan loads new
+  // results, but the reader may have scrolled away by then.
+  const recentScansQueries = [scans.isLoading, latest.isLoading, latestResults.isLoading, baseline.isLoading]
+  const recentScansStep = recentScansQueries.join()
+  const recentScansLoading = recentScansQueries.includes(true)
   useEffect(() => {
     if (location.hash !== '#recent-scans' || !recentScansShown) return
     // The console focuses its main region after a page change. Move after it.
     const frame = window.requestAnimationFrame(() => {
       const panel = recentScansRef.current
       if (!panel) return
-      if (recentScansVisit.current !== location.key) {
-        recentScansVisit.current = location.key
+      if (recentScansVisit.current.key !== location.key) {
+        recentScansVisit.current = { key: location.key, following: true }
         panel.focus({ preventScroll: true })
       } else if (document.activeElement !== panel) {
         // The reader moved on while the results loaded.
-        return
+        recentScansVisit.current.following = false
       }
+      if (!recentScansVisit.current.following) return
+      recentScansVisit.current.following = recentScansLoading
       panel.scrollIntoView?.({ block: 'start' })
     })
     return () => window.cancelAnimationFrame(frame)
-  }, [location.hash, location.key, recentScansLoading, recentScansShown])
+  }, [location.hash, location.key, recentScansLoading, recentScansShown, recentScansStep])
 
   useEffect(() => {
     if (!pendingScanRequest) return

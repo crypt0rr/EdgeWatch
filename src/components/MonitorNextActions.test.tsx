@@ -121,7 +121,7 @@ describe('monitor next actions', () => {
 
     expect(screen.getByText('Not converging')).toBeInTheDocument()
     expect(screen.getByText('Consecutive scans differ, so no baseline has formed yet.')).toBeInTheDocument()
-    expect(screen.getByText(/24 complete scans did not give 2 matching results in a row\. .*Learning continues with every complete scan/)).toBeInTheDocument()
+    expect(screen.getByText(/24 complete scans have run, but the last 2 results do not match\. .*Learning continues with every complete scan/)).toBeInTheDocument()
     expect(screen.getByText(/find the port or target that keeps changing, and take it out of the job\. .*choose Use as baseline/)).toBeInTheDocument()
     expect(screen.queryByText(/incomplete observations/)).not.toBeInTheDocument()
     expect(screen.queryByText(/DNS comparison/)).not.toBeInTheDocument()

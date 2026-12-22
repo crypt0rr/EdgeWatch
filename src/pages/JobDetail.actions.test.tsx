@@ -122,7 +122,7 @@ describe('job detail actions', () => {
     Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: scrollIntoView })
     try {
       vi.mocked(getJob).mockResolvedValue({ ...job, job: { ...job.job, baseline_samples: 2 }, baseline: { status: 'stalled', stalled_reason: 'not_converged', samples: 1, attempts: 24 } } as never)
-      renderPage()
+      const { client } = renderPage()
       const link = await screen.findByRole('link', { name: 'Review recent scan evidence →' })
       const panel = screen.getByRole('region', { name: 'Recent scans' })
       expect(panel).not.toHaveFocus()
@@ -135,6 +135,15 @@ describe('job detail actions', () => {
       fireEvent.click(link)
       await waitFor(() => expect(panel).toHaveFocus())
       expect(scrollIntoView.mock.contexts).toEqual([panel, panel])
+
+      // The results of a later scan load while the panel still has focus.
+      vi.mocked(latestSuccessfulScan).mockResolvedValue({ scan: { ...scan, id: 'scan-2' } } as never)
+      await act(async () => { await client.invalidateQueries({ queryKey: ['latest-successful-scan', 'job-1'] }) })
+      await waitFor(() => expect(scanResults).toHaveBeenCalledWith('job-1', 'scan-2', 0, 10))
+      expect(await screen.findByText('Scan scan-2')).toBeInTheDocument()
+      await act(async () => { await new Promise((resolve) => window.requestAnimationFrame(resolve)) })
+      expect(panel).toHaveFocus()
+      expect(scrollIntoView).toHaveBeenCalledTimes(2)
     } finally {
       if (original) Object.defineProperty(Element.prototype, 'scrollIntoView', original)
       else delete (Element.prototype as Partial<Element>).scrollIntoView

@@ -333,10 +333,14 @@ The `status` of the `baseline` object is one of these values:
 | `stalled_reason` | Meaning |
 | --- | --- |
 | `incomplete` | At least three scans since the last complete one had incomplete coverage, so they did not count as samples. `incomplete_attempts` counts them. |
-| `not_converged` | The job completed at least three times its `baseline_samples` scans, and at least three, without that many matching scans in a row. `attempts` counts the complete scans since learning started, and `samples` counts the current matching scans in a row. |
+| `not_converged` | The job completed at least three times its `baseline_samples` scans, and at least three, and the last `baseline_samples` of them do not match. `attempts` counts the complete scans since learning started, and `samples` counts the current matching scans in a row. |
 
 `incomplete` is reported when both are true. A `stalled` job keeps learning,
 and its status becomes `complete` when enough scans in a row match.
+
+Lowering `baseline_samples` keeps the counters of a job that is learning, so
+`samples` can already reach the new number. Such a job is not reported as
+`not_converged`, and the next matching scan completes its baseline.
 
 Releases up to v0.45.19 do not return `stalled_reason`. They report `stalled`
 only for incomplete coverage, and a baseline that does not converge as

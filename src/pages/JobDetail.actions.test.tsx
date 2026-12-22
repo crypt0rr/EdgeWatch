@@ -98,6 +98,77 @@ describe('job detail actions', () => {
     expect(screen.getByTestId('route-state')).toHaveTextContent('null')
   })
 
+  it('explains why a baseline does not form for each reason it is stalled', async () => {
+    const stalled = (baseline: Record<string, unknown>) => ({ ...job, job: { ...job.job, baseline_samples: 2 }, baseline: { status: 'stalled', samples: 1, ...baseline } }) as never
+    vi.mocked(getJob).mockResolvedValue(stalled({ stalled_reason: 'not_converged', attempts: 24, incomplete_attempts: 0 }))
+    const { client } = renderPage()
+
+    expect(await screen.findByText('Baseline is not converging')).toBeInTheDocument()
+    expect(screen.getByText(/Consecutive scans differ, so no expected results are active yet\. Learning continues with every complete scan\. .*choose Use as baseline/)).toBeInTheDocument()
+    expect(screen.getByText('24 complete scans, but consecutive scans differ; learning continues')).toBeInTheDocument()
+    expect(screen.queryByText(/coverage is blocking baseline learning/)).not.toBeInTheDocument()
+
+    vi.mocked(getJob).mockResolvedValue(stalled({ stalled_reason: 'incomplete', attempts: 24, incomplete_attempts: 3 }))
+    await act(async () => { await client.invalidateQueries({ queryKey: ['job', 'job-1'] }) })
+    expect(await screen.findByText('Baseline learning is stalled')).toBeInTheDocument()
+    expect(screen.getByText('3 incomplete scans; coverage is blocking baseline learning')).toBeInTheDocument()
+    expect(screen.getByText('3 scans have incomplete host coverage. Resolve discovery or target reachability before a baseline can be established.')).toBeInTheDocument()
+    expect(screen.queryByText(/not converging/i)).not.toBeInTheDocument()
+  })
+
+  it('moves to the recent scans panel for its link and again when the link is repeated', async () => {
+    const scrollIntoView = vi.fn()
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: scrollIntoView })
+    try {
+      vi.mocked(getJob).mockResolvedValue({ ...job, job: { ...job.job, baseline_samples: 2 }, baseline: { status: 'stalled', stalled_reason: 'not_converged', samples: 1, attempts: 24 } } as never)
+      const { client } = renderPage()
+      const link = await screen.findByRole('link', { name: 'Review recent scan evidence →' })
+      const panel = screen.getByRole('region', { name: 'Recent scans' })
+      expect(panel).not.toHaveFocus()
+
+      fireEvent.click(link)
+      await waitFor(() => expect(panel).toHaveFocus())
+      expect(scrollIntoView.mock.contexts).toEqual([panel])
+
+      link.focus()
+      fireEvent.click(link)
+      await waitFor(() => expect(panel).toHaveFocus())
+      expect(scrollIntoView.mock.contexts).toEqual([panel, panel])
+
+      // The results of a later scan load while the panel still has focus.
+      vi.mocked(latestSuccessfulScan).mockResolvedValue({ scan: { ...scan, id: 'scan-2' } } as never)
+      await act(async () => { await client.invalidateQueries({ queryKey: ['latest-successful-scan', 'job-1'] }) })
+      await waitFor(() => expect(scanResults).toHaveBeenCalledWith('job-1', 'scan-2', 0, 10))
+      expect(await screen.findByText('Scan scan-2')).toBeInTheDocument()
+      await act(async () => { await new Promise((resolve) => window.requestAnimationFrame(resolve)) })
+      expect(panel).toHaveFocus()
+      expect(scrollIntoView).toHaveBeenCalledTimes(2)
+    } finally {
+      if (original) Object.defineProperty(Element.prototype, 'scrollIntoView', original)
+      else delete (Element.prototype as Partial<Element>).scrollIntoView
+    }
+  })
+
+  it('moves to the recent scans panel once the job loads and leaves a reader who moved on alone', async () => {
+    let resolveJob!: (value: never) => void
+    let resolveLatest!: (value: never) => void
+    vi.mocked(getJob).mockReturnValue(new Promise((resolve) => { resolveJob = resolve }) as never)
+    vi.mocked(latestSuccessfulScan).mockReturnValue(new Promise((resolve) => { resolveLatest = resolve }) as never)
+    renderPage(['/jobs/job-1#recent-scans'])
+
+    expect(await screen.findByText('Loading job…')).toBeInTheDocument()
+    await act(async () => { resolveJob(job as never) })
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Recent scans' })).toHaveFocus())
+
+    const scanNow = screen.getByRole('button', { name: 'Scan now' })
+    act(() => scanNow.focus())
+    await act(async () => { resolveLatest({ scan } as never) })
+    expect(await screen.findByText('Scan scan-1')).toBeInTheDocument()
+    await act(async () => { await new Promise((resolve) => window.requestAnimationFrame(resolve)) })
+    expect(scanNow).toHaveFocus()
+  })
+
   it('returns from latest scan details to the filtered Jobs list', async () => {
     const returnTo = '/jobs?q=database&filter=attention'
     renderPage([

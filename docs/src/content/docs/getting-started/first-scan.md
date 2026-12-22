@@ -59,7 +59,8 @@ The full editor lets you review or change:
   UDP ports.
 - **Schedule:** five-field cron syntax with the selected IANA timezone, or a
   paused schedule.
-- **Baseline samples:** how many successful samples establish the expected surface.
+- **Baseline samples:** how many matching successful samples in a row establish
+  the expected surface.
 - **Change confirmation:** how many matching changes confirm an incident.
 - **Run at daemon startup:** an independent option to request a scan when
   EdgeWatch starts.
@@ -72,12 +73,12 @@ high-cost scan before requesting a fresh preview.
 ## Establish the baseline
 
 The job page's **Next steps** card shows baseline learning progress and the
-next available action. EdgeWatch establishes the baseline automatically after
-the configured number of successful scans with complete, consistent coverage;
-new jobs require two samples by default. The schedule supplies future samples
-when it is enabled. Use **Run another sample** in Next steps when you want to
-request one sooner. Until learning finishes, scans appear as baseline samples
-rather than comparisons; see
+next available action. EdgeWatch establishes the baseline automatically when
+the configured number of successful scans in a row have complete coverage and
+matching results; new jobs require two samples by default. The schedule
+supplies future samples when it is enabled. Use **Run another sample** in Next
+steps when you want to request one sooner. Until learning finishes, scans
+appear as baseline samples rather than comparisons; see
 [Scan comparison](/user-guide/jobs-baselines-incidents/#scan-comparison).
 
 A complete baseline with zero positive ports in the configured TCP and UDP
@@ -86,6 +87,8 @@ you review the scan evidence; ordinary learning does not require approval.
 If learning stalls or a run is rejected or incomplete, review the scan result,
 correct the target or scanner configuration, and follow the
 [baseline and scan lifecycle guide](/user-guide/jobs-baselines-incidents/#first-scan-and-baseline-learning).
+If the scans keep differing, see
+[When a baseline does not converge](/user-guide/jobs-baselines-incidents/#when-a-baseline-does-not-converge).
 
 :::note[Incomplete observations do not change expectations]
 Failed, canceled, timed-out, or incomplete scans remain available for

@@ -14,6 +14,7 @@ import (
 	"github.com/crypt0rr/edgewatch/internal/app"
 	"github.com/crypt0rr/edgewatch/internal/auth"
 	"github.com/crypt0rr/edgewatch/internal/config"
+	"github.com/crypt0rr/edgewatch/internal/engine"
 	"github.com/crypt0rr/edgewatch/internal/model"
 	"github.com/crypt0rr/edgewatch/internal/notify"
 	"github.com/crypt0rr/edgewatch/internal/store"
@@ -159,7 +160,7 @@ func parseDuration(raw string) (time.Duration, error) {
 func jobJSONFromStateSummary(record store.JobRecord, summary store.RuntimeStateSummary) map[string]any {
 	p := fromConfig(record.Job)
 	estimate, _ := config.EstimateJobWork(record.Job)
-	return map[string]any{"id": record.ID, "revision": record.Revision, "enabled": record.Enabled, "archived": record.Archived, "created_at": record.CreatedAt, "updated_at": record.UpdatedAt, "security_hash": record.Job.SecurityHash(), "job": p, "baseline": baselineJSONFromSummary(summary, record.Job.SecurityHash()), "scan_estimate": estimate}
+	return map[string]any{"id": record.ID, "revision": record.Revision, "enabled": record.Enabled, "archived": record.Archived, "created_at": record.CreatedAt, "updated_at": record.UpdatedAt, "security_hash": record.Job.SecurityHash(), "job": p, "baseline": baselineJSONFromSummary(summary, record.Job.Baseline.Samples, record.Job.SecurityHash()), "scan_estimate": estimate}
 }
 
 // jobJSONWithCycle builds the job detail response from the bounded runtime
@@ -377,13 +378,23 @@ func fromConfig(j config.Job) jobPayload {
 	return p
 }
 
-func baselineJSONFromSummary(summary store.RuntimeStateSummary, currentHash string) map[string]any {
+// baselineStallReason says why the job behind summary, which needs samples
+// matching scans, has no baseline yet, or returns an empty string when it has
+// one or its learning progresses normally.
+func baselineStallReason(summary store.RuntimeStateSummary, samples int) string {
+	if summary.HasBaseline {
+		return ""
+	}
+	return engine.BaselineStallReason(samples, summary.CandidateCount, summary.CandidateAttempts, summary.IncompleteCandidateAttempts)
+}
+
+func baselineJSONFromSummary(summary store.RuntimeStateSummary, samples int, currentHash string) map[string]any {
 	if !summary.HasBaseline {
-		status := "collecting"
-		if summary.IncompleteCandidateAttempts >= 3 {
-			status = "stalled"
+		value := map[string]any{"status": "collecting", "samples": summary.CandidateCount, "attempts": summary.CandidateAttempts, "incomplete_attempts": summary.IncompleteCandidateAttempts}
+		if reason := baselineStallReason(summary, samples); reason != "" {
+			value["status"], value["stalled_reason"] = "stalled", reason
 		}
-		return map[string]any{"status": status, "samples": summary.CandidateCount, "attempts": summary.CandidateAttempts, "incomplete_attempts": summary.IncompleteCandidateAttempts}
+		return value
 	}
 	status := "complete"
 	if currentHash != "" && summary.BaselineConfigHash != "" && summary.BaselineConfigHash != currentHash {
@@ -518,7 +529,7 @@ func (s *Server) listJobsWithSession(w http.ResponseWriter, r *http.Request, ses
 		monitoring := jobMonitoringSummary(
 			j,
 			executions[j.ID],
-			summaries[j.ID].BudgetSkipAlertKey,
+			summaries[j.ID],
 			executionErr == nil && historyExists,
 			activityByJob[j.ID],
 			activityAvailable,

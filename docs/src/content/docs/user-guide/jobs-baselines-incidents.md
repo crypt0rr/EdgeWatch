@@ -263,8 +263,9 @@ reviewed-history rows each, in that order.
 
 Choose **Needs attention** to filter the full tenant job list to jobs whose
 latest attempt failed, timed out, or was incomplete without current progressing
-resumable work, whose saved scan cycle stalled, or whose last scheduled run was
-skipped because it exceeded the probe budget.
+resumable work, whose saved scan cycle stalled, whose last scheduled run was
+skipped because it exceeded the probe budget, or whose first baseline does
+[not converge](#when-a-baseline-does-not-converge).
 That saved marker reports the last skip rather than predicting the next run:
 DNS answers, job settings, or the unit's budget can change. The job keeps its
 next scheduled time, and a later scan clears the marker when its result is
@@ -275,7 +276,9 @@ attempt could not finalize, the recovered scan clears that attempt's failure
 too, although it keeps the cycle's earlier completion time; the failed attempt
 stays in scan history. A progressing resumable cycle is also current work and
 does not add failure attention for its latest timed-out attempt. A stalled
-cycle remains actionable while a retry waits or runs. The
+cycle remains actionable while a retry waits or runs. So does a baseline that
+does not converge, because one more scan rarely settles it. A card names one
+reason, and any other reason comes before the unconverged baseline. The
 filter does not infer problems from elapsed time or the absence of a schedule.
 Unavailable summaries remain visible in **All jobs** and are reported as
 unavailable rather than treated as healthy or as having no scan history. When
@@ -284,9 +287,9 @@ attention**; jobs without a known attention reason are not included. Readers
 with `jobs.read` can see the summary; opening scan details from it requires
 `scans.read`.
 
-Choose how many successful samples establish a baseline and how many matching
-changes confirm an incident. The same number of scans in a row must observe
-the expected state again before an open incident recovers.
+Choose how many matching successful samples in a row establish a baseline and
+how many matching changes confirm an incident. The same number of scans in a
+row must observe the expected state again before an open incident recovers.
 
 A host-state incident recovers only when a scan observes the host in its
 expected state again. A host that host discovery reports down shows none of
@@ -340,12 +343,12 @@ Existing schedule settings and the configured `run_on_start` behavior remain
 authoritative, including when EdgeWatch restarts.
 
 The job page's **Next steps** card reads the saved job, scan, and baseline
-state. It shows successful samples collected against the configured sample
-count and, while the schedule is enabled, the next scheduled sample in the
-job's timezone. A paused schedule has no automatic next sample. A job with no
-schedule can still be sampled manually by a permitted operator or
-administrator. If the unit's scan slots are full, an explicit manual request
-waits in the queue and can be canceled before it starts.
+state. It shows matching successful samples collected in a row against the
+configured sample count and, while the schedule is enabled, the next scheduled
+sample in the job's timezone. A paused schedule has no automatic next sample.
+A job with no schedule can still be sampled manually by a permitted operator
+or administrator. If the unit's scan slots are full, an explicit manual
+request waits in the queue and can be canceled before it starts.
 
 Only successful scans with complete coverage count toward learning. Failed,
 canceled, timed-out, and incomplete scans stay in history but do not count as
@@ -355,10 +358,11 @@ failed attempt that could not finalize it. If learning stalls after incomplete
 coverage, open the scan evidence and correct target reachability or the saved
 scanner profile, then retry. The scan uses the job's current saved settings;
 the next scheduled run also uses the current revision. Once the configured
-number of complete successful samples has been recorded, EdgeWatch establishes
+number of complete successful samples in a row match, EdgeWatch establishes
 the baseline automatically. It never lowers that sample count or performs the
 explicit **Use as baseline** override on your behalf. Incident acceptance
-remains an explicit decision.
+remains an explicit decision. When complete scans keep differing, see
+[When a baseline does not converge](#when-a-baseline-does-not-converge).
 
 An incomplete scan also does not recover a service incident just because its
 port is closed. The incident stays open until a complete scan can verify the
@@ -461,6 +465,42 @@ On the **Hosts** page and a job's baseline explorer, **Clear search** returns
 keyboard focus to the search field. **Go to first page** and **Reset filters**
 move it to the host list's heading once the reloaded list appears, or to the
 search field if the list cannot be loaded.
+
+## When a baseline does not converge
+
+Samples must match, not only succeed. Two samples match when they agree on the
+open ports, the host states, and, in **Address-sensitive** mode, the DNS
+answers and the addresses that expose each port. Service details do not have
+to match. A complete scan that differs from the one before it starts the count
+again at one.
+
+A baseline counts as not converging when the last samples do not match after
+three times the configured number of samples, and after at least three complete
+scans. With two samples that is the sixth complete scan. EdgeWatch then sends
+one alert, the job card shows **Baseline not converging**, and the job appears
+under **Needs attention**. Until a baseline forms, the job compares nothing and
+reports no changes. A port that opens in the meantime becomes part of the
+baseline when it forms.
+
+Learning continues with every complete scan, and the state clears as soon as
+enough scans in a row match. A baseline that needs many samples can therefore
+show this state for a while and still succeed. Lowering **Baseline samples**
+keeps the samples that already match; if they are enough, the next matching
+scan completes the baseline. To resolve the state:
+
+- Choose **Review recent scan evidence** in Next steps, which moves to
+  **Recent scans** on the job page, and compare the results of the last scans
+  to find what changes.
+- Edit the job to take the unstable port or target out of its scope.
+- If the answers of a DNS name rotate, set **DNS comparison** to **Aggregate
+  port and service surface** in the job editor.
+- If one of the recent scans shows the results that you expect, open it and
+  choose **Use as baseline**. Later scans are compared with it, so an unstable
+  port is then reported as a change when it differs.
+
+If three or more scans since the last complete one were incomplete, the job
+page shows **Stalled** instead, because missing coverage must be resolved
+first.
 
 ## Scan comparison
 

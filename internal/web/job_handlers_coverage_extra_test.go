@@ -330,9 +330,34 @@ func TestJobResponsesRedactActiveScanCycleStoreFailures(t *testing.T) {
 
 func TestBaselineJSONReportsStalledLearning(t *testing.T) {
 	t.Parallel()
-	result := baselineJSONFromSummary(store.RuntimeStateSummary{IncompleteCandidateAttempts: 3}, "")
-	if result["status"] != "stalled" || result["incomplete_attempts"] != 3 {
-		t.Fatalf("stalled baseline response = %#v", result)
+	for _, test := range []struct {
+		name          string
+		summary       store.RuntimeStateSummary
+		samples       int
+		status        string
+		stalledReason any
+	}{
+		{name: "two incomplete scans", summary: store.RuntimeStateSummary{IncompleteCandidateAttempts: 2}, samples: 2, status: "collecting"},
+		{name: "three incomplete scans", summary: store.RuntimeStateSummary{IncompleteCandidateAttempts: 3}, samples: 2, status: "stalled", stalledReason: "incomplete"},
+		{name: "the incomplete limit does not depend on the samples", summary: store.RuntimeStateSummary{IncompleteCandidateAttempts: 3}, samples: 10, status: "stalled", stalledReason: "incomplete"},
+		{name: "differing scans below the limit", summary: store.RuntimeStateSummary{CandidateCount: 1, CandidateAttempts: 5}, samples: 2, status: "collecting"},
+		{name: "differing scans at the limit", summary: store.RuntimeStateSummary{CandidateCount: 1, CandidateAttempts: 6}, samples: 2, status: "stalled", stalledReason: "not_converged"},
+		{name: "differing scans past the limit", summary: store.RuntimeStateSummary{CandidateCount: 1, CandidateAttempts: 24}, samples: 2, status: "stalled", stalledReason: "not_converged"},
+		{name: "the samples were lowered to a number that already matches", summary: store.RuntimeStateSummary{CandidateCount: 6, CandidateAttempts: 6}, samples: 2, status: "collecting"},
+		{name: "incomplete coverage wins", summary: store.RuntimeStateSummary{CandidateCount: 1, CandidateAttempts: 24, IncompleteCandidateAttempts: 3}, samples: 2, status: "stalled", stalledReason: "incomplete"},
+	} {
+		result := baselineJSONFromSummary(test.summary, test.samples, "")
+		if result["status"] != test.status || result["stalled_reason"] != test.stalledReason || result["attempts"] != test.summary.CandidateAttempts || result["incomplete_attempts"] != test.summary.IncompleteCandidateAttempts {
+			t.Errorf("%s: baseline response = %#v, want status %q and reason %v", test.name, result, test.status, test.stalledReason)
+		}
+		if _, present := result["stalled_reason"]; present != (test.stalledReason != nil) {
+			t.Errorf("%s: stalled_reason present = %v", test.name, present)
+		}
+	}
+	// A new scope that does not converge leaves the active baseline in effect.
+	active := baselineJSONFromSummary(store.RuntimeStateSummary{HasBaseline: true, BaselineConfigHash: "old", CandidateCount: 1, CandidateAttempts: 24}, 2, "new")
+	if _, present := active["stalled_reason"]; active["status"] != "updating" || present {
+		t.Errorf("active baseline response = %#v", active)
 	}
 }
 
@@ -341,11 +366,11 @@ func TestBaselineJSONReportsUpdatingForLegacyScopeHash(t *testing.T) {
 	// A baseline keyed to a legacy spelling of the job's scope is still the
 	// active baseline; it is re-keyed by the next finalized scan or save.
 	summary := store.RuntimeStateSummary{HasBaseline: true, BaselineScanID: "scan-legacy", BaselineConfigHash: "legacy-hash", BaselineHostCount: 1}
-	result := baselineJSONFromSummary(summary, "current-hash")
+	result := baselineJSONFromSummary(summary, 1, "current-hash")
 	if result["status"] != "updating" || result["scan_id"] != "scan-legacy" || result["host_count"] != 1 {
 		t.Fatalf("legacy-hash baseline response = %#v", result)
 	}
-	if current := baselineJSONFromSummary(summary, "legacy-hash"); current["status"] != "complete" {
+	if current := baselineJSONFromSummary(summary, 1, "legacy-hash"); current["status"] != "complete" {
 		t.Fatalf("matching-hash baseline response = %#v", current)
 	}
 }

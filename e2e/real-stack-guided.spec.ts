@@ -178,7 +178,7 @@ test('incomplete observations do not count and stalled learning links to scan ev
       await waitForScanStatus(page, jobID, csrf, count, 'incomplete')
     }
     job = await callAPI(page, `/jobs/${jobID}`, 'GET', csrf)
-    expect(job.body.baseline).toMatchObject({ status: 'stalled', samples: 0, incomplete_attempts: 3 })
+    expect(job.body.baseline).toMatchObject({ status: 'stalled', stalled_reason: 'incomplete', samples: 0, incomplete_attempts: 3 })
     await expect(page.getByText('Baseline learning is stalled.')).toBeVisible()
     await expect(page.getByRole('link', { name: 'Review scan evidence' })).toBeVisible()
     await expect(page.getByRole('link', { name: 'Review targets and scanner profile' })).toBeVisible()

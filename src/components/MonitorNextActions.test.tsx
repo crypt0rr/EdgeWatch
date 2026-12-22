@@ -103,14 +103,48 @@ describe('monitor next actions', () => {
   })
 
   it('reports the latest incomplete sample and links evidence and correction only to permitted roles', () => {
-    const job = { ...baseJob, baseline: { status: 'stalled', samples: 1, attempts: 3, incomplete_attempts: 2 } }
+    const job = { ...baseJob, baseline: { status: 'stalled', stalled_reason: 'incomplete', samples: 1, attempts: 3, incomplete_attempts: 2 } }
     renderActions({ job, scans: [incompleteScan] })
 
+    expect(screen.getByText('Baseline learning is stalled.')).toBeInTheDocument()
     expect(screen.getByText(/2 incomplete observations did not count as samples; 1 of 2 successful samples are collected/)).toBeInTheDocument()
     expect(screen.getByText(/The latest scan was incomplete/)).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Review scan evidence →' })).toHaveAttribute('href', '/jobs/job-1/scans/scan-incomplete')
     expect(screen.getByRole('link', { name: 'Review targets and scanner profile →' })).toHaveAttribute('href', '/jobs/job-1/edit')
     expect(screen.getByRole('button', { name: 'Retry baseline scan' })).toBeInTheDocument()
+  })
+
+  it('explains a baseline that does not converge and offers only steps that help', () => {
+    const job: Job = { ...baseJob, baseline: { status: 'stalled', stalled_reason: 'not_converged', samples: 1, attempts: 24, incomplete_attempts: 0 } }
+    const success: ScanSummary = { ...incompleteScan, id: 'scan-success', status: 'success', error: undefined }
+    const view = renderActions({ job, scans: [success] })
+
+    expect(screen.getByText('Not converging')).toBeInTheDocument()
+    expect(screen.getByText('Consecutive scans differ, so no baseline has formed yet.')).toBeInTheDocument()
+    expect(screen.getByText(/24 complete scans have run, but the last 2 results do not match\. .*Learning continues with every complete scan/)).toBeInTheDocument()
+    expect(screen.getByText(/find the port or target that keeps changing, and take it out of the job\. .*choose Use as baseline/)).toBeInTheDocument()
+    expect(screen.queryByText(/incomplete observations/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/DNS comparison/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Run another sample' })).toBeEnabled()
+    expect(screen.getByRole('link', { name: 'Review recent scan evidence →' })).toHaveAttribute('href', '/jobs/job-1#recent-scans')
+    expect(screen.getByRole('link', { name: 'Review targets and ports →' })).toHaveAttribute('href', '/jobs/job-1/edit')
+
+    // A failed latest scan has its own link, but the differing scans remain
+    // the evidence to compare.
+    view.rerenderActions({ job, scans: [incompleteScan, success] })
+    expect(screen.getByRole('link', { name: 'Review scan evidence →' })).toHaveAttribute('href', '/jobs/job-1/scans/scan-incomplete')
+    expect(screen.getByRole('link', { name: 'Review recent scan evidence →' })).toBeInTheDocument()
+
+    // The aggregate mode helps only a job with a DNS name that does not use it.
+    const dnsJob: Job = { ...job, job: { ...job.job, targets: ['edge.example'] }, scan_estimate: { hosts: 1, tcp_ports: 2, udp_ports: 0, probes: 2, nmap_invocations: 1, unknown_dns: 1 } }
+    view.rerenderActions({ job: dnsJob, scans: [success] })
+    expect(screen.getByText(/If the answers of a DNS name rotate, set DNS comparison to Aggregate port and service surface/)).toBeInTheDocument()
+    view.rerenderActions({ job: { ...dnsJob, job: { ...dnsJob.job, dns_comparison_mode: 'aggregate' } }, scans: [success] })
+    expect(screen.queryByText(/DNS comparison/)).not.toBeInTheDocument()
+
+    view.rerenderActions({ job, scans: undefined, canRun: false, canReadScans: false })
+    expect(screen.getByText('Consecutive scans differ, so no baseline has formed yet.')).toBeInTheDocument()
+    expect(screen.queryByRole('link')).not.toBeInTheDocument()
   })
 
   it('hands the job link state to every link to this job’s pages', () => {

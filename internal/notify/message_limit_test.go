@@ -18,7 +18,18 @@ import (
 	"github.com/crypt0rr/edgewatch/internal/store"
 )
 
-const zulipExample = "zulip://mail:key@target.example/?stream=foo&topic=bar"
+const (
+	discordExample = "discord://token@id"
+	zulipExample   = "zulip://mail:key@target.example/?stream=foo&topic=bar"
+)
+
+// acceptedBy answers as the provider does when it accepts a message.
+func acceptedBy(provider string) http.HandlerFunc {
+	if provider == "discord" {
+		return answerWith(http.StatusNoContent, "")
+	}
+	return answerWith(http.StatusOK, telegramSuccess)
+}
 
 func manyChanges(count int) model.Event {
 	event := model.Event{Type: "changes-detected", Job: "edge", ScanID: "scan-1", CreatedAt: time.Date(2026, 12, 1, 8, 30, 0, 0, time.UTC)}
@@ -32,7 +43,10 @@ func manyChanges(count int) model.Event {
 // receivedText returns the text of a message as the provider shows it.
 func receivedText(t *testing.T, provider string, r *http.Request) string {
 	t.Helper()
-	if provider == "zulip" {
+	switch provider {
+	case "discord":
+		return discordText(t, r)
+	case "zulip":
 		if err := r.ParseForm(); err != nil {
 			t.Error(err)
 		}
@@ -52,8 +66,9 @@ func receivedText(t *testing.T, provider string, r *http.Request) string {
 }
 
 // An alert with many changes reaches the providers that refuse a long
-// message: the test sends it through their own code and applies the limit of
-// Telegram, 4096 UTF-16 units including the title, to what they receive.
+// message: the test sends it through their own code and applies the limits of
+// Discord and of Telegram, 4096 UTF-16 units including the title, to what they
+// receive.
 func TestAlertWithManyChangesFitsTheProvider(t *testing.T) {
 	server := newProviderServer(t)
 	policy := destinationTestPolicy(t)
@@ -63,6 +78,10 @@ func TestAlertWithManyChangesFitsTheProvider(t *testing.T) {
 		late             bool
 		shortened        bool
 	}{
+		{"discord", discordExample, 13, false, false},
+		{"discord", discordExample, 95, false, false},
+		{"discord", discordExample, 300, false, true},
+		{"discord", discordExample, 300, true, true},
 		{"telegram", telegramOneChat, 10, false, false},
 		{"telegram", telegramOneChat, 100, false, true},
 		{"telegram", telegramOneChat, 300, false, true},
@@ -75,7 +94,7 @@ func TestAlertWithManyChangesFitsTheProvider(t *testing.T) {
 		var text string
 		server.set(false, func(w http.ResponseWriter, r *http.Request) {
 			text = receivedText(t, tc.provider, r)
-			answerWith(http.StatusOK, telegramSuccess)(w, r)
+			acceptedBy(tc.provider)(w, r)
 		})
 		event := manyChanges(tc.changes)
 		now := event.CreatedAt.Add(time.Minute)
@@ -100,10 +119,10 @@ func TestAlertWithManyChangesFitsTheProvider(t *testing.T) {
 		}
 		omitted := fmt.Sprintf("\nand %d more changes (see the console)", tc.changes-strings.Count(text, "\n- ["))
 		if strings.Contains(text, omitted) != tc.shortened {
-			t.Errorf("%s: the message ends with %q, want shortened = %t", name, text[len(text)-100:], tc.shortened)
+			t.Errorf("%s: the message ends with %q, want shortened = %t", name, text[max(0, len(text)-100):], tc.shortened)
 		}
 		if strings.HasSuffix(text, "\nRaised at 2026-12-01 08:30 UTC") != tc.late {
-			t.Errorf("%s: the message ends with %q", name, text[len(text)-100:])
+			t.Errorf("%s: the message ends with %q", name, text[max(0, len(text)-100):])
 		}
 	}
 }
@@ -111,30 +130,35 @@ func TestAlertWithManyChangesFitsTheProvider(t *testing.T) {
 // The delivery of a queued alert applies the limit of its destination.
 func TestQueuedAlertWithManyChangesIsDelivered(t *testing.T) {
 	server := newProviderServer(t)
-	var text string
-	server.set(false, func(w http.ResponseWriter, r *http.Request) {
-		text = receivedText(t, "telegram", r)
-		answerWith(http.StatusOK, telegramSuccess)(w, r)
-	})
-	ctx := context.Background()
-	notifier, db, _, _ := twoTenantNotifier(t)
-	created, err := defaultNotifier(notifier).createManaged(ctx, "Telegram", telegramOneChat, true, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	event := manyChanges(300)
-	event.TenantID, event.CreatedAt = store.DefaultTenantID, time.Now().UTC()
-	if err := db.System().QueueEvent(ctx, managedKey(created.ID, created.Revision), event); err != nil {
-		t.Fatal(err)
-	}
-	if err := notifier.Drain(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if row := onlyOutboxRow(t, db); row.sent == "" {
-		t.Fatalf("outbox row = %+v, want a delivery", row)
-	}
-	if !strings.Contains(text, "300 baseline changes confirmed") || !strings.HasSuffix(text, " more changes (see the console)") {
-		t.Fatalf("the delivered message is %q", text)
+	for provider, rawURL := range map[string]string{"discord": discordExample, "telegram": telegramOneChat} {
+		var text string
+		server.set(false, func(w http.ResponseWriter, r *http.Request) {
+			text = receivedText(t, provider, r)
+			acceptedBy(provider)(w, r)
+		})
+		ctx := context.Background()
+		notifier, db, _, _ := twoTenantNotifier(t)
+		created, err := defaultNotifier(notifier).createManaged(ctx, provider, rawURL, true, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		event := manyChanges(300)
+		event.TenantID, event.CreatedAt = store.DefaultTenantID, time.Now().UTC()
+		if err := db.System().QueueEvent(ctx, managedKey(created.ID, created.Revision), event); err != nil {
+			t.Fatal(err)
+		}
+		if err := notifier.Drain(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if row := onlyOutboxRow(t, db); row.sent == "" {
+			t.Errorf("%s: outbox row = %+v, want a delivery", provider, row)
+		}
+		if requests := server.requests(); len(requests) != 1 {
+			t.Errorf("%s: %d requests, want one", provider, len(requests))
+		}
+		if !strings.Contains(text, "300 baseline changes confirmed") || !strings.HasSuffix(text, " more changes (see the console)") {
+			t.Errorf("%s: the delivered message is %q", provider, text)
+		}
 	}
 }
 
@@ -143,7 +167,7 @@ func TestQueuedAlertWithManyChangesIsDelivered(t *testing.T) {
 func TestMessageLimitIncludesTheLateAlertLine(t *testing.T) {
 	t.Parallel()
 	for provider, rawURL := range providerExampleURLs {
-		want := map[string]int{"telegram": 4086, "zulip": 10000}[provider]
+		want := map[string]int{"discord": 5991, "telegram": 4086, "zulip": 10000}[provider]
 		if got := messageLimit(rawURL); got != want {
 			t.Errorf("%s: limit = %d, want %d", provider, got, want)
 		}

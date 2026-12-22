@@ -26,7 +26,7 @@ import (
 // Production RunSendChild is exercised in a subprocess because it deliberately
 // retains its guards until that one-request process exits.
 func runSendChildInProcess(input io.Reader) error {
-	return runSendChild(input, sendInProcessWithPolicy)
+	return runSendChild(input, sendInProcessWithPolicy, sendInProcess)
 }
 
 func TestRunSendChildOwnsDestinationGuardsUntilProcessExit(t *testing.T) {
@@ -132,7 +132,8 @@ func TestRunSendChildOwnsDestinationGuardsUntilProcessExit(t *testing.T) {
 	if net.DefaultResolver == originalResolver {
 		t.Fatal("child restored DefaultResolver before process exit")
 	}
-	if http.DefaultClient.Transport != defaultTransport || http.DefaultClient.CheckRedirect == nil || defaultTransport.DialContext == nil {
+	recorder, ok := http.DefaultClient.Transport.(*sendRecorder)
+	if !ok || recorder.next != defaultTransport || http.DefaultClient.CheckRedirect == nil || defaultTransport.DialContext == nil {
 		t.Fatal("child restored HTTP guards before process exit")
 	}
 }
@@ -350,7 +351,7 @@ func TestRunSendChildDeliversWithoutPuttingCredentialsInArguments(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := RunSendChild(strings.NewReader(string(payload))); err != nil {
+	if err := runSendChildInProcess(strings.NewReader(string(payload))); err != nil {
 		t.Fatalf("run child: %v", err)
 	}
 	select {

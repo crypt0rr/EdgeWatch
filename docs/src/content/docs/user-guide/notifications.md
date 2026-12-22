@@ -319,6 +319,27 @@ for 30 minutes, at most eight times, without using an attempt. An alert that
 is delivered more than ten minutes after it was raised names the time it was
 raised.
 
+A send fails when one of its requests fails: a connection that could not be
+made, or a final answer with an HTTP status outside 2xx. A Telegram
+destination with several chats sends one request for each chat, in order.
+While Telegram refuses one of them, for example because the bot was removed
+from it, the chats before it can receive the alert again with every retry, and
+the chats after it may not receive it. To avoid this, use a separate
+destination for each chat.
+
+Telegram and Zulip refuse long messages. An alert with too many changes for
+them keeps its headline with the total, its job, and its scan, lists the
+changes that fit with critical changes first, and ends with a line such as
+`and 214 more changes (see the console)`. For the rest, open the scan that the
+alert names or the job's incidents. A Telegram message has room for 4,086
+bytes and a Zulip message for 10,000.
+
+EdgeWatch does not shorten alerts for other destinations, and their own limits
+apply. With its default settings, a Discord destination can lose lines of an
+alert with more than ten lines, including the headline. An alert with more than
+64 KiB of detail, which is several hundred changes, lists no changes at any
+destination: its headline gives the total and says `(details truncated)`.
+
 Delivery is at least once. After a provider accepts an alert, EdgeWatch
 retries recording the delivery for up to a minute if the database is busy.
 If it still cannot record it, the daemon logs `notification sent but its

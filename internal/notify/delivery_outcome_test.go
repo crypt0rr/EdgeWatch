@@ -145,7 +145,7 @@ func TestRunSendChildExitStatusNamesTheFailure(t *testing.T) {
 				t.Fatal(err)
 			}
 			started := time.Now()
-			err = RunSendChild(strings.NewReader(string(payload)))
+			err = runSendChildInProcess(strings.NewReader(string(payload)))
 			var childErr *ChildExitError
 			if !errors.As(err, &childErr) || childErr.ExitCode() != tc.status {
 				t.Fatalf("child error = %v, want exit status %d", err, tc.status)
@@ -360,13 +360,13 @@ func TestLateAlertNamesWhenItWasRaised(t *testing.T) {
 	t.Parallel()
 	raised := time.Date(2026, 10, 1, 8, 30, 0, 0, time.UTC)
 	event := model.Event{Type: "port-opened", Job: "edge", CreatedAt: raised}
-	if message := alertMessage(event, raised.Add(time.Minute)); strings.Contains(message, "Raised at") {
+	if message := alertMessage(event, raised.Add(time.Minute), 0); strings.Contains(message, "Raised at") {
 		t.Fatalf("a prompt alert names its time: %q", message)
 	}
-	if message := alertMessage(event, raised.Add(3*time.Hour)); !strings.HasSuffix(message, "\nRaised at 2026-10-01 08:30 UTC") {
+	if message := alertMessage(event, raised.Add(3*time.Hour), 0); !strings.HasSuffix(message, "\nRaised at 2026-10-01 08:30 UTC") {
 		t.Fatalf("a late alert = %q, want it to name when it was raised", message)
 	}
-	if message := alertMessage(model.Event{Type: "port-opened", Job: "edge"}, raised); strings.Contains(message, "Raised at") {
+	if message := alertMessage(model.Event{Type: "port-opened", Job: "edge"}, raised, 0); strings.Contains(message, "Raised at") {
 		t.Fatalf("an alert without a time names one: %q", message)
 	}
 }

@@ -335,6 +335,23 @@ The production notification child sends once and keeps its destination guards
 installed until that process exits; the parent process is unaffected. Scoped
 in-process helpers restore the guards when their send returns.
 
+A nil error from a provider does not prove delivery: Shoutrrr's Telegram
+service returns nil after a refused connection and after an error answer that
+is not Telegram's JSON. The child therefore puts a `sendRecorder` in front of
+the default HTTP client's transport, with and without a destination policy,
+and reports the first request that failed when the provider reports nothing.
+`TestEveryHTTPProviderReportsAFailedRequest` sends through every HTTP provider
+and fails when one of them hides a refused connection or an error status. The
+recorder does not read answers, so a Telegram answer with status 200 that is
+not a success, such as a page from a proxy on the way, still counts as a
+delivery.
+
+Shoutrrr refuses a message above 4,096 bytes for Telegram and above 10,000
+bytes for Zulip before it sends anything. `messageLimits` in
+`internal/notify/notify.go` holds these limits, less the title line that
+Telegram counts too, and `engine.FormatEventWithin` shortens an alert to them.
+Check both when a Shoutrrr update changes a provider's message handling.
+
 The pinned Shoutrrr v0.8.0 provider inventory is split by destination:
 
 - URL hostname: bark, generic, Google Chat, Gotify, Hangouts, Matrix,

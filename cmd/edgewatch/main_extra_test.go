@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,7 +16,6 @@ import (
 	"github.com/crypt0rr/edgewatch/internal/auth"
 	"github.com/crypt0rr/edgewatch/internal/config"
 	"github.com/crypt0rr/edgewatch/internal/model"
-	"github.com/crypt0rr/edgewatch/internal/notify"
 	"github.com/crypt0rr/edgewatch/internal/store"
 	"github.com/crypt0rr/edgewatch/internal/store/storetest"
 )
@@ -1190,14 +1190,21 @@ func TestCommandHelpListsOnlyTheCommandOptions(t *testing.T) {
 // other failure exits with 1.
 func TestExitStatusReportsTheNotificationChildFailureClass(t *testing.T) {
 	t.Parallel()
+	const childEnv = "EDGEWATCH_NOTIFY_SEND_TEST_CHILD"
+	if os.Getenv(childEnv) != "" {
+		// The child owns the default HTTP client of its process.
+		os.Exit(exitStatus(run([]string{"notify-send"})))
+	}
 	err := run([]string{"notify-send"})
 	if err == nil || exitStatus(err) != 1 {
 		t.Fatalf("a malformed child request exits with %d: %v", exitStatus(err), err)
 	}
-	childErr := notify.RunSendChild(strings.NewReader(`{"url":"generic://127.0.0.1:1/hook?disabletls=yes","message":"test"}`))
-	var coded *notify.ChildExitError
-	if !errors.As(childErr, &coded) || exitStatus(childErr) != coded.ExitCode() || exitStatus(childErr) == 1 {
-		t.Fatalf("a refused connection exits with %d: %v", exitStatus(childErr), childErr)
+	child := exec.Command(os.Args[0], "-test.run=^TestExitStatusReportsTheNotificationChildFailureClass$")
+	child.Env = append(os.Environ(), childEnv+"=1")
+	child.Stdin = strings.NewReader(`{"url":"generic://127.0.0.1:1/hook?disabletls=yes","message":"test"}`)
+	var exited *exec.ExitError
+	if err := child.Run(); !errors.As(err, &exited) || exited.ExitCode() != 11 {
+		t.Fatalf("a child whose connection was refused = %v, want exit status 11", err)
 	}
 	if exitStatus(errors.New("any other failure")) != 1 {
 		t.Fatal("an ordinary failure does not exit with 1")

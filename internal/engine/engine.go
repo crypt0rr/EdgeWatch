@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/crypt0rr/edgewatch/internal/config"
 	"github.com/crypt0rr/edgewatch/internal/model"
@@ -2340,12 +2342,67 @@ func FormatEvent(e model.Event) string {
 		b.WriteString(notificationField(e.ScanID))
 	}
 	for _, c := range e.Changes {
-		b.WriteString("\n- [")
-		b.WriteString(notificationField(c.Severity))
-		b.WriteString("] ")
-		b.WriteString(safeChangeSummary(c))
+		b.WriteString(changeLine(c))
 	}
 	return b.String()
+}
+
+// FormatEventWithin formats an event as FormatEvent does, in at most limit
+// UTF-8 bytes. A message that is too long keeps its headline, job, and scan,
+// lists the changes that fit with the critical ones first, and ends with the
+// number of changes that it leaves out.
+func FormatEventWithin(e model.Event, limit int) string {
+	if message := FormatEvent(e); len(message) <= limit {
+		return message
+	}
+	changes := slices.Clone(e.Changes)
+	sort.SliceStable(changes, func(i, j int) bool { return criticalChange(changes[i]) && !criticalChange(changes[j]) })
+	total := len(changes)
+	if total == 0 {
+		return clipBytes(FormatEvent(e), limit)
+	}
+	e.HasCriticalChanges = e.HasCriticalChanges || hasCriticalChange(changes)
+	e.ChangesCount = max(e.ChangesCount, total)
+	e.Changes = nil
+	// The last line only gets shorter as more changes are listed.
+	message := clipBytes(FormatEvent(e), limit-len(omittedChangesLine(total)))
+	limit -= len(omittedChangesLine(total))
+	listed := 0
+	for _, change := range changes {
+		if line := changeLine(change); len(message)+len(line) <= limit {
+			message += line
+			listed++
+		}
+	}
+	return message + omittedChangesLine(total-listed)
+}
+
+func omittedChangesLine(count int) string {
+	if count == 1 {
+		return "\nand 1 more change (see the console)"
+	}
+	return fmt.Sprintf("\nand %d more changes (see the console)", count)
+}
+
+// clipBytes shortens text to at most limit UTF-8 bytes without splitting a
+// character.
+func clipBytes(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	const ellipsis = "…"
+	end := limit - len(ellipsis)
+	if end <= 0 {
+		return ""
+	}
+	for !utf8.RuneStart(text[end]) {
+		end--
+	}
+	return text[:end] + ellipsis
+}
+
+func changeLine(change model.Change) string {
+	return "\n- [" + notificationField(change.Severity) + "] " + safeChangeSummary(change)
 }
 
 // notificationEventMessage regenerates the fixed change summaries from their
@@ -2456,12 +2513,11 @@ func safeChangeSummary(change model.Change) string {
 }
 
 func hasCriticalChange(changes []model.Change) bool {
-	for _, change := range changes {
-		if strings.EqualFold(strings.TrimSpace(change.Severity), "critical") {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(changes, criticalChange)
+}
+
+func criticalChange(change model.Change) bool {
+	return strings.EqualFold(strings.TrimSpace(change.Severity), "critical")
 }
 
 func ScopeDescription(s model.Scope) string {

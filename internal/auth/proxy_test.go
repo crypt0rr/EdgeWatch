@@ -804,8 +804,9 @@ func TestLoginAuditRecordsResolvedClientIP(t *testing.T) {
 // do. With no time passing, sign-ins between the failed ones therefore let
 // no more wrong passwords or one-time codes be checked than without them,
 // the next attempt waits the two-second cooldown, and a correct sign-in
-// through the peer succeeds once the cooldown ends. A client with its own
-// address keeps its budget.
+// through the peer succeeds once the cooldown ends. The same holds for a
+// trusted proxy that names no client, on a listener that is not loopback. A
+// client with its own address keeps its budget.
 func TestSignInsThroughASharedLoopbackPeerKeepItsCooldown(t *testing.T) {
 	t.Parallel()
 	type attempt struct{ username, password, otp string }
@@ -820,6 +821,7 @@ func TestSignInsThroughASharedLoopbackPeerKeepItsCooldown(t *testing.T) {
 		{"wrong passwords with sign-ins of another unit", "127.0.0.1:443", "bravo-viewer", "2", false},
 		{"wrong passwords with sign-ins of a platform administrator", "[::1]:443", "platform-root", "2", false},
 		{"wrong one-time codes with sign-ins of another unit", "[::1]:443", "bravo-viewer", "2", true},
+		{"wrong passwords through a trusted proxy that names no client", remoteProxyPeer, "bravo-viewer", "2", false},
 		{"a client with its own address", "203.0.113.50:443", "bravo-viewer", "300", false},
 	} {
 		t.Run(check.name, func(t *testing.T) {
@@ -828,6 +830,9 @@ func TestSignInsThroughASharedLoopbackPeerKeepItsCooldown(t *testing.T) {
 			s, wrongCode := clientBudgetStore(t, now)
 			m := NewManager(s)
 			m.Now = func() time.Time { return now }
+			if check.peer == remoteProxyPeer {
+				trustRemoteProxy(t, m)
+			}
 			request := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", nil)
 			request.RemoteAddr = check.peer
 			wrong := wrongPassword
@@ -892,19 +897,24 @@ func TestSignInsThroughASharedLoopbackPeerKeepItsCooldown(t *testing.T) {
 // address, so the failures of one unit's accounts do not block the
 // confirmations of another unit's accounts or of a platform administrator,
 // however many accounts fail. Each account keeps its own limit of five
-// failed confirmations in five minutes. A client with its own address keeps
-// the backstop that blocks it for five minutes after a hundred failures.
+// failed confirmations in five minutes. The same holds for a trusted proxy
+// that names no client, on a listener that is not loopback. A client with its
+// own address keeps the backstop that blocks it for five minutes after a
+// hundred failures.
 func TestLoopbackConfirmationFailuresCountAgainstTheirAccountOnly(t *testing.T) {
 	t.Parallel()
 	const secret = "JBSWY3DPEHPK3PXP"
 	for _, kind := range []string{"password", "totp"} {
-		for _, peer := range []string{"127.0.0.1:443", "[::1]:443", "198.51.100.90:443"} {
+		for _, peer := range []string{"127.0.0.1:443", "[::1]:443", remoteProxyPeer, "198.51.100.90:443"} {
 			t.Run(kind+" from "+peer, func(t *testing.T) {
 				ctx := context.Background()
 				now := time.Date(2026, time.September, 24, 12, 0, 0, 0, time.UTC)
 				s, wrongCode := clientBudgetStore(t, now)
 				m := NewManager(s)
 				m.Now = func() time.Time { return now }
+				if peer == remoteProxyPeer {
+					trustRemoteProxy(t, m)
+				}
 				request := httptest.NewRequest(http.MethodPost, "/api/v1/auth/password", nil)
 				request.RemoteAddr = peer
 				root, err := s.GetUserByUsername(ctx, "platform-root")

@@ -555,6 +555,10 @@ listener. Neither is in `apiRoutes`: `Server.Handler` registers each
 beside the two API bases, and the route drift test lists them among the
 patterns that it may register.
 
+On a listener that is not loopback, the daemon closes the connection of a peer
+that is neither loopback nor listed in `web.allowed_peers`, so such a peer gets
+no answer from these endpoints or any other path.
+
 `GET /healthz` (and `HEAD`) needs no session and accepts any `Host`, as the
 public status pages do. Its body is always one key, `status`:
 

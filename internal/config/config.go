@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -170,11 +172,16 @@ const (
 	MinIPv6RateLimitPrefix     = 32
 )
 
-// Web contains the local administrative HTTP listener settings. The v0.3
-// appliance deliberately only permits loopback listeners; users who need
-// remote access should put a TLS reverse proxy or an SSH tunnel in front of it.
+// Web contains the administrative HTTP listener settings. The listener is a
+// loopback address unless AllowedPeers names the reverse proxies that may
+// connect to another one; users who need remote access should put a TLS
+// reverse proxy or an SSH tunnel in front of it.
 type Web struct {
-	Listen          string   `yaml:"listen"`
+	Listen string `yaml:"listen"`
+	// AllowedPeers contains the exact IP addresses, besides loopback, that
+	// may connect to a Listen address that is not loopback. It is required
+	// for such an address and has no effect on a loopback one.
+	AllowedPeers    []string `yaml:"allowed_peers"`
 	AuthKeyFile     string   `yaml:"auth_key_file"`
 	SourceURL       string   `yaml:"source_url"`
 	TrustedProxies  []string `yaml:"trusted_proxies"`
@@ -1084,7 +1091,7 @@ func (c Config) ValidateDeployment() error {
 	if naabuProbeBudget < 1 || naabuProbeBudget > MaxProbeCountLimit {
 		return fmt.Errorf("max_naabu_probe_count must be between 1 and %d", MaxProbeCountLimit)
 	}
-	if err := validateWebListen(c.Web.Listen); err != nil {
+	if err := c.Web.validateListen(); err != nil {
 		return err
 	}
 	if total, perUnit := c.Web.LiveStreamLimits(); total < 1 || total > MaxLiveStreamsLimit {
@@ -1187,7 +1194,7 @@ func (c Config) ValidateDeployment() error {
 			return fmt.Errorf("web.allowed_hosts[%d]: %w", index, err)
 		}
 	}
-	return nil
+	return c.Web.validateRemoteListener()
 }
 
 // ValidateJob validates a job using the same rules as a complete configuration.
@@ -1639,6 +1646,99 @@ func minInt64(a, b int64) int64 {
 	return b
 }
 
+// RemoteListener reports whether Listen is an IP address that is not
+// loopback, which AllowedPeers permits. Every rule that exists only for such a
+// listener depends on this: a loopback listener keeps its behavior, also for a
+// peer that connects to it from another address of the host.
+func (w Web) RemoteListener() bool {
+	host, _, err := net.SplitHostPort(w.Listen)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && !ip.IsLoopback()
+}
+
+// PeerAddresses returns AllowedPeers as addresses. It refuses a network,
+// because every address in it could connect, and through a trusted proxy's
+// address choose the client address that the limits and the audit use. It also
+// refuses an IPv6 link-local address, which says nothing without its interface.
+func (w Web) PeerAddresses() ([]netip.Addr, error) {
+	peers := make([]netip.Addr, 0, len(w.AllowedPeers))
+	for index, raw := range w.AllowedPeers {
+		addr, err := netip.ParseAddr(strings.TrimSpace(raw))
+		zone := addr.Zone() // Unmap drops it.
+		addr = addr.Unmap()
+		if err != nil || zone != "" || addr.IsUnspecified() || addr.IsMulticast() || addr.Is6() && addr.IsLinkLocalUnicast() {
+			return nil, fmt.Errorf("web.allowed_peers[%d] must be the exact IP address of one peer, not a network, a name, or an IPv6 link-local address: %q", index, raw)
+		}
+		peers = append(peers, addr)
+	}
+	return peers, nil
+}
+
+// validateListen checks Listen and AllowedPeers. A Listen address that is not
+// loopback needs at least one peer; validateRemoteListener checks the other
+// settings that it needs.
+func (w Web) validateListen() error {
+	peers, err := w.PeerAddresses()
+	if err != nil {
+		return err
+	}
+	if !w.RemoteListener() {
+		return validateWebListen(w.Listen)
+	}
+	if len(peers) == 0 {
+		return fmt.Errorf("web.listen must be a loopback address unless web.allowed_peers lists the address of the reverse proxy that connects to it")
+	}
+	_, port, _ := net.SplitHostPort(w.Listen)
+	return validateWebPort(port)
+}
+
+// validateRemoteListener checks the settings that a listener on an address
+// other than loopback needs besides AllowedPeers, once each of them is known
+// to be well formed: the host name that the proxy serves, or the console
+// answers no request of the proxy, and the client address that it forwards,
+// or every client shares the proxy's limits and audit address.
+func (w Web) validateRemoteListener() error {
+	if !w.RemoteListener() {
+		return nil
+	}
+	const reason = "web.listen is not a loopback address"
+	if len(w.AllowedHosts) == 0 {
+		return fmt.Errorf("%s: web.allowed_hosts must list the host name that the reverse proxy serves", reason)
+	}
+	if strings.EqualFold(strings.TrimSpace(w.ForwardedHeader), "none") {
+		return fmt.Errorf("%s: web.forwarded_header must name the header in which the reverse proxy sends the client address, not none", reason)
+	}
+	peers, err := w.PeerAddresses()
+	if err != nil {
+		return err
+	}
+	trusted := false
+	for _, raw := range w.TrustedProxies {
+		value := strings.TrimSpace(raw)
+		if addr, err := netip.ParseAddr(value); err == nil {
+			trusted = trusted || slices.Contains(peers, addr.Unmap())
+			continue
+		}
+		_, network, err := net.ParseCIDR(value)
+		if err != nil {
+			continue
+		}
+		// Every address in the forwarding chain would count as a proxy, so a
+		// client could choose its own address with a header that it sends.
+		if network.Contains(net.IPv4zero) && network.Contains(net.IPv4bcast) || network.Contains(net.IPv6zero) && network.Contains(net.ParseIP("ffff::")) {
+			return fmt.Errorf("%s: web.trusted_proxies must not contain every address: %q", reason, raw)
+		}
+		trusted = trusted || slices.ContainsFunc(peers, func(peer netip.Addr) bool { return network.Contains(peer.AsSlice()) })
+	}
+	if !trusted {
+		return fmt.Errorf("%s: web.trusted_proxies must contain the address of a reverse proxy in web.allowed_peers", reason)
+	}
+	return nil
+}
+
 func validateWebListen(listen string) error {
 	host, port, err := net.SplitHostPort(listen)
 	if err != nil || host == "" || port == "" {
@@ -1647,6 +1747,10 @@ func validateWebListen(listen string) error {
 	if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
 		return fmt.Errorf("web.listen must be a loopback address")
 	}
+	return validateWebPort(port)
+}
+
+func validateWebPort(port string) error {
 	value, err := strconv.Atoi(port)
 	if err != nil || value < 1 || value > 65535 {
 		return fmt.Errorf("web.listen port must be between 1 and 65535")

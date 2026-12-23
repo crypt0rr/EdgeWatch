@@ -2,13 +2,16 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/crypt0rr/edgewatch/internal/store/storetest"
+	"github.com/crypt0rr/edgewatch/internal/web"
 )
 
 const invalidStartupURL = "not-a-shoutrrr-url"
@@ -171,4 +174,44 @@ func TestDaemonRefusesStartupConfigBeforeMigrating(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An address of the host itself in web.allowed_peers depends on the network of
+// the running daemon, so config validate accepts it. The daemon refuses it
+// before it migrates the database, like the configurations above.
+func TestDaemonRefusesItsOwnAddressAsPeerBeforeMigrating(t *testing.T) {
+	addresses, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := ""
+	for _, address := range addresses {
+		if network, ok := address.(*net.IPNet); ok && network.IP.To4() != nil && network.IP.IsGlobalUnicast() {
+			own = network.IP.String()
+		}
+	}
+	if own == "" {
+		t.Skip("this host has no IPv4 address besides loopback")
+	}
+	database := storetest.FreshPath(t)
+	dir := filepath.Dir(database)
+	supported := sqliteUserVersion(t, database)
+	setSQLiteUserVersion(t, database, supported-1)
+	configPath := writeStartupConfig(t, startupConfigCase{section: func(*testing.T, string, string) string {
+		return fmt.Sprintf("web:\n  listen: 0.0.0.0:8080\n  allowed_peers: [%s]\n  trusted_proxies: [%s]\n  allowed_hosts: [edgewatch.example.com]\n", own, own)
+	}}, dir, database, "")
+	before := snapshotCLIFile(t, database)
+	if _, _, err := captureCLIOutput(t, func() error {
+		return run([]string{"config", "validate", "--config", configPath})
+	}); err != nil {
+		t.Fatalf("config validate = %v", err)
+	}
+	err = run([]string{"daemon", "--config", configPath})
+	if !errors.Is(err, web.ErrOwnPeer) || !strings.Contains(err.Error(), own) {
+		t.Fatalf("daemon error = %v, want web.ErrOwnPeer for %s", err, own)
+	}
+	if got := sqliteUserVersion(t, database); got != supported-1 {
+		t.Fatalf("user_version = %d, want %d: the refused daemon migrated the database", got, supported-1)
+	}
+	assertCLIFileUnchanged(t, database, before)
 }

@@ -12,7 +12,8 @@ validated schema.
 | --- | --- | --- |
 | `database`, `retention` | YAML | SQLite location and history retention. |
 | `timezone` | YAML | Optional IANA timezone for log, CLI, notification, and console times, and the default for new jobs. |
-| `web.listen`, `web.allowed_hosts`, `web.trusted_proxies`, `web.forwarded_header` | YAML | Loopback listener, approved proxy hostnames, trusted proxy networks, and the single forwarding header used for client IPs. |
+| `web.listen`, `web.allowed_hosts`, `web.trusted_proxies`, `web.forwarded_header` | YAML | Listener, loopback by default, approved proxy hostnames, trusted proxy networks, and the single forwarding header used for client IPs. |
+| `web.allowed_peers` | YAML | The exact addresses that may connect to a listener that is not loopback; see [A proxy in another container](/deployment/reverse-proxies/#a-proxy-in-another-container). |
 | `web.ipv6_rate_limit_prefix` | YAML | Prefix length by which the rate limits group IPv6 client addresses. |
 | `web.auth_key_file` | YAML/secrets | Optional separate key for the encrypted TOTP seeds. |
 | `web.source_url` | YAML | Source of a modified or forked build, the target of the console's **Source code** link. |
@@ -93,8 +94,13 @@ Jobs are configured in the console, which enforces these limits:
   one timezone everywhere. The public status page keeps the visitor's browser
   timezone and never receives the configured value. Invalid names stop
   startup; host recovery commands ignore them.
-- The web listener defaults to `127.0.0.1:8080`; non-loopback listeners are
-  rejected.
+- The web listener defaults to `127.0.0.1:8080`. Another address than a
+  loopback one is rejected unless `web.allowed_peers` lists the exact address
+  of the reverse proxy, and `web.allowed_hosts` and `web.trusted_proxies` are
+  set for it. EdgeWatch then closes every connection that comes from neither
+  loopback nor a listed address. On a loopback listener `web.allowed_peers` has
+  no effect, but its entries must still be exact addresses. See
+  [A proxy in another container](/deployment/reverse-proxies/#a-proxy-in-another-container).
 - Requests using a proxy or tunnel host must match `web.allowed_hosts`; foreign
   `Host` headers are rejected before authentication. Keep this list limited to
   names you control.
@@ -108,6 +114,7 @@ Jobs are configured in the console, which enforces these limits:
   protocol headers. A trusted TLS-terminating proxy must send
   `X-Forwarded-Proto: https` or `Forwarded: ...;proto=https` when it forwards a
   loopback `Host`; otherwise EdgeWatch keeps the direct-loopback HTTP behavior.
+  On a listener that is not loopback, only loopback peers get that behavior.
 - If a tunnel or reverse proxy is not listed in `web.trusted_proxies`, every
   client may appear as the same loopback peer. After five failed login or TOTP
   attempts within five minutes, all logins through that shared peer receive a
@@ -123,7 +130,14 @@ Jobs are configured in the console, which enforces these limits:
   unit or on the platform, are not affected. Configure the proxy network and
   forwarding header when you need per-client rate limits and audit
   identities. EdgeWatch logs a startup warning when approved proxy hosts lack
-  trusted client-IP forwarding.
+  trusted client-IP forwarding. On a listener that is not loopback, the same
+  cooldown and per-account limits apply to the address of a trusted proxy that
+  names no client. That is an address in `web.allowed_peers` that
+  `web.trusted_proxies` contains, or one that `web.trusted_proxies` lists
+  exactly. A client whose address only lies in a trusted network keeps its own
+  limits when the proxy overwrites the forwarding header. When the proxy appends
+  to it, such a client can name another address as its own, so list the exact
+  addresses of your proxies.
 - A client identified by its own address may fail five sign-ins within five
   minutes. Every failed sign-in counts the same: an unknown username, a
   disabled account, an account whose unit is not active, and a wrong
@@ -372,6 +386,7 @@ again once you run the release that introduced them:
 
 | Setting | Introduced in |
 | --- | --- |
+| `web.allowed_peers` | v0.46.0 |
 | `scanner.max_job_hosts` | v0.36.0 |
 | `web.metrics.enabled`, `web.metrics.token_file` | v0.36.0 |
 | `backup.directory`, `backup.schedule`, `backup.keep` | v0.35.0 |
@@ -381,6 +396,10 @@ again once you run the release that introduced them:
 | `scanner.landlock` | v0.28.0 |
 | `scanner.sandbox` | v0.27.0 |
 | `web.source_url` | v0.25.0 |
+
+Releases before v0.46.0 also accept only a loopback address in `web.listen`; see
+[A proxy in another container](/deployment/reverse-proxies/#a-proxy-in-another-container)
+for a rollback to one.
 
 `config.example.yaml` leaves every setting that v0.35.0 does not know
 commented out, so a configuration copied from it also starts v0.35.0.

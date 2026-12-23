@@ -50,7 +50,7 @@ func ListenForStartup(settings config.Web, database, version string, logger *slo
 	if logger == nil {
 		logger = slog.Default()
 	}
-	listener, address, err := listenConsole(settings.Listen)
+	listener, address, err := listenConsole(settings, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -87,6 +87,7 @@ func newStartupServer(settings config.Web, database, version string, logger *slo
 	// The console's server logs a rejected setting once it starts.
 	_ = s.Auth.SetTrustedProxies(settings.TrustedProxies)
 	_ = s.Auth.SetForwardedHeader(settings.ForwardedHeader)
+	configureRemoteListener(s.Auth, settings)
 	_ = s.Auth.SetIPv6RateLimitPrefix(settings.RateLimitIPv6Prefix())
 	s.configureMetrics(settings.Metrics)
 	return s

@@ -106,7 +106,10 @@ prints the normalized configuration with `"valid": true`, or `"valid": false`
 with the reason and exits non-zero. An invalid URL is named only by its
 position, as in `configured notification URL 2 of 3`, never by the URL or a
 digest of it. The daemon runs the same checks before it opens the
-database, so a start that they refuse leaves the database as it was.
+database, so a start that they refuse leaves the database as it was. One check
+is the daemon's alone: `config validate` accepts an address of EdgeWatch's own
+container in `web.allowed_peers`, because it may run elsewhere. The daemon
+refuses it at startup, also before it migrates the database.
 
 ## Backups and their verification
 

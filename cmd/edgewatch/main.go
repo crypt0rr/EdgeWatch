@@ -336,8 +336,12 @@ func run(args []string) error {
 			// that is down; see web.ListenForStartup. A listener that
 			// cannot be opened yet does not stop the start: runDaemon
 			// opens it once the database is ready, as before, and fails
-			// the start there if it still cannot.
+			// the start there if it still cannot. An address that the
+			// configuration may never contain stops the start here.
 			listener, err := web.ListenForStartup(cfg.Web, path, version, logger)
+			if errors.Is(err, web.ErrOwnPeer) {
+				return nil, err
+			}
 			if err != nil {
 				logger.Warn("the web listener could not be opened before the database migration; it is opened once the daemon has started", "error", err)
 			} else {
@@ -1220,6 +1224,9 @@ func normalizedConfig(cfg *config.Config) map[string]any {
 		jobs = append(jobs, map[string]any{"name": j.Name, "schedule": j.Schedule, "timezone": j.Timezone, "targets": j.Targets, "security_hash": j.SecurityHash()})
 	}
 	normalized := map[string]any{"valid": true, "version": cfg.Version, "database": cfg.Database, "timezone": cfg.Timezone, "web_listen": cfg.Web.Listen, "log_level": cfg.LogLevel(), "max_probe_count": cfg.Scheduler.MaxProbeCount, "max_naabu_probe_count": cfg.Scheduler.MaxNaabuProbeCount, "target_exclusions": append([]string(nil), cfg.Scanner.TargetExclusions...), "rdap_enabled": cfg.RDAPEnabled(), "updates_enabled": cfg.UpdatesEnabled(), "jobs": jobs, "legacy_jobs_inactive": len(jobs) > 0, "notification_destinations": len(cfg.Notifications.URLs)}
+	if len(cfg.Web.AllowedPeers) > 0 {
+		normalized["web_allowed_peers"] = cfg.Web.AllowedPeers
+	}
 	if cfg.Backup.Enabled() {
 		normalized["backup"] = map[string]any{"directory": cfg.Backup.Directory, "schedule": cfg.Backup.Schedule, "keep": cfg.Backup.Keep}
 	}

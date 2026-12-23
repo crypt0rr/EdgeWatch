@@ -408,6 +408,7 @@ options, proxy behavior, secret redaction, and notification sandboxing.
 | Browser behavior | `npm run test:e2e` |
 | Database schema | Migration tests and `./scripts/check-schema-docs.sh` |
 | Container image or `compose.yaml` | `./scripts/verify-compose-deployment.sh IMAGE` and `./scripts/scan-image-vulnerabilities.sh IMAGE PLATFORM` on a built image |
+| Web listener or client addresses | The Go tests, and `./scripts/verify-remote-listener.sh IMAGE` on a built image |
 | CI or release workflows | `node --test scripts/release-workflow.test.mjs` |
 | Documentation website | `npm --prefix docs ci`, `npm --prefix docs run build`, browser review |
 

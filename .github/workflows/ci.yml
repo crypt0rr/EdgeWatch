@@ -409,6 +409,8 @@ jobs:
           path: ${{ runner.temp }}/go-coverage-container-sandbox/
       - name: Verify Compose deployment
         run: ./scripts/verify-compose-deployment.sh edgewatch:prebuilt-amd64
+      - name: Verify the web listener for a proxy in another container
+        run: ./scripts/verify-remote-listener.sh edgewatch:prebuilt-amd64
       - name: Build prebuilt ARM64 image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:

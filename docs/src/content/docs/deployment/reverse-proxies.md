@@ -123,7 +123,7 @@ networks:
 ```
 
 If Traefik runs in its own Compose project, define the network there, with the
-same `ipam` settings and a fixed `name`, and start that project first. In the
+same settings and a fixed `name`, and start that project first. In the
 project of EdgeWatch, refer to the network by that name:
 
 ```yaml
@@ -151,9 +151,20 @@ Before you use this setup:
 - Scans leave through the container network. Targets outside it see the address
   of the Docker host, and scans get no MAC addresses of hosts on your LAN. Jobs
   can also reach the other containers on the network. To keep them and the
-  notification destinations of business units away from it, add the network to
-  `scanner.target_exclusions`, together with the
-  [default ranges](/reference/configuration/#defaults-and-limits).
+  notification destinations of business units away from it, add its subnets to
+  `scanner.target_exclusions`. Your list replaces the defaults, so include the
+  [default ranges](/reference/configuration/#important-defaults) in it.
+- The network in the example has no IPv6. A TCP connect scan, the default, of an
+  IPv6 target then ends as successful and shows no open ports, although it
+  reached nothing. If you scan IPv6 addresses, or names that have them, add IPv6
+  to the network as described [below](#ipv6-targets).
+- `127.0.0.1` is now the EdgeWatch container, no longer the Docker host. Give a
+  notification receiver on the Docker host, such as a local ntfy server, an
+  address that the container can reach, and test the destination after the
+  change. If you exclude the network as described above, a business unit cannot
+  use the gateway `172.30.0.1` for its receivers; use another address of the
+  host. A job that scanned the loopback address of the host now scans the
+  container.
 
 After the first sign-in from another computer, check its source address in the
 audit log. A sign-in on the Docker host itself, for example through an SSH
@@ -163,7 +174,7 @@ the proxy sends no `X-Forwarded-For`, or the container engine hides the clients
 from the proxy, as rootless port forwarding can. All clients then share one set
 of rate limits and one audit address. For the proxy's own address, wrong
 passwords cause the
-[two-second cooldown](/reference/configuration/#defaults-and-limits) of a shared
+[two-second cooldown](/reference/configuration/#important-defaults) of a shared
 address. For the gateway, five wrong passwords block every client for five
 minutes. If the proxy overwrites `X-Forwarded-For`, you can add the exact address
 of the gateway to `web.trusted_proxies`, but not to `web.allowed_peers`, to get
@@ -171,6 +182,37 @@ the cooldown instead. A network that contains the gateway does not have this
 effect.
 
 EdgeWatch's own tests use Docker.
+
+### IPv6 targets
+
+To scan IPv6 targets from this network, add `enable_ipv6` and an IPv6 subnet, and
+keep the IPv4 settings:
+
+```yaml
+networks:
+  proxy:
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+          gateway: 172.30.0.1
+          ip_range: 172.30.0.128/25
+        - subnet: fd12:3456:789a:1::/64
+```
+
+The Docker host needs a working IPv6 connection itself, and Docker Engine 27 or
+later, which translates the private IPv6 addresses of the network by default.
+
+Recreate the network with `docker compose down` and `docker compose up -d`. If
+the project of the proxy defines the network, stop EdgeWatch with
+`docker compose down` first, run both commands in the project of the proxy, and
+then start EdgeWatch again.
+
+Then scan an IPv6 address with a port that you know is open, and check that the
+scan finds it. EdgeWatch still accepts only IPv4 connections on `0.0.0.0:8080`,
+so let the proxy connect to its IPv4 address.
+
+### Rollback
 
 Releases before v0.46.0 refuse `web.allowed_peers`. Before a rollback to one,
 remove the setting, set `web.listen` to a loopback address, and put

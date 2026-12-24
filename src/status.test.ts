@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { changeKindLabel, changeTargetLabel, hostStatusLabel, jobStatePresentation, scanOutcomeTone, severityLabel, severityTone } from './status'
+import { changeKindLabel, changeTargetLabel, hostHasNoRoute, hostPortsLabel, hostStatusLabel, jobStatePresentation, scanOutcomeTone, severityLabel, severityTone, statusReasonLabel } from './status'
 
 describe('shared status presentation', () => {
   it('uses consistent job labels and tones', () => {
@@ -52,5 +52,22 @@ describe('shared status presentation', () => {
     expect(severityTone('info')).toBe('gray')
     expect(hostStatusLabel('no-response')).toBe('No response')
     expect(hostStatusLabel('up')).toBe('Up')
+  })
+
+  it('tells an address without a network route from one without open ports', () => {
+    const scanned = { open_ports: 0, open_filtered_ports: 0 }
+    expect(hostHasNoRoute({})).toBe(false)
+    expect(hostPortsLabel({ open_ports: 1, open_filtered_ports: 2 })).toBe('3 positive ports')
+    expect(hostPortsLabel({ ...scanned, status_reason: 'no-response' })).toBe('0 positive ports')
+
+    const skipped = { ...scanned, status_reason: 'no-local-route' }
+    expect(hostHasNoRoute(skipped)).toBe(true)
+    expect(hostPortsLabel(skipped)).toBe('No network route')
+    expect(hostPortsLabel({ ...skipped, open_ports: 1 })).toBe('No network route · 1 positive ports')
+
+    expect(statusReasonLabel('no-local-route')).toBe('EdgeWatch has no network route to this address')
+    expect(statusReasonLabel('scan-complete')).toBe('full-range scan complete')
+    expect(statusReasonLabel('nmap-host-timeout')).toBe('nmap-host-timeout')
+    expect(statusReasonLabel()).toBeUndefined()
   })
 })

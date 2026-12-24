@@ -136,6 +136,13 @@ describe('global hosts explorer', () => {
     expect(document.activeElement).toBe(protocol)
   })
 
+  it('marks an address that EdgeWatch has no network route to', async () => {
+    vi.mocked(listHosts).mockResolvedValue({ ...response, hosts: [response.hosts[0], { ...response.hosts[0], address: '2001:db8::10', open_ports: 0, has_open_ports: false, status_reason: 'no-local-route' }] })
+    await renderPage()
+    await vi.waitFor(() => expect(container.textContent).toContain('2001:db8::10'), { timeout: 1000 })
+    expect(Array.from(container.querySelectorAll('.host-row'), row => row.textContent?.includes('No network route'))).toEqual([false, true])
+  })
+
   it('renders active and archived hosts with searchable filter controls', async () => {
     await renderPage()
     expect(container.textContent).toContain('Active jobs')

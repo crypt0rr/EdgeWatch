@@ -78,6 +78,27 @@ export function hostStatusLabel(status: string): string {
   return humanize(normalized)
 }
 
+/** The status reason of an address that EdgeWatch has no network route to. */
+const noRouteReason = 'no-local-route'
+
+export function hostHasNoRoute(host: { status_reason?: string }): boolean {
+  return host.status_reason === noRouteReason
+}
+
+/** Explains the scanner's reason for a host or protocol status. */
+export function statusReasonLabel(reason?: string): string | undefined {
+  if (reason === 'scan-complete') return 'full-range scan complete'
+  if (reason === noRouteReason) return 'EdgeWatch has no network route to this address'
+  return reason
+}
+
+/** Counts a scanned host's positive ports. No ports on an address without a route does not mean that they are closed. */
+export function hostPortsLabel(host: { open_ports: number; open_filtered_ports: number; status_reason?: string }): string {
+  const ports = host.open_ports + host.open_filtered_ports
+  if (!hostHasNoRoute(host)) return `${ports} positive ports`
+  return ports ? `No network route · ${ports} positive ports` : 'No network route'
+}
+
 function isPositivePortState(state?: string) {
   const normalized = state?.trim().toLowerCase()
   return normalized === 'open' || normalized === 'open|filtered'

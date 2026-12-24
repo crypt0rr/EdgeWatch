@@ -139,6 +139,50 @@ scan's result, the scan can no longer be canceled. A scan that stops because
 EdgeWatch itself stopped is recorded as interrupted rather than canceled; see
 [notifications](/user-guide/notifications/#delivery-retries-and-health).
 
+## Addresses without a network route
+
+A connect scan of an address that the EdgeWatch host has no network route to
+looks the same as a scan of a host that answers nothing. A host without an IPv6
+connection, for example, reaches no IPv6 address. EdgeWatch therefore checks the
+route to every address before and after each scanner run. The check sends no
+packet, and it applies to every scan type and to both address families. An
+address without a route is not scanned. If the route disappears during a run,
+the ports that the run found stay visible in the scan and are not compared.
+
+What happens next depends on how the job names the address:
+
+- **A name with another address that has a route:** EdgeWatch skips the address
+  and scans the others. The scan succeeds. Ports that the skipped address
+  exposed before are not reported as closed, its incidents do not recover, and
+  the name's DNS answer does not change. A port that closes on an address that
+  was scanned is still reported, for that address.
+- **An address or network that the job lists itself, or a name without any
+  address that has a route:** the scan ends as incomplete with an error such as
+  `Scan incomplete: no network route to 2001:db8::10`. Like every incomplete
+  scan, it is not a baseline sample and does not report closed ports. The other
+  targets of the job are still compared.
+
+The scan results, the host page, and the Hosts page show **No network route**
+for such an address. They show the latest scan, as the public status page does
+for a published host, so they list no open ports for an address that was
+skipped. A broad scan that resumes later checks again: when an
+address has lost its route since the first attempt, none of its results are
+compared.
+
+A baseline that was learned while an address was skipped does not include that
+address. When the address gets a route, its open ports are reported as changes.
+When an address loses its route for good, incidents on it stay open until you
+accept or suppress them.
+
+To scan IPv6 targets from a container network, see
+[IPv6 targets](/deployment/reverse-proxies/#ipv6-targets). If you do not need
+the IPv6 addresses, list the IPv4 addresses in the job instead of the names, or
+leave the names: their IPv6 addresses are skipped.
+
+A route does not prove that the target is reachable. A host with a default route
+has one to every address, also when a firewall or a router further on drops the
+packets.
+
 ## Runtime capabilities
 
 The default Compose configuration grants `NET_RAW`. Naabu SYN additionally

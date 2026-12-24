@@ -85,6 +85,9 @@ func TestHostHelpersCoverLegacyAndFilterEdges(t *testing.T) {
 	if summaryForHost(model.HostObservation{Address: "192.0.2.21", Protocols: []model.ProtocolObservation{{Protocol: "tcp", Ports: []model.PortObservation{{Port: 1, State: "closed"}}}}}, true).HasOpenPorts {
 		t.Fatal("closed host reported open")
 	}
+	if got := summaryForHost(model.HostObservation{Address: "2001:db8::10", Status: "unreachable", StatusReason: model.StatusReasonNoRoute}, false); got.StatusReason != model.StatusReasonNoRoute || got.HasOpenPorts {
+		t.Fatalf("host without a network route = %#v", got)
+	}
 	if _, total := filterHosts([]model.HostObservation{withHost}, "detailed", "", "", nil, 1, 10); total != 1 {
 		t.Fatal("filter total was not retained for out-of-range page")
 	}

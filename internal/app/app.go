@@ -553,6 +553,7 @@ func newApp(ctx context.Context, cfg *config.Config, s *store.Store, nmapPath, n
 	sc := scanner.NewWithNaabu(nmapPath, naabuPath)
 	sc.SetSandbox(options.Sandbox)
 	sc.SetMaxJobHosts(cfg.Scanner.MaxJobHostsValue())
+	sc.SetRouteCheck(scanner.HasRoute)
 	if options.ScannerTemporaryDirectory != "" {
 		if err := sc.SetTemporaryDirectory(options.ScannerTemporaryDirectory); err != nil {
 			return nil, err

@@ -352,7 +352,9 @@ request waits in the queue and can be canceled before it starts.
 
 Only successful scans with complete coverage count toward learning. Failed,
 canceled, timed-out, and incomplete scans stay in history but do not count as
-samples or remove expected results. Next steps reports the latest attempt as
+samples or remove expected results. A scan that skips an address of a DNS name
+[without a network route](/user-guide/scanning/#addresses-without-a-network-route)
+has complete coverage. Next steps reports the latest attempt as
 the **Jobs** list does, so a scan that recovers a completed cycle replaces the
 failed attempt that could not finalize it. If learning stalls after incomplete
 coverage, open the scan evidence and correct target reachability or the saved

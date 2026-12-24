@@ -372,12 +372,30 @@ treat an unknown reason as a job that needs attention.
 
 A change in scan `changes`, an incident, a pending change, or an event can
 have the kind `port-address`: a port of a DNS target opened or closed on one of
-the target's resolved addresses while another address exposed it. `target` is
+the target's resolved addresses while another address exposed it, or exposed it
+before and was skipped in this scan. `target` is
 the DNS name and the new `address` key is the resolved address. `old` and `new`
 are a positive port state or `not-open`, and `key` has the form
 `port-address|<target>|<protocol>|<port>|<address>`. Other change kinds have no
 `address`. Clients that handle change kinds individually should treat an
 unknown kind as a generic change.
+
+## Addresses without a network route
+
+In scan snapshots and host details, the `status_reason` `no-local-route` on a
+host and on its protocols, with the `status` `unreachable`, means that the
+EdgeWatch host had no network route to the address. Nmap's own `no-route` is
+different: it is the answer of a router on the way to the address. The host
+summaries of the Hosts, baseline, and scan endpoints have the optional
+`status_reason` of the host.
+
+A scan can have the status `success` and still contain such a host: it
+[skipped](/user-guide/scanning/#addresses-without-a-network-route) that address
+of a DNS name. Clients should not read zero open ports on it as closed ports.
+
+An incident has the optional `addresses`: the resolved addresses that exposed
+the port of a `port` or `service` finding of a DNS name when a scan last
+reported it.
 
 ## Scan comparison states
 

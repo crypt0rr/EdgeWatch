@@ -154,10 +154,11 @@ Before you use this setup:
   notification destinations of business units away from it, add its subnets to
   `scanner.target_exclusions`. Your list replaces the defaults, so include the
   [default ranges](/reference/configuration/#important-defaults) in it.
-- The network in the example has no IPv6. A TCP connect scan, the default, of an
-  IPv6 target then ends as successful and shows no open ports, although it
-  reached nothing. If you scan IPv6 addresses, or names that have them, add IPv6
-  to the network as described [below](#ipv6-targets).
+- The network in the example has no IPv6. EdgeWatch then skips the IPv6
+  addresses of names that also have an IPv4 address, and a scan of an IPv6
+  address that a job lists ends as
+  [incomplete](/user-guide/scanning/#addresses-without-a-network-route). To scan
+  IPv6, add it to the network as described [below](#ipv6-targets).
 - `127.0.0.1` is now the EdgeWatch container, no longer the Docker host. Give a
   notification receiver on the Docker host, such as a local ntfy server, an
   address that the container can reach, and test the destination after the

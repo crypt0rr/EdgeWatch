@@ -1325,12 +1325,12 @@ func TestIncidentObservationUncertaintyRequiresExplicitCoverageEvidence(t *testi
 		{Address: "192.0.2.44", SourceTargets: []string{"edge.example"}, Status: "up", Protocols: []model.ProtocolObservation{{Protocol: "tcp", Status: "up", DiscoveryState: "up"}}},
 		{Address: "192.0.2.45", SourceTargets: []string{"edge.example"}, Status: "up", Protocols: []model.ProtocolObservation{{Protocol: "tcp", Status: "unreachable", StatusReason: "nmap-host-timeout", DiscoveryState: "up"}}},
 	}
-	if reason := incidentCoverageUncertainty(incident.Change, siblingTimeout); reason != "" {
+	if reason := incidentCoverageUncertainty(incident, siblingTimeout); reason != "" {
 		t.Fatalf("sibling IP timeout affected address-specific finding: reason=%q; want complete evidence for %s", reason, incident.Change.Address)
 	}
 	siblingIncident := incident.Change
 	siblingIncident.Address = "192.0.2.45"
-	if reason := incidentCoverageUncertainty(siblingIncident, siblingTimeout); reason != "target_observation_incomplete" {
+	if reason := incidentCoverageUncertainty(model.Incident{Change: siblingIncident}, siblingTimeout); reason != "target_observation_incomplete" {
 		t.Fatalf("matching IP timeout = %q; want target_observation_incomplete", reason)
 	}
 	downs := []model.HostState{{Address: "192.0.2.44", State: "down"}}
@@ -1458,10 +1458,47 @@ func TestIncidentCoverageUncertaintyClassifiesHostAndOmissionEvidence(t *testing
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := incidentCoverageUncertainty(test.change, test.snapshot); got != test.want {
+			if got := incidentCoverageUncertainty(model.Incident{Change: test.change}, test.snapshot); got != test.want {
 				t.Fatalf("coverage uncertainty = %q; want %q", got, test.want)
 			}
 		})
+	}
+}
+
+// A scan can succeed without an address that EdgeWatch has no route to. That
+// affects only the findings that such an address may still show.
+func TestIncidentCoverageUncertaintyOfAddressWithoutRoute(t *testing.T) {
+	t.Parallel()
+	const v4, v6 = "192.0.2.10", "2001:db8::10"
+	host := func(address, status, reason, discovery string) model.HostObservation {
+		return model.HostObservation{Address: address, DNSNames: []string{"edge.example"}, Status: status, StatusReason: reason, Protocols: []model.ProtocolObservation{{Protocol: "tcp", Status: status, StatusReason: reason, DiscoveryState: discovery}}}
+	}
+	snapshot := model.Snapshot{
+		Scopes: []model.Scope{{Target: "edge.example", Protocol: "tcp", Ports: "443"}},
+		Hosts:  []model.HostObservation{host(v4, "up", "user-set", "up"), host(v6, "unreachable", model.StatusReasonNoRoute, "")},
+	}
+	port := model.Change{Key: "port|edge.example|tcp|443", Kind: "port", Target: "edge.example", Protocol: "tcp", Port: 443, New: "open"}
+	onAddress := func(address string) model.Change {
+		return model.Change{Key: "port-address", Kind: "port-address", Target: "edge.example", Address: address, Protocol: "tcp", Port: 443, New: "open"}
+	}
+	for _, test := range []struct {
+		name     string
+		incident model.Incident
+		want     IncidentObservationReason
+	}{
+		{"seen on the scanned address", model.Incident{Change: port, Addresses: []string{v4}}, ""},
+		{"seen on the skipped address", model.Incident{Change: port, Addresses: []string{v6}}, IncidentReasonTargetObservationIncomplete},
+		{"seen on both addresses", model.Incident{Change: port, Addresses: []string{v4, v6}}, IncidentReasonTargetObservationIncomplete},
+		{"seen on another address of the skipped family", model.Incident{Change: port, Addresses: []string{"2001:db8::99"}}, IncidentReasonTargetObservationIncomplete},
+		{"unknown addresses", model.Incident{Change: port}, IncidentReasonTargetObservationIncomplete},
+		{"finding on the scanned address", model.Incident{Change: onAddress(v4)}, ""},
+		{"finding on the skipped address", model.Incident{Change: onAddress(v6)}, IncidentReasonTargetObservationIncomplete},
+		{"state of the skipped host", model.Incident{Change: model.Change{Key: "host|" + v6, Kind: "host", Target: v6, New: "down"}}, IncidentReasonTargetObservationIncomplete},
+		{"state of the scanned host", model.Incident{Change: model.Change{Key: "host|" + v4, Kind: "host", Target: v4, New: "down"}}, ""},
+	} {
+		if got := incidentCoverageUncertainty(test.incident, snapshot); got != test.want {
+			t.Errorf("%s: %q, want %q", test.name, got, test.want)
+		}
 	}
 }
 

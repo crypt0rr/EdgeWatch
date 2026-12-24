@@ -9,15 +9,11 @@ import { useIsMobile } from '../components/navigation'
 import type { RdapResult } from '../types'
 import type { HostObservation, PortObservation, ProtocolObservation } from '../generated/api-types'
 import { formatDate, formatDateTime } from '../format'
-import { hostStatusLabel } from '../status'
+import { hostStatusLabel, statusReasonLabel } from '../status'
 import { jobListReturnToFromState } from '../job-list-state'
 
-function displayStatusReason(reason?: string) {
-  return reason === 'scan-complete' ? 'full-range scan complete' : reason
-}
-
 function HostIdentity({ host }: { host: HostObservation }) {
-  return <div className="host-identity"><div className="host-identity-icon"><Server size={25} /></div><div><h1>{host.address}</h1><div className="host-badges"><span className="pill blue">{host.address_family ?? (host.address.includes(':') ? 'IPv6' : 'IPv4')}</span><span className={host.status === 'up' ? 'pill green' : 'pill gray'}>{host.status ? hostStatusLabel(host.status) : 'Status not recorded'}</span>{host.status_reason && <span className="muted">{displayStatusReason(host.status_reason)}{host.reason_ttl ? ` · TTL ${host.reason_ttl}` : ''}</span>}</div></div></div>
+  return <div className="host-identity"><div className="host-identity-icon"><Server size={25} /></div><div><h1>{host.address}</h1><div className="host-badges"><span className="pill blue">{host.address_family ?? (host.address.includes(':') ? 'IPv6' : 'IPv4')}</span><span className={host.status === 'up' ? 'pill green' : 'pill gray'}>{host.status ? hostStatusLabel(host.status) : 'Status not recorded'}</span>{host.status_reason && <span className="muted">{statusReasonLabel(host.status_reason)}{host.reason_ttl ? ` · TTL ${host.reason_ttl}` : ''}</span>}</div></div></div>
 }
 
 function ServiceText({ port }: { port: PortObservation }) {
@@ -116,7 +112,7 @@ function ProtocolCard({ protocol }: { protocol: ProtocolObservation }) {
     </div>
     {protocol.status && protocol.status !== 'up' && !completedFullRange && <div className="evidence-section warning" role="status">
       <strong>{protocol.protocol.toUpperCase()} scan coverage: {protocol.status}</strong>
-      {protocol.status_reason && <span> · {displayStatusReason(protocol.status_reason)}</span>}
+      {protocol.status_reason && <span> · {statusReasonLabel(protocol.status_reason)}</span>}
     </div>}
     {completedFullRange && <div className="evidence-section" role="status">
       <strong>{protocol.protocol.toUpperCase()} scan coverage: complete</strong>

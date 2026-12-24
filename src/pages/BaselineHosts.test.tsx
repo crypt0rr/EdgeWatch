@@ -380,7 +380,7 @@ describe('baseline host explorer', () => {
 
   it('resets pagination for every filter and renders legacy/private host states', async () => {
     const hosts = [
-      { address: '10.0.0.1', visibility: 'non_public', source_targets: [], protocols: [{ protocol: 'tcp', open_ports: 0, open_filtered_ports: 0 }], open_ports: 0, open_filtered_ports: 0, has_open_ports: false },
+      { address: '10.0.0.1', visibility: 'non_public', source_targets: [], protocols: [{ protocol: 'tcp', open_ports: 0, open_filtered_ports: 0 }], open_ports: 0, open_filtered_ports: 0, has_open_ports: false, status_reason: 'no-local-route' },
       { address: '2001:db8::1', address_family: 'IPv6', visibility: 'non_public', source_targets: ['dns.example'], protocols: [{ protocol: 'udp', open_ports: 1, open_filtered_ports: 2 }], open_ports: 1, open_filtered_ports: 2, has_open_ports: true, legacy: true },
     ] as never
     vi.mocked(baselineHosts).mockImplementation(async (_job, filters) => ({
@@ -394,6 +394,7 @@ describe('baseline host explorer', () => {
     expect(container.textContent).toContain('Non-public')
     expect(container.textContent).toContain('Legacy detail')
     expect(container.textContent).toContain('2 open|filtered')
+    expect(Array.from(container.querySelectorAll('.host-row'), row => row.textContent?.includes('No network route'))).toEqual([true, false])
 
     const next = container.querySelector('nav[aria-label="Pagination"] button:last-child') as HTMLButtonElement
     expect(next).toBeTruthy()

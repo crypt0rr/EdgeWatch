@@ -30,6 +30,9 @@ type observation struct {
 	// unobserved are findings that the scan did not observe. They keep their
 	// pending count, suppression and recovery count for a later scan.
 	unobserved map[string]bool
+	// addresses are the addresses that expose the port of each port and
+	// service change of a DNS target that the scan reports.
+	addresses map[string][]string
 }
 
 // scanView describes how a scan was compared with the baseline.
@@ -70,17 +73,22 @@ type missingCoverage struct {
 //   - its coverage is incomplete, or an incomplete scan deferred it
 //     (unobserved);
 //   - it is not a host state while the total-loss guard compares host
-//     states only (unobserved).
+//     states only (unobserved);
+//   - an address that the scan skipped, because the host has no route to it,
+//     may still show it (unobserved).
 //
 // A change that the scan reports was always observed. An incomplete scan
-// and the total-loss guard never retire a finding beyond the scope change.
+// and the total-loss guard never retire a finding beyond the scope change,
+// and neither does a skipped address.
 func observe(state *model.JobState, job config.Job, view scanView) observation {
-	seen := observation{retired: map[string]bool{}, unobserved: map[string]bool{}}
+	seen := observation{retired: map[string]bool{}, unobserved: map[string]bool{}, addresses: changeAddresses(view.changes, view.snapshot)}
 	if state.Baseline == nil {
 		return seen
 	}
+	var outOfScope map[string]bool
 	if view.scopeChanged && view.incomplete == nil {
-		seen.retire(outOfScopeChangeKeys(state, view.snapshot, job))
+		outOfScope = outOfScopeChangeKeys(state, view.snapshot, job)
+		seen.retire(outOfScope)
 	}
 	hostsKept, hostsGone := unobservedHostChangeKeys(state, view.snapshot)
 	seen.keep(hostsKept)
@@ -107,6 +115,12 @@ func observe(state *model.JobState, job config.Job, view scanView) observation {
 		}
 		seen.retire(uncomparedPortAddressKeys(state, view.snapshot, view.scopeChanged, job))
 		seen.retire(hostsGone)
+	}
+	for key := range skippedChangeKeys(state, view.snapshot) {
+		if !outOfScope[key] {
+			delete(seen.retired, key)
+			seen.unobserved[key] = true
+		}
 	}
 	for _, change := range view.changes {
 		delete(seen.unobserved, change.Key)
@@ -490,6 +504,7 @@ func applyObservedChanges(state *model.JobState, job, scanID string, current []m
 		if incident, ok := state.Incidents[key]; ok && incident.Change.New == c.New {
 			incident.LastSeenAt = now
 			incident.RecoveryCount = 0
+			incident.Addresses = seen.addresses[key]
 			state.Incidents[key] = incident
 			delete(state.Pending, key)
 			continue
@@ -500,8 +515,9 @@ func applyObservedChanges(state *model.JobState, job, scanID string, current []m
 		} else {
 			p = model.Pending{Change: c, Count: 1}
 		}
+		p.Addresses = seen.addresses[key]
 		if p.Count >= required {
-			state.Incidents[key] = model.Incident{Change: c, ScanID: scanID, OpenedAt: now, LastSeenAt: now}
+			state.Incidents[key] = model.Incident{Change: c, ScanID: scanID, OpenedAt: now, LastSeenAt: now, Addresses: seen.addresses[key]}
 			delete(state.Pending, key)
 			opened = append(opened, c)
 		} else {
@@ -513,7 +529,7 @@ func applyObservedChanges(state *model.JobState, job, scanID string, current []m
 		if !ok || currentChange.New != change.New {
 			continue
 		}
-		state.Incidents[key] = model.Incident{Change: currentChange, ScanID: scanID, OpenedAt: now, LastSeenAt: now}
+		state.Incidents[key] = model.Incident{Change: currentChange, ScanID: scanID, OpenedAt: now, LastSeenAt: now, Addresses: seen.addresses[key]}
 		opened = append(opened, currentChange)
 	}
 	for key := range state.Pending {

@@ -57,6 +57,9 @@ type Nmap struct {
 	workDirLock *os.File
 	// maxJobHosts is scanner.max_job_hosts; see SetMaxJobHosts.
 	maxJobHosts int
+	// routeCheck reports whether the host has a route to an address; see
+	// SetRouteCheck.
+	routeCheck func(address string) bool
 }
 
 // SetMaxJobHosts installs scanner.max_job_hosts, the most addresses the
@@ -941,6 +944,20 @@ func (n *Nmap) scanProtocolBatchDetailedProgressWithTemplate(ctx context.Context
 		for start := 0; start < len(addresses); start += batchLimit {
 			end := min(start+batchLimit, len(addresses))
 			batch := addresses[start:end]
+			plannedProbes := int64(len(batch)) * probesPerHost
+			missing := n.withoutRoute(batch)
+			for address := range missing {
+				mergeHostObservationMap(allHosts, address, noRouteHostObservation(address, protocol, pc, len(ports)))
+			}
+			if batch = excludeAddresses(batch, missing); len(batch) == 0 {
+				if err := ctx.Err(); err != nil {
+					return protocolScanResult{Units: unitsFromMap(all), Hosts: allHosts}, fmt.Errorf("scan timed out or cancelled: %w", err)
+				}
+				if report != nil {
+					report(1, plannedProbes)
+				}
+				continue
+			}
 			args := nmapArgsWithTemplateAndDiscovery(family, protocol, pc, timing, assumeAlive, batch, template, includeDownHosts)
 			cmd := exec.CommandContext(ctx, n.Path, args...)
 			// Keep profile execution deterministic and prevent host-local Nmap
@@ -997,9 +1014,10 @@ func (n *Nmap) scanProtocolBatchDetailedProgressWithTemplate(ctx context.Context
 			// effective address. Do not merge an additional copy here: merging
 			// observations is additive for state summaries and would otherwise
 			// double unreachable-host evidence.
+			lost := n.withoutRoute(batch)
 			for _, address := range batch {
 				unit, ok := parsed.Units[address]
-				if ok {
+				if ok && !lost[address] {
 					all[address] = unit
 				}
 				host, hostOK := parsed.Hosts[address]
@@ -1023,6 +1041,9 @@ func (n *Nmap) scanProtocolBatchDetailedProgressWithTemplate(ctx context.Context
 				if hostOK {
 					recordNmapDiscoveryState(&host, assumeAlive)
 				}
+				if lost[address] {
+					markNoRoute(&host)
+				}
 				// Fingerprint the fixed executable and argv shape without
 				// retaining target addresses or any profile values in logs.
 				for index := range host.Protocols {
@@ -1031,7 +1052,7 @@ func (n *Nmap) scanProtocolBatchDetailedProgressWithTemplate(ctx context.Context
 				mergeHostObservationMap(allHosts, address, host)
 			}
 			if report != nil {
-				report(1, int64(len(batch))*probesPerHost)
+				report(1, plannedProbes)
 			}
 		}
 	}
@@ -4243,6 +4264,10 @@ func mergeHostStatus(currentStatus, currentReason, additionStatus, additionReaso
 			additionReason = "incomplete"
 		}
 		return "unreachable", additionReason
+	case currentIncomplete && !additionIncomplete && currentReason == model.StatusReasonNoRoute:
+		// The reason of a protocol that was observed does not explain why
+		// another one was not.
+		return "unreachable", currentReason
 	case currentIncomplete:
 		return "unreachable", chooseHostStatusReason(currentReason, additionReason)
 	case currentStatus == "" || currentStatus == "unknown":
@@ -4331,6 +4356,11 @@ func chooseHostStatusReason(current, addition string) string {
 			return 4
 		case "nmap-host-down", "down", "no-response", "host-unreach", "net-unreach", "admin-prohibited":
 			return 3
+		case model.StatusReasonNoRoute:
+			// A scan can succeed without an address that it had no route to.
+			// Any other reason for missing coverage must therefore stay
+			// visible.
+			return 0
 		default:
 			return 1
 		}
@@ -4622,7 +4652,7 @@ func verificationRank(value string) int {
 
 // serviceFingerprintSeparator joins the service fingerprints of a logical
 // target's addresses into the one service value that the engine compares.
-const serviceFingerprintSeparator = " || "
+const serviceFingerprintSeparator = model.ServiceFingerprintSeparator
 
 func aggregate(target resolvedTarget, units map[string]model.Unit, protocol string) model.Unit {
 	out := model.Unit{Target: target.Name, Protocol: protocol, Addresses: append([]string(nil), target.Addresses...)}

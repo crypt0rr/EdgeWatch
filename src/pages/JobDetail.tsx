@@ -50,7 +50,7 @@ import { SurfaceUnitList } from '../components/SurfaceUnitList'
 import type { ActiveScan, QueuedRun, ScanBudget, WorkEstimate } from '../types'
 import { baselineNotConverging, baselinePresentation } from '../baseline'
 import { formatDateTime } from '../format'
-import { changeKindLabel, changeTargetLabel, jobStatePresentation, scanOutcomeTone, severityTone } from '../status'
+import { changeKindLabel, changeTargetLabel, hostPortsLabel, jobStatePresentation, scanOutcomeTone, severityTone } from '../status'
 import { consumeFirstScanIntent } from '../firstScanIntent'
 import { jobListReturnToFromState } from '../job-list-state'
 
@@ -685,7 +685,7 @@ export function JobDetail() {
           <Pagination page={detail.data?.changes_pagination} onChange={setChangeOffset} label="Scan changes pagination" />
           {showResults && <div className="scan-results">
             <div className="panel-heading"><div><h3>Snapshot results</h3><p className="muted">Loaded on demand; open an effective host for technical evidence.</p></div></div>
-            {results.isLoading ? <div className="skeleton-list" /> : results.error ? <ErrorNotice message="Could not load scan results." onRetry={() => results.refetch()} /> : results.data?.hosts.length ? <div className="result-list">{results.data.hosts.map(host => <Link className="result-row" to={`/jobs/${id}/scans/${selectedScan}/hosts/${encodeURIComponent(host.address)}?results=${resultsOffset}`} state={{ jobsReturnTo }} key={host.address}><strong title={host.address}>{host.address}</strong><span className="pill blue">{host.protocols?.map(protocol => protocol.protocol.toUpperCase()).join(' + ') || 'HOST'}</span><span className="muted">{host.open_ports + host.open_filtered_ports} positive ports · View host details</span></Link>)}</div> : <div className="inline-empty">No effective hosts in this scan.</div>}
+            {results.isLoading ? <div className="skeleton-list" /> : results.error ? <ErrorNotice message="Could not load scan results." onRetry={() => results.refetch()} /> : results.data?.hosts.length ? <div className="result-list">{results.data.hosts.map(host => <Link className="result-row" to={`/jobs/${id}/scans/${selectedScan}/hosts/${encodeURIComponent(host.address)}?results=${resultsOffset}`} state={{ jobsReturnTo }} key={host.address}><strong title={host.address}>{host.address}</strong><span className="pill blue">{host.protocols?.map(protocol => protocol.protocol.toUpperCase()).join(' + ') || 'HOST'}</span><span className="muted">{hostPortsLabel(host)} · View host details</span></Link>)}</div> : <div className="inline-empty">No effective hosts in this scan.</div>}
             <Pagination page={results.data?.pagination} onChange={setResultsOffset} label="Scan results pagination" />
           </div>}
         </>

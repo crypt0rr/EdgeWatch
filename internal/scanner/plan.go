@@ -571,6 +571,7 @@ func MergeWorkSnapshots(plan WorkPlan, fragments []model.Snapshot) model.Snapsho
 	// on any later address and make the result depend on fragment order.
 	services := map[mergedPort]map[string]struct{}{}
 	hosts := map[string]model.HostObservation{}
+	missing := noRouteFragments(fragments)
 	result := model.Snapshot{
 		Scopes:         append([]model.Scope(nil), plan.Scopes...),
 		DNS:            map[string][]string{},
@@ -592,7 +593,7 @@ func MergeWorkSnapshots(plan WorkPlan, fragments []model.Snapshot) model.Snapsho
 				portIndexes[key] = indexes
 			}
 			current.Addresses = append(current.Addresses, unit.Addresses...)
-			for _, port := range unit.Ports {
+			for _, port := range observedPorts(unit, missing) {
 				found, seen := indexes[port.Port]
 				if !seen {
 					indexes[port.Port] = len(current.Ports)

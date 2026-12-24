@@ -267,6 +267,14 @@ correcting the destination configuration, the next trigger can still promote
 the completed result. A process restart between cycle completion and
 scan-history insertion also keeps the existing recovery path.
 
+A scan that ends with `Scan incomplete: no network route to` and one or more
+addresses could not reach them from the EdgeWatch host or container. For IPv6
+addresses, give the host, and the container network if you use one, an
+[IPv6 connection](/deployment/reverse-proxies/#ipv6-targets), or remove the
+addresses from the job. For IPv4 addresses, check the default route, a VPN, and
+whether the container network is internal. See
+[addresses without a network route](/user-guide/scanning/#addresses-without-a-network-route).
+
 A scan that fails with `expanded targets exceed scanner.max_job_hosts=65536`
 covers more addresses than one job may scan; split its targets into several
 jobs, or raise `scanner.max_job_hosts` together with the container's memory.

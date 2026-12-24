@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -486,11 +488,11 @@ func incidentObservationUncertainty(incident model.Incident, scanID, finishedAt,
 		uncertainty.Reason = IncidentReasonLatestScanUnclassifiable
 		return uncertainty
 	}
-	return incidentObservationUncertaintyFromSnapshot(uncertainty, incident.Change, snapshot)
+	return incidentObservationUncertaintyFromSnapshot(uncertainty, incident, snapshot)
 }
 
-func incidentObservationUncertaintyFromSnapshot(uncertainty IncidentObservationUncertainty, change model.Change, snapshot model.Snapshot) IncidentObservationUncertainty {
-	if reason := incidentCoverageUncertainty(change, snapshot); reason != "" {
+func incidentObservationUncertaintyFromSnapshot(uncertainty IncidentObservationUncertainty, incident model.Incident, snapshot model.Snapshot) IncidentObservationUncertainty {
+	if reason := incidentCoverageUncertainty(incident, snapshot); reason != "" {
 		if reason != IncidentReasonLatestScanUnclassifiable {
 			uncertainty.Status = IncidentObservationIncomplete
 		}
@@ -557,7 +559,7 @@ func classifyIncidentInboxSnapshot(ctx context.Context, key incidentInboxSnapsho
 		if decodeErr != nil {
 			entry.uncertainty.Reason = IncidentReasonLatestScanUnclassifiable
 		} else {
-			entry.uncertainty = incidentObservationUncertaintyFromSnapshot(entry.uncertainty, entry.item.Incident.Change, snapshot)
+			entry.uncertainty = incidentObservationUncertaintyFromSnapshot(entry.uncertainty, entry.item.Incident, snapshot)
 		}
 	}
 	// These per-key locals are no longer live when this function returns, before
@@ -566,7 +568,8 @@ func classifyIncidentInboxSnapshot(ctx context.Context, key incidentInboxSnapsho
 	return nil
 }
 
-func incidentCoverageUncertainty(change model.Change, snapshot model.Snapshot) IncidentObservationReason {
+func incidentCoverageUncertainty(incident model.Incident, snapshot model.Snapshot) IncidentObservationReason {
+	change := incident.Change
 	target := normalizedIncidentTarget(change.Target)
 	address := normalizedIncidentTarget(change.Address)
 	for _, failure := range snapshot.TargetFailures {
@@ -576,10 +579,10 @@ func incidentCoverageUncertainty(change model.Change, snapshot model.Snapshot) I
 		}
 	}
 	for _, host := range snapshot.Hosts {
-		if !hostMatchesIncidentChange(host, change) {
+		if !hostMatchesIncidentChange(host, change) || skippedElsewhere(host, incident) {
 			continue
 		}
-		if reachabilityReasonIsUncertain(host.StatusReason) {
+		if reachabilityReasonIsUncertain(host.StatusReason) || change.Kind == "host" && host.StatusReason == model.StatusReasonNoRoute {
 			return IncidentReasonTargetObservationIncomplete
 		}
 		if change.Kind == "host" {
@@ -628,7 +631,7 @@ func incidentCoverageUncertainty(change model.Change, snapshot model.Snapshot) I
 
 	hostMatched, protocolMatched := false, false
 	for _, host := range snapshot.Hosts {
-		if !hostMatchesIncidentChange(host, change) {
+		if !hostMatchesIncidentChange(host, change) || skippedElsewhere(host, incident) {
 			continue
 		}
 		hostMatched = true
@@ -657,6 +660,23 @@ func incidentCoverageUncertainty(change model.Change, snapshot model.Snapshot) I
 		return IncidentReasonProtocolUnobserved
 	}
 	return ""
+}
+
+// skippedElsewhere reports whether a scan skipped the host, because EdgeWatch
+// has no network route to it, while the finding was last seen only on addresses
+// of the other address family. Such a scan still observed the finding.
+func skippedElsewhere(host model.HostObservation, incident model.Incident) bool {
+	if host.StatusReason != model.StatusReasonNoRoute || len(incident.Addresses) == 0 {
+		return false
+	}
+	skipped, err := netip.ParseAddr(host.Address)
+	if err != nil {
+		return false
+	}
+	return !slices.ContainsFunc(incident.Addresses, func(value string) bool {
+		address, err := netip.ParseAddr(value)
+		return err != nil || address.Unmap().Is4() == skipped.Unmap().Is4()
+	})
 }
 
 func explicitHostDown(host model.HostObservation) bool {

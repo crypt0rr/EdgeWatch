@@ -60,7 +60,7 @@ export type HostProtocolSummary = {
 }
 export type HostSummary = {
   address: string; address_family?: string; visibility?: 'public' | 'non_public' | 'unknown' | string; source_targets?: string[]; dns_names?: string[]; protocols?: HostProtocolSummary[]
-  open_ports: number; open_filtered_ports: number; has_open_ports: boolean; legacy?: boolean
+  open_ports: number; open_filtered_ports: number; has_open_ports: boolean; status_reason?: string; legacy?: boolean
 }
 export type GlobalHostSummary = HostSummary & {
   job_id?: string; job: string; scan_id: string; scanned_at: string; data_quality: string; archived?: boolean

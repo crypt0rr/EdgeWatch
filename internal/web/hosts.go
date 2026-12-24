@@ -33,6 +33,7 @@ type hostSummary struct {
 	OpenPorts         int                   `json:"open_ports"`
 	OpenFilteredPorts int                   `json:"open_filtered_ports"`
 	HasOpenPorts      bool                  `json:"has_open_ports"`
+	StatusReason      string                `json:"status_reason,omitempty"`
 	Legacy            bool                  `json:"legacy,omitempty"`
 }
 
@@ -522,7 +523,7 @@ func summaryForHost(host model.HostObservation, legacy bool) hostSummary {
 	// retained one protocol record per port chunk. Normalize the copy before
 	// calculating counts so legacy rows cannot render duplicate TCP/UDP chips.
 	dedupeHost(&host)
-	result := hostSummary{Address: host.Address, AddressFamily: host.AddressFamily, Visibility: hostVisibility(host.Address), SourceTargets: append([]string(nil), host.SourceTargets...), DNSNames: append([]string(nil), host.DNSNames...), Legacy: legacy}
+	result := hostSummary{Address: host.Address, AddressFamily: host.AddressFamily, Visibility: hostVisibility(host.Address), SourceTargets: append([]string(nil), host.SourceTargets...), DNSNames: append([]string(nil), host.DNSNames...), StatusReason: host.StatusReason, Legacy: legacy}
 	for _, protocol := range host.Protocols {
 		summary := hostProtocolSummary{Protocol: protocol.Protocol, ScanType: protocol.ScanType, ScannedPorts: protocol.ScannedPorts, ScannedPortCount: protocol.ScannedPortCount, ServiceDetection: protocol.ServiceDetection}
 		for _, port := range protocol.Ports {

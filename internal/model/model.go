@@ -34,6 +34,11 @@ type Unit struct {
 	Ports     []PortState `json:"ports,omitempty"`
 }
 
+// StatusReasonNoRoute is the status reason of an address that a scan did not
+// observe because the EdgeWatch host has no network route to it. Nmap's own
+// "no-route" is the answer of a router on the way to the address.
+const StatusReasonNoRoute = "no-local-route"
+
 // HostObservation is the technical, per-effective-address evidence captured
 // from one or more protocol scans. Units remain the compact logical view used
 // by the baseline/change engine; observations deliberately do not participate
@@ -152,6 +157,10 @@ type TargetCoverageFailure struct {
 	Target string `json:"target"`
 	Reason string `json:"reason"`
 }
+
+// ServiceFingerprintSeparator joins the service fingerprints that the
+// addresses of one DNS target report for a port.
+const ServiceFingerprintSeparator = " || "
 
 type Snapshot struct {
 	Units          []Unit                  `json:"units"`
@@ -335,6 +344,8 @@ type Change struct {
 type Pending struct {
 	Change Change `json:"change"`
 	Count  int    `json:"count"`
+	// Addresses is as in Incident.
+	Addresses []string `json:"addresses,omitempty"`
 }
 
 type ValueCount struct {
@@ -348,6 +359,12 @@ type Incident struct {
 	OpenedAt      time.Time `json:"opened_at"`
 	LastSeenAt    time.Time `json:"last_seen_at"`
 	RecoveryCount int       `json:"recovery_count"`
+	// Addresses are the resolved addresses of a DNS target that exposed the
+	// port of a port or service finding when a scan last reported it. A scan
+	// that skipped one of them cannot tell whether the finding is over. It is
+	// empty for other findings, for a port that closed, and for a finding
+	// that no scan has reported since this field was added.
+	Addresses []string `json:"addresses,omitempty"`
 }
 
 type JobState struct {

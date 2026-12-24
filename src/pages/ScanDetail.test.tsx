@@ -46,6 +46,7 @@ describe('historical scan detail', () => {
       data_quality: 'detailed',
       hosts: [
         { address: '198.51.100.10', protocols: [{ protocol: 'tcp', scanned_ports: '443', scanned_port_count: 1, service_detection: true, open_ports: 1, open_filtered_ports: 0 }], open_ports: 1, open_filtered_ports: 0, has_open_ports: true },
+        { address: '2001:db8::10', protocols: [{ protocol: 'tcp', scanned_ports: '443', scanned_port_count: 1, service_detection: true, open_ports: 0, open_filtered_ports: 0 }], open_ports: 0, open_filtered_ports: 0, has_open_ports: false, status_reason: 'no-local-route' },
       ],
       pagination: { limit: 1, offset: 0, total: 2, has_more: true, next_offset: 1 },
     })
@@ -72,6 +73,9 @@ describe('historical scan detail', () => {
     expect(container.textContent).toContain('7.99')
     expect(container.textContent).toContain('198.51.100.10')
     expect(container.textContent).toContain('1 positive ports')
+    const skipped = container.querySelector('a[href="/scans/legacy-scan/hosts/2001%3Adb8%3A%3A10"]')
+    expect(skipped?.textContent).toContain('No network route · View host details')
+    expect(skipped?.textContent).not.toContain('positive ports')
     expect(container.querySelector('a[href="/scans/legacy-scan/hosts/198.51.100.10"]')).toBeTruthy()
 
     const next = Array.from(container.querySelectorAll('button')).find(button => button.textContent === 'Next') as HTMLButtonElement

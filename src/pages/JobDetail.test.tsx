@@ -183,12 +183,13 @@ describe('job surface overview', () => {
     await vi.waitFor(() => expect(container.textContent).toContain('Scan diff'), { timeout: 1000 })
 
     vi.mocked(scanHosts).mockRejectedValueOnce(new Error('snapshot unavailable'))
-    vi.mocked(scanHosts).mockResolvedValueOnce({ hosts: [{ address: '198.51.100.10', open_ports: 1, open_filtered_ports: 0, protocols: [{ protocol: 'tcp' }] }], pagination } as never)
+    vi.mocked(scanHosts).mockResolvedValueOnce({ hosts: [{ address: '198.51.100.10', open_ports: 1, open_filtered_ports: 0, protocols: [{ protocol: 'tcp' }] }, { address: '2001:db8::10', open_ports: 0, open_filtered_ports: 0, status_reason: 'no-local-route', protocols: [{ protocol: 'tcp' }] }], pagination } as never)
     act(() => (Array.from(container.querySelectorAll('button')).find(button => button.textContent === 'View results') as HTMLButtonElement).click())
     await vi.waitFor(() => expect(container.textContent).toContain('Could not load scan results.'), { timeout: 1000 })
     const resultsRetry = Array.from(container.querySelectorAll('.error-card')).find(notice => notice.textContent?.includes('Could not load scan results.'))?.querySelector('button') as HTMLButtonElement
     await act(async () => resultsRetry.click())
-    await vi.waitFor(() => expect(container.textContent).toContain('View host details'), { timeout: 1000 })
+    await vi.waitFor(() => expect(container.textContent).toContain('1 positive ports · View host details'), { timeout: 1000 })
+    expect(container.textContent).toContain('No network route · View host details')
   })
 
   it('reopens a scan result page from a host link and links hosts back to it', async () => {

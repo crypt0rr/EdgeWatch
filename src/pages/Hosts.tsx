@@ -9,6 +9,7 @@ import type { GlobalHostSummary } from '../types'
 import { useDebouncedValue } from '../useDebouncedValue'
 import { formatDateTime } from '../format'
 import { hostSearchValidationMessage } from '../hostSearch'
+import { hostHasNoRoute } from '../status'
 import { useHostListFocus, useHostListState } from '../host-list-state'
 
 function addressKind(address: string) {
@@ -26,7 +27,7 @@ function HostRow({ host, returnTo }: { host: GlobalHostSummary; returnTo: string
   const scannedAt = host.scanned_at ? formatDateTime(host.scanned_at) : 'Unknown time'
   const visibility = visibilityLabel(host.visibility)
   return <Link className="host-row global-host-row" to={`/scans/${encodeURIComponent(host.scan_id)}/hosts/${encodeURIComponent(host.address)}`} state={{ returnTo }}>
-    <span className="host-address"><strong title={host.address}>{host.address}</strong><span className="host-badges"><span className="pill blue">{host.address_family ?? addressKind(host.address)}</span><span className={host.visibility === 'public' ? 'pill green' : 'pill gray'}>{visibility}</span>{host.legacy && <span className="pill amber">Legacy detail</span>}</span></span>
+    <span className="host-address"><strong title={host.address}>{host.address}</strong><span className="host-badges"><span className="pill blue">{host.address_family ?? addressKind(host.address)}</span><span className={host.visibility === 'public' ? 'pill green' : 'pill gray'}>{visibility}</span>{hostHasNoRoute(host) && <span className="pill amber">No network route</span>}{host.legacy && <span className="pill amber">Legacy detail</span>}</span></span>
     <span className="host-source"><strong title={host.job || 'Legacy scan'}>{host.job || 'Legacy scan'}</strong><small>{scannedAt}</small><span title={source || 'Configured target'}>{source || 'Configured target'}</span></span>
     <span className="host-coverage">{host.protocols?.map(protocol => <span key={protocol.protocol} className="coverage-chip"><b>{protocol.protocol.toUpperCase()}</b> {protocol.open_ports} open{protocol.open_filtered_ports ? ` · ${protocol.open_filtered_ports} open|filtered` : ''}</span>)}</span>
     <span className="host-open-count">{host.open_ports + host.open_filtered_ports}<small> positive ports</small></span>

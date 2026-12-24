@@ -118,6 +118,16 @@ describe('host detail', () => {
     await vi.waitFor(() => expect(container.textContent).not.toContain('Loading host evidence'), { timeout: 1000 })
   }
 
+  it('explains that EdgeWatch has no network route to the address', async () => {
+    const protocol = { protocol: 'tcp', status: 'unreachable', status_reason: 'no-local-route', scan_type: 'connect', scanned_ports: '443', scanned_port_count: 1, service_detection: false, ports: [], state_summaries: [] }
+    vi.mocked(scanHost).mockResolvedValue({ ...detail, host: { address: '2001:db8::10', status: 'unreachable', status_reason: 'no-local-route', protocols: [protocol] } })
+    vi.mocked(historicalScanHost).mockResolvedValue({ ...detail, host: { address: '2001:db8::10', status: 'unreachable', status_reason: 'no-local-route', protocols: [protocol] }, scan: sourceScan })
+    await renderRoute('/scans/scan-1/hosts/2001:db8::10', '/scans/:scanId/hosts/:address')
+    expect(container.querySelector('.host-badges')?.textContent).toContain('EdgeWatch has no network route to this address')
+    expect(container.textContent).toContain('TCP scan coverage: unreachable · EdgeWatch has no network route to this address')
+    expect(container.textContent).not.toContain('no-local-route')
+  })
+
   it('renders identity, RDAP, scanner provenance, service evidence, and sortable ports', async () => {
     await renderRoute('/jobs/job-1/baseline/hosts/198.51.100.10', '/jobs/:id/baseline/hosts/:address')
     // The address is the page's level-one heading (#1680).

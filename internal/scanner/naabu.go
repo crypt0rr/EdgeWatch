@@ -210,6 +210,39 @@ func recordNaabuDiscovery(result naabuDiscovery, discovered map[string]map[int]b
 	return addresses, ports
 }
 
+// discoverNaabuBatch runs Naabu on the addresses of one batch and records what
+// it found. Naabu prints nothing for an address that the host has no route
+// to, as for an address without open ports, so addresses without a route are
+// recorded as such before and after the run instead. It returns the number of
+// newly seen addresses and ports and Naabu's diagnostics.
+func (n *Nmap) discoverNaabuBatch(ctx context.Context, options config.NaabuOptions, profileArgs, batch []string, discovered map[string]map[int]bool, hosts map[string]model.HostObservation, status func(invocationProgress)) (addresses, ports int, diagnostic string, err error) {
+	missing := n.withoutRoute(batch)
+	markNaabuNoRoute(hosts, missing)
+	if batch = excludeAddresses(batch, missing); len(batch) == 0 {
+		return 0, 0, "", ctx.Err()
+	}
+	results, diagnostic, err := n.runNaabu(ctx, options, profileArgs, batch, status)
+	if err != nil {
+		return 0, 0, diagnostic, err
+	}
+	addresses, ports = recordNaabuDiscovery(results, discovered, hosts)
+	markNaabuNoRoute(hosts, n.withoutRoute(batch))
+	return addresses, ports, diagnostic, nil
+}
+
+// addSilentPortSummary summarizes the ports of an address that Naabu did not
+// report.
+func addSilentPortSummary(protocol *model.ProtocolObservation, host model.HostObservation, count int) {
+	if count <= 0 {
+		return
+	}
+	if hostHasNoRoute(host) {
+		addStateSummary(protocol, "unreachable", model.StatusReasonNoRoute, count)
+		return
+	}
+	addStateSummary(protocol, "not-discovered", "no-response", count)
+}
+
 // scanNaabuPipeline performs TCP discovery first and then asks Nmap to
 // confirm/enrich only the ports Naabu found. UDP remains on the existing Nmap
 // path. The compact Units returned by this method contain Nmap-confirmed
@@ -291,7 +324,7 @@ func (n *Nmap) scanNaabuDiscoveryResolved(ctx context.Context, job config.Job, t
 		localInvocation := int64(index) + 1
 		reportProgress(report, Progress{StartedAt: started, Phase: "tcp discovery", Protocol: "tcp", CurrentInvocation: localInvocation, TotalBatches: totalInvocations, TotalInvocations: totalInvocations, TotalProbes: discoveryTotal, CompletedProbes: int64(start) * 65535, ProcessAlive: true, UnitAddresses: len(batch), UnitPorts: naabuFullPortExpression, DiscoveryPortsFound: portsFound, DiscoveryAddresses: addressesFound})
 		batchProbes := int64(len(batch)) * 65535
-		results, stderr, err := n.runNaabu(ctx, options, job.TCP.NaabuArgs, batch, func(update invocationProgress) {
+		newAddresses, newPorts, stderr, err := n.discoverNaabuBatch(ctx, options, job.TCP.NaabuArgs, batch, discovered, discoveryHosts, func(update invocationProgress) {
 			completed := int64(start) * 65535
 			if update.Fraction > 0 {
 				completed += int64(float64(batchProbes) * update.Fraction)
@@ -304,7 +337,6 @@ func (n *Nmap) scanNaabuDiscoveryResolved(ctx context.Context, job config.Job, t
 			}
 			return partialSnapshot(), fmt.Errorf("naabu discovery failed: %w: %s", err, sanitizeStderr(stderr))
 		}
-		newAddresses, newPorts := recordNaabuDiscovery(results, discovered, discoveryHosts)
 		addressesFound += newAddresses
 		portsFound += newPorts
 		reportProgress(report, Progress{StartedAt: started, Phase: "tcp discovery", Protocol: "tcp", CurrentInvocation: localInvocation, TotalBatches: totalInvocations, TotalInvocations: totalInvocations, TotalProbes: discoveryTotal, CompletedProbes: int64(end) * 65535, CompletedInvocations: localInvocation, ProcessAlive: false, UnitAddresses: len(batch), UnitPorts: naabuFullPortExpression, DiscoveryPortsFound: portsFound, DiscoveryAddresses: addressesFound, DiscoveryDurationMS: time.Since(discoveryStarted).Milliseconds()})
@@ -327,6 +359,9 @@ func (n *Nmap) scanNaabuDiscoveryResolved(ctx context.Context, job config.Job, t
 			continue
 		}
 		for _, address := range target.Addresses {
+			if hostHasNoRoute(discoveryHosts[address]) {
+				continue
+			}
 			snapshot.Units = append(snapshot.Units, emptyUnits[address])
 		}
 	}
@@ -414,7 +449,7 @@ func (n *Nmap) scanNaabuPipelineResolvedWithBudget(ctx context.Context, job conf
 			reportProgress(report, Progress{StartedAt: started, Phase: "tcp discovery", Protocol: "tcp", CurrentInvocation: localInvocation, TotalBatches: progress.TotalInvocations, TotalInvocations: progress.TotalInvocations, TotalProbes: discoveryTotal, CompletedProbes: int64(start) * 65535, ProcessAlive: true, UnitAddresses: len(batch), UnitPorts: naabuFullPortExpression, DiscoveryPortsFound: portsFound, DiscoveryAddresses: addressesFound})
 		}
 		batchProbes := int64(len(batch)) * 65535
-		results, stderr, err := n.runNaabu(ctx, options, job.TCP.NaabuArgs, batch, func(update invocationProgress) {
+		newAddresses, newPorts, stderr, err := n.discoverNaabuBatch(ctx, options, job.TCP.NaabuArgs, batch, discovered, discoveryHosts, func(update invocationProgress) {
 			completed := int64(start) * 65535
 			if update.Fraction > 0 {
 				completed += int64(float64(batchProbes) * update.Fraction)
@@ -427,7 +462,6 @@ func (n *Nmap) scanNaabuPipelineResolvedWithBudget(ctx context.Context, job conf
 			}
 			return partialSnapshot(), fmt.Errorf("naabu discovery failed: %w: %s", err, sanitizeStderr(stderr))
 		}
-		newAddresses, newPorts := recordNaabuDiscovery(results, discovered, discoveryHosts)
 		addressesFound += newAddresses
 		portsFound += newPorts
 		if report != nil {
@@ -462,10 +496,7 @@ func (n *Nmap) scanNaabuPipelineResolvedWithBudget(ctx context.Context, job conf
 		for port := range discovered[address] {
 			protocol.DiscoveredPorts = append(protocol.DiscoveredPorts, model.PortObservation{Port: port, State: "open", Reason: "naabu", Verification: "discovered"})
 		}
-		missing := protocol.ScannedPortCount - len(discovered[address])
-		if missing > 0 {
-			addStateSummary(&protocol, "not-discovered", "no-response", missing)
-		}
+		addSilentPortSummary(&protocol, host, protocol.ScannedPortCount-len(discovered[address]))
 		host.Protocols = append(host.Protocols, protocol)
 		discoveryHosts[address] = host
 	}
@@ -476,6 +507,9 @@ func (n *Nmap) scanNaabuPipelineResolvedWithBudget(ctx context.Context, job conf
 	// host-detail presentation.
 	confirmedUnits := make(map[string]model.Unit, len(addresses))
 	for _, address := range addresses {
+		if hostHasNoRoute(discoveryHosts[address]) {
+			continue
+		}
 		// A host with no Naabu discoveries still has a complete, successful
 		// full-range result. Keep an empty unit so DNS aggregates retain the
 		// effective address even when every port is closed or filtered.
@@ -485,7 +519,7 @@ func (n *Nmap) scanNaabuPipelineResolvedWithBudget(ctx context.Context, job conf
 	portsByGroup := map[string][]int{}
 	for _, address := range addresses {
 		ports := sortedPortSet(discovered[address])
-		if len(ports) == 0 {
+		if len(ports) == 0 || hostHasNoRoute(discoveryHosts[address]) {
 			continue
 		}
 		scope := formatPorts(ports)
@@ -700,7 +734,8 @@ func unitsForAddresses(units map[string]model.Unit, addresses []string) map[stri
 // missingNmapAddresses identifies effective addresses that did not produce an
 // authoritative Nmap Unit. A host observation alone is not sufficient: down,
 // timed-out, and omitted hosts are deliberately represented without a Unit so
-// they cannot be mistaken for closed ports.
+// they cannot be mistaken for closed ports. An address that lost its route is
+// not missing: Nmap did not fail, and its observation says why it was left out.
 func missingNmapAddresses(result protocolScanResult, expected []string) []string {
 	present := make(map[string]struct{}, len(result.Units))
 	for _, unit := range result.Units {
@@ -710,7 +745,7 @@ func missingNmapAddresses(result protocolScanResult, expected []string) []string
 	}
 	missing := make([]string, 0)
 	for _, address := range expected {
-		if _, ok := present[address]; !ok {
+		if _, ok := present[address]; !ok && !hostHasNoRoute(result.Hosts[address]) {
 			missing = append(missing, address)
 		}
 	}
@@ -753,10 +788,7 @@ func materializeNaabuDiscoveryHosts(targets []resolvedTarget, addresses []string
 		for port := range discovered[address] {
 			protocol.DiscoveredPorts = append(protocol.DiscoveredPorts, model.PortObservation{Port: port, State: "open", Reason: "naabu", Verification: "discovered"})
 		}
-		missing := protocol.ScannedPortCount - len(discovered[address])
-		if missing > 0 {
-			addStateSummary(&protocol, "not-discovered", "no-response", missing)
-		}
+		addSilentPortSummary(&protocol, host, protocol.ScannedPortCount-len(discovered[address]))
 		updated := make([]model.ProtocolObservation, 0, len(host.Protocols)+1)
 		for _, current := range host.Protocols {
 			if strings.EqualFold(current.Protocol, "tcp") && strings.EqualFold(current.ScanType, "naabu") {

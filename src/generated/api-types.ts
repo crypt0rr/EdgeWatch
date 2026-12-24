@@ -366,6 +366,7 @@ export type Incident = {
   opened_at: string
   last_seen_at: string
   recovery_count: number
+  addresses?: string[]
 }
 
 // IncidentReview is store.IncidentReview.

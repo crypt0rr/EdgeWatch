@@ -171,14 +171,11 @@ func (a *App) CountOverdueJobs(ctx context.Context, now time.Time) (int64, error
 	parser := cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
 	var count int64
 	for _, scope := range scopes {
-		jobs, err := a.Store.Tenant(scope).ListJobs(ctx, false)
+		jobs, _, err := a.Store.Tenant(scope).ListSchedulableJobs(ctx)
 		if err != nil {
 			return 0, err
 		}
 		for _, record := range jobs {
-			if !record.Enabled || record.Archived {
-				continue
-			}
 			reference, err := system.JobSilenceReference(ctx, record.ID, record.CreatedAt, now)
 			if err != nil {
 				return 0, err

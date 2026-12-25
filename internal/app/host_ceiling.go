@@ -22,7 +22,7 @@ type HostCeilingJob struct {
 // to more than ceiling addresses, counting a DNS name as one. Their scans fail
 // with an error that names scanner.max_job_hosts until their targets are split
 // into several jobs or the setting is raised. Archived jobs, which never scan,
-// are left out.
+// are left out, and so are jobs whose stored definition cannot be read.
 func JobsBeyondHostCeiling(ctx context.Context, s *store.Store, ceiling int) ([]HostCeilingJob, error) {
 	scopes, err := s.System().TenantScopes(ctx)
 	if err != nil {
@@ -30,7 +30,7 @@ func JobsBeyondHostCeiling(ctx context.Context, s *store.Store, ceiling int) ([]
 	}
 	var beyond []HostCeilingJob
 	for _, scope := range scopes {
-		jobs, err := s.Tenant(scope).ListJobs(ctx, false)
+		jobs, _, err := s.Tenant(scope).ListReadableJobs(ctx, false)
 		if err != nil {
 			return nil, err
 		}

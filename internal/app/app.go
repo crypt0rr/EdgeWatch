@@ -535,6 +535,7 @@ func newApp(ctx context.Context, cfg *config.Config, s *store.Store, nmapPath, n
 	if materialized > 0 {
 		logger.Info("froze legacy notification selections", "jobs", materialized)
 	}
+	reportUnreadableJobs(ctx, s, logger)
 	reportMissingNotificationDestinations(ctx, s, n, logger)
 	reportJobsBeyondHostCeiling(ctx, s, cfg, logger)
 	if err := ctx.Err(); err != nil {
@@ -632,6 +633,32 @@ func materializeLegacyNotificationSelections(ctx context.Context, s *store.Store
 	return ts.MaterializeLegacyNotificationSelections(ctx, selection)
 }
 
+// reportUnreadableJobs warns about the jobs of every unit whose stored
+// definition cannot be decoded. EdgeWatch runs without them, so the warning
+// appears at each start until someone repairs or removes them. A failed check
+// is logged and never blocks startup.
+func reportUnreadableJobs(ctx context.Context, s *store.Store, logger *slog.Logger) {
+	scopes, err := s.System().TenantScopes(ctx)
+	if err != nil {
+		logger.Warn("the check for unreadable jobs failed", "error", err)
+		return
+	}
+	var ids []string
+	for _, scope := range scopes {
+		_, decodeErrors, err := s.Tenant(scope).ListReadableJobs(ctx, true)
+		if err != nil {
+			logger.Warn("the check for unreadable jobs failed", "error", err)
+			return
+		}
+		for _, decodeErr := range decodeErrors {
+			ids = append(ids, decodeErr.ID)
+		}
+	}
+	if len(ids) > 0 {
+		logger.Warn("the stored definitions of some jobs cannot be read, so EdgeWatch runs without these jobs; restore a backup from before the damage to get them back", "job_ids", ids)
+	}
+}
+
 // reportMissingNotificationDestinations warns about saved routing that no
 // longer resolves. A deployment destination's ID follows its exact URL, so
 // changing a URL in config.yaml creates a new destination. Jobs that selected
@@ -648,7 +675,7 @@ func reportMissingNotificationDestinations(ctx context.Context, s *store.Store, 
 	var names, ids []string
 	for _, scope := range scopes {
 		ts := s.Tenant(scope)
-		jobs, err := ts.ListJobs(ctx, false)
+		jobs, _, err := ts.ListReadableJobs(ctx, false)
 		if err != nil {
 			logger.Warn("notification routing check failed", "error", err)
 			return

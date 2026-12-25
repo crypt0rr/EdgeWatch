@@ -263,7 +263,9 @@ func (ts *TenantStore) createManagedNotificationWithAuditsAndSelection(ctx conte
 		return ManagedNotification{}, err
 	}
 	if selection != nil {
-		if _, err := materializeLegacyNotificationSelectionsTx(ctx, tx, ts.scope.id, selection); err != nil {
+		// A job that cannot be read could follow the new destination once it is
+		// repaired, so the destination is not added while there is one.
+		if _, err := materializeLegacyNotificationSelectionsTx(ctx, tx, ts.scope.id, selection, false); err != nil {
 			return ManagedNotification{}, err
 		}
 	}
@@ -284,7 +286,8 @@ func (ts *TenantStore) createManagedNotificationWithAuditsAndSelection(ctx conte
 // effective scope: when normalization canonicalizes a legacy port spelling,
 // the stored baseline and cycle scope hashes move from the legacy alias to
 // the canonical hash in the same transaction. Other tenants' jobs are never
-// changed.
+// changed. A job whose stored definition cannot be decoded is left as it is,
+// so that one damaged row does not keep the daemon from starting.
 func (ts *TenantStore) MaterializeLegacyNotificationSelections(ctx context.Context, selection []string) (int, error) {
 	if err := ts.ready(); err != nil {
 		return 0, err
@@ -295,7 +298,7 @@ func (ts *TenantStore) MaterializeLegacyNotificationSelections(ctx context.Conte
 		return 0, err
 	}
 	defer tx.Rollback()
-	count, err := materializeLegacyNotificationSelectionsTx(ctx, tx, ts.scope.id, selection)
+	count, err := materializeLegacyNotificationSelectionsTx(ctx, tx, ts.scope.id, selection, true)
 	if err != nil {
 		return 0, err
 	}
@@ -312,8 +315,9 @@ type legacyNotificationJob struct {
 }
 
 // materializeLegacyNotificationSelectionsTx freezes the nil selection of the
-// jobs of one tenant.
-func materializeLegacyNotificationSelectionsTx(ctx context.Context, tx *sql.Tx, tenantID string, selection []string) (int, error) {
+// jobs of one tenant. skipUnreadable leaves out a job whose stored definition
+// cannot be decoded, which is an error otherwise.
+func materializeLegacyNotificationSelectionsTx(ctx context.Context, tx *sql.Tx, tenantID string, selection []string, skipUnreadable bool) (int, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT id,definition_json,revision FROM jobs WHERE tenant_id=? ORDER BY id`, tenantID)
 	if err != nil {
 		return 0, err
@@ -328,8 +332,11 @@ func materializeLegacyNotificationSelectionsTx(ctx context.Context, tx *sql.Tx, 
 		}
 		job, err := unmarshalJob(raw)
 		if err != nil {
+			if skipUnreadable {
+				continue
+			}
 			rows.Close()
-			return 0, err
+			return 0, JobDecodeError{ID: item.id, Err: err}
 		}
 		if job.NotificationDestinations != nil {
 			continue

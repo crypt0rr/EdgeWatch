@@ -196,6 +196,43 @@ var tenantStoreLeakCases = map[string]tenantLeakCase{
 			t.Fatalf("tenant A schedulable jobs = %v, decode errors %v, err %v", jobIDs(records), decodeErrors, err)
 		}
 	}},
+	"ListReadableJobs": {writes: true, run: func(t *testing.T, f tenantFixture) {
+		ctx := context.Background()
+		for _, id := range []string{f.jobA, f.archivedA} {
+			if _, err := f.store.DB.ExecContext(ctx, `UPDATE jobs SET definition_json=? WHERE id=? AND tenant_id=?`, []byte(`{"name":42}`), id, f.a.ID()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, check := range []struct {
+			scope           TenantScope
+			includeArchived bool
+			want            []string
+			unreadable      []string
+		}{
+			{f.b, false, []string{f.jobB}, nil},
+			{f.b, true, sortedIDs(f.jobB, f.archivedB), nil},
+			{f.a, false, nil, []string{f.jobA}},
+			{f.a, true, nil, sortedIDs(f.jobA, f.archivedA)},
+		} {
+			records, decodeErrors, err := f.store.Tenant(check.scope).ListReadableJobs(ctx, check.includeArchived)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var unreadable []string
+			for _, decodeErr := range decodeErrors {
+				unreadable = append(unreadable, decodeErr.ID)
+			}
+			if len(records) != len(check.want) || len(records) > 0 && !reflect.DeepEqual(jobIDs(records), check.want) || !reflect.DeepEqual(sortedIDs(unreadable...), sortedIDs(check.unreadable...)) {
+				t.Errorf("tenant %s, archived %v: jobs = %v, unreadable = %v; want %v and %v", check.scope.ID(), check.includeArchived, jobIDs(records), unreadable, check.want, check.unreadable)
+			}
+			// The strict list names the unreadable job.
+			_, err = f.store.Tenant(check.scope).ListJobs(ctx, check.includeArchived)
+			var decodeErr JobDecodeError
+			if failed := errors.As(err, &decodeErr); failed != (len(check.unreadable) > 0) {
+				t.Errorf("tenant %s, archived %v: ListJobs = %v", check.scope.ID(), check.includeArchived, err)
+			}
+		}
+	}},
 	"ListJobs": {run: func(t *testing.T, f tenantFixture) {
 		ctx := context.Background()
 		for _, check := range []struct {

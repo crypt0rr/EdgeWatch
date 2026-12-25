@@ -68,16 +68,15 @@ func (a *App) checkJobSilence(ctx context.Context, now time.Time) {
 // streams only.
 func (a *App) checkTenantJobSilence(ctx context.Context, scope store.TenantScope, parser cron.Parser, now time.Time) {
 	ts := a.Store.Tenant(scope)
-	jobs, err := ts.ListJobs(ctx, false)
+	// Schedule reconciliation reports a job whose definition cannot be read;
+	// the other jobs of the unit are still checked.
+	jobs, _, err := ts.ListSchedulableJobs(ctx)
 	if err != nil {
 		a.warnUnlessStopping(ctx, "job silence watchdog could not list jobs", err)
 		return
 	}
 	system := a.Store.System()
 	for _, record := range jobs {
-		if !record.Enabled || record.Archived {
-			continue
-		}
 		reference, err := system.JobSilenceReference(ctx, record.ID, record.CreatedAt, now)
 		if err != nil {
 			a.warnUnlessStopping(ctx, "job silence watchdog could not determine reference", err, "job", record.Job.Name)

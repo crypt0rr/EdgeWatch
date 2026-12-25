@@ -188,6 +188,22 @@ func TestPlatformStatusCachesTheScanDemand(t *testing.T) {
 	}
 }
 
+// A job whose stored definition cannot be read is not scheduled, so it adds
+// nothing to the estimate and does not keep the other jobs out of it.
+func TestPlatformStatusEstimatesScanDemandWithoutAnUnreadableJob(t *testing.T) {
+	t.Parallel()
+	f := newPlatformFixtureWith(t, func(cfg *config.Config) { cfg.Scheduler.MaxConcurrent = 1 })
+	sixtyPercentDemandJob(t, f.db, f.a, "alpha-demand-job")
+	unreadable := sixtyPercentDemandJob(t, f.db, f.b, "bravo-demand-job")
+	if _, err := f.db.DB.ExecContext(context.Background(), `UPDATE jobs SET definition_json='{' WHERE id=?`, unreadable.ID); err != nil {
+		t.Fatal(err)
+	}
+	demand, body := platformScanDemand(t, f)
+	if demand == nil || demand.EnabledJobs != 4 || demand.HistoryJobs != 1 || math.Abs(demand.UtilizationPercent-60) > 0.01 {
+		t.Fatalf("the platform status with an unreadable job = %s, want the readable job at 60%%", body)
+	}
+}
+
 // A failed estimate is cached for deploymentScanDemandTTL like a successful
 // one: the platform status leaves the scan demand out without estimating
 // again until the failure is a minute old, however often it is polled, and
@@ -201,23 +217,21 @@ func TestPlatformStatusCachesAFailedScanDemandEstimate(t *testing.T) {
 	ctx := context.Background()
 	const failure = "deployment scan demand estimate failed"
 	record := sixtyPercentDemandJob(t, f.db, f.b, "bravo-demand-job")
-	var definition string
-	if err := f.db.DB.QueryRowContext(ctx, `SELECT definition_json FROM jobs WHERE id=?`, record.ID).Scan(&definition); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.db.DB.ExecContext(ctx, `UPDATE jobs SET definition_json='{' WHERE id=?`, record.ID); err != nil {
+	// A row that cannot be read at all fails the list of jobs; an unreadable
+	// definition alone only leaves its job out.
+	if _, err := f.db.DB.ExecContext(ctx, `UPDATE jobs SET revision='damaged' WHERE id=?`, record.ID); err != nil {
 		t.Fatal(err)
 	}
 
 	if demand, body := platformScanDemand(t, f); demand != nil {
-		t.Fatalf("the platform status with an unreadable job = %s, want no scan_demand", body)
+		t.Fatalf("the platform status with a damaged job row = %s, want no scan_demand", body)
 	}
 	if got := strings.Count(logs.String(), failure); got != 1 {
 		t.Fatalf("the failed estimate logged %d warnings, want 1:\n%s", got, logs.String())
 	}
 	// A new estimate would succeed now, so the status can only leave the
 	// demand out while it reuses the failure.
-	if _, err := f.db.DB.ExecContext(ctx, `UPDATE jobs SET definition_json=? WHERE id=?`, definition, record.ID); err != nil {
+	if _, err := f.db.DB.ExecContext(ctx, `UPDATE jobs SET revision=? WHERE id=?`, record.Revision, record.ID); err != nil {
 		t.Fatal(err)
 	}
 	for poll := range 3 {

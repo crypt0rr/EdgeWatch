@@ -283,6 +283,19 @@ or `holding its terminal open` ran a scanner that started a process outside
 its process group; check that `/usr/bin/nmap` and `/usr/local/bin/naabu` are
 the image's own.
 
+### A stored job cannot be read
+
+EdgeWatch starts without a job whose stored definition is damaged. Each start
+logs `the stored definitions of some jobs cannot be read` with the IDs of these
+jobs. EdgeWatch does not scan them or watch their schedule, and leaves their
+stored data unchanged. All other jobs run as usual. While there is such a job,
+the pages that list the jobs of its business unit show an error, and nobody can
+add a notification destination to that unit.
+
+EdgeWatch does not write such a definition itself, so look for a change made
+directly in the database or for a damaged disk. Restore a backup from before the
+damage as described under [Backup and recovery](/operations/backup-recovery/).
+
 ## Destinations are locked or delivery fails
 
 Inspect the destination's health on **Notifications**. After restoring a key,

@@ -182,9 +182,9 @@ func migrateContextWithLogger(ctx context.Context, db *sql.DB, logger *slog.Logg
 		markMigrationFailed(ctx, db, err)
 		return err
 	}
-	if err := backfillScanEvidenceProjections(ctx, db, func(processed int64) {
+	if err := backfillScanEvidenceProjections(ctx, db, func(processed, total int64) {
 		statusCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-		_ = updateMigrationStatus(statusCtx, db, scanEvidenceProjectionPhase, processed, 0)
+		_ = updateMigrationStatus(statusCtx, db, scanEvidenceProjectionPhase, processed, total)
 		cancel()
 	}); err != nil {
 		markMigrationFailed(ctx, db, err)

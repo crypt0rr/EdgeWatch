@@ -154,9 +154,11 @@ Schema 75 adds three scan-history projections: the unit results and their
 count, plus a compact coverage summary with target scopes, failures, host
 states, and host/protocol status. The summary omits port inventories and
 service evidence; the immutable full snapshot remains available for detailed
-history. The daemon backfills one scan per restartable transaction. A malformed
-legacy snapshot stays unchanged and receives empty projections, so it cannot
-block startup or make inbox recovery classification parse the full document.
+history. The daemon backfills up to 100 scans, or about 8 MiB of snapshots, per
+restartable transaction, and `edgewatch health` shows how many of the waiting
+scans are done. A malformed legacy snapshot stays unchanged and receives empty
+projections, so it cannot block startup or make inbox recovery classification
+parse the full document.
 The migration's duration and temporary WAL depend on retained scan history. An
 older release refuses the upgraded database; restore the matching pre-upgrade
 `./data` backup to roll back.

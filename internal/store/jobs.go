@@ -199,7 +199,7 @@ func scanJobRecord(row interface{ Scan(...any) error }, id string) (JobRecord, e
 	}
 	job, err := unmarshalJob(raw)
 	if err != nil {
-		return r, err
+		return r, JobDecodeError{ID: r.ID, Err: err}
 	}
 	r.Job = job
 	r.Enabled, r.Archived = enabled != 0, archived != 0
@@ -237,38 +237,67 @@ func (ts *TenantStore) GetJobByName(ctx context.Context, name string) (JobRecord
 }
 
 // ListJobs returns the tenant's jobs, without archived jobs unless
-// includeArchived is set.
+// includeArchived is set. It fails when the stored definition of one of them
+// cannot be decoded.
 func (ts *TenantStore) ListJobs(ctx context.Context, includeArchived bool) ([]JobRecord, error) {
-	if err := ts.ready(); err != nil {
+	records, decodeErrors, err := ts.ListReadableJobs(ctx, includeArchived)
+	if err != nil {
 		return nil, err
 	}
-	query := `SELECT ` + jobRecordColumns + ` FROM jobs WHERE tenant_id=? AND NOT EXISTS (SELECT 1 FROM job_history_purges AS purge WHERE purge.tenant_id=jobs.tenant_id AND purge.job_id=jobs.id)`
+	if len(decodeErrors) > 0 {
+		return nil, decodeErrors[0]
+	}
+	return records, nil
+}
+
+// ListReadableJobs returns the tenant's jobs like ListJobs, but reports each
+// job whose stored definition cannot be decoded instead of failing. Database
+// and row iteration errors still abort the complete result.
+func (ts *TenantStore) ListReadableJobs(ctx context.Context, includeArchived bool) ([]JobRecord, []JobDecodeError, error) {
+	filter := ""
 	if !includeArchived {
-		query += ` AND archived=0`
+		filter = " AND archived=0"
 	}
 	// Keep archived jobs grouped after active and paused jobs. The web console
 	// requests archived records so they can be restored, and ordering only by
 	// name otherwise lets an archived job appear between active entries.
-	query += ` ORDER BY archived ASC, name, id`
-	rows, err := ts.store.reader().QueryContext(ctx, query, ts.scope.id)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []JobRecord
-	for rows.Next() {
-		r, err := scanJobRecord(rows, "")
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
+	return ts.listJobRecords(ctx, filter, "archived ASC, name, id")
 }
 
-// JobDecodeError identifies an enabled, unarchived job whose stored
-// definition could not be decoded. The scheduler can preserve that job's
-// last-known-good entry while continuing to reconcile other jobs.
+// listJobRecords reads the tenant's jobs that filter selects, except the jobs
+// whose history is being deleted.
+func (ts *TenantStore) listJobRecords(ctx context.Context, filter, order string) ([]JobRecord, []JobDecodeError, error) {
+	if err := ts.ready(); err != nil {
+		return nil, nil, err
+	}
+	rows, err := ts.store.reader().QueryContext(ctx, "SELECT "+jobRecordColumns+" FROM jobs WHERE tenant_id=?"+filter+" AND NOT EXISTS (SELECT 1 FROM job_history_purges AS purge WHERE purge.tenant_id=jobs.tenant_id AND purge.job_id=jobs.id) ORDER BY "+order, ts.scope.id)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	var records []JobRecord
+	var decodeErrors []JobDecodeError
+	for rows.Next() {
+		record, err := scanJobRecord(rows, "")
+		var decodeErr JobDecodeError
+		if errors.As(err, &decodeErr) {
+			decodeErrors = append(decodeErrors, decodeErr)
+			continue
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		records = append(records, record)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	return records, decodeErrors, nil
+}
+
+// JobDecodeError identifies a job whose stored definition could not be
+// decoded. The scheduler can preserve that job's last-known-good entry while
+// continuing to reconcile other jobs.
 type JobDecodeError struct {
 	ID  string
 	Err error
@@ -284,39 +313,7 @@ func (e JobDecodeError) Unwrap() error { return e.Err }
 // definition decode errors. Database and row iteration errors abort the
 // complete result so callers can retain the current schedule.
 func (ts *TenantStore) ListSchedulableJobs(ctx context.Context) ([]JobRecord, []JobDecodeError, error) {
-	if err := ts.ready(); err != nil {
-		return nil, nil, err
-	}
-	query := "SELECT " + jobRecordColumns + " FROM jobs WHERE tenant_id=? AND enabled=1 AND archived=0 AND NOT EXISTS (SELECT 1 FROM job_history_purges AS purge WHERE purge.tenant_id=jobs.tenant_id AND purge.job_id=jobs.id) ORDER BY name,id"
-	rows, err := ts.store.reader().QueryContext(ctx, query, ts.scope.id)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer rows.Close()
-	var records []JobRecord
-	var decodeErrors []JobDecodeError
-	for rows.Next() {
-		var record JobRecord
-		var raw []byte
-		var enabled, archived int
-		var created, updated string
-		if err := rows.Scan(&record.ID, &record.TenantID, &record.Job.Name, &raw, &enabled, &archived, &record.Revision, &created, &updated); err != nil {
-			return nil, nil, err
-		}
-		job, err := unmarshalJob(raw)
-		if err != nil {
-			decodeErrors = append(decodeErrors, JobDecodeError{ID: record.ID, Err: err})
-			continue
-		}
-		record.Job = job
-		record.Enabled, record.Archived = enabled != 0, archived != 0
-		record.CreatedAt, record.UpdatedAt = scanTime(created), scanTime(updated)
-		records = append(records, record)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, nil, err
-	}
-	return records, decodeErrors, nil
+	return ts.listJobRecords(ctx, " AND enabled=1 AND archived=0", "name,id")
 }
 
 // UpdateJob uses optimistic concurrency. The returned bool reports whether

@@ -3,6 +3,7 @@ package scanner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -62,6 +63,24 @@ func TestNmapInvocationRejectsInvalidProgressPollIntervalBeforeChangingCommand(t
 				t.Fatalf("invalid interval changed command before start: path=%q args=%q process=%v", cmd.Path, cmd.Args, cmd.Process)
 			}
 		})
+	}
+}
+
+func TestCancellationErrorKeepsTheQuarantinedIdentity(t *testing.T) {
+	canceled := fmt.Errorf("scan timed out or cancelled: %w", context.DeadlineExceeded)
+	quarantined := &sandbox.IdentityQuarantinedError{UID: 60007, Err: errors.New("no cleanup proof")}
+	got := cancellationError(canceled, errors.Join(context.DeadlineExceeded, quarantined.Err, quarantined))
+	var found *sandbox.IdentityQuarantinedError
+	if !errors.Is(got, context.DeadlineExceeded) || !errors.As(got, &found) || found != quarantined {
+		t.Fatalf("cancellation error = %v, want the timeout and the quarantined identity", got)
+	}
+	if got.Error() != canceled.Error() {
+		t.Fatalf("cancellation text = %q, want %q", got, canceled)
+	}
+	for _, invocationErr := range []error{nil, context.DeadlineExceeded} {
+		if got := cancellationError(canceled, invocationErr); got != canceled {
+			t.Fatalf("cancellation error for %v = %v, want it unchanged", invocationErr, got)
+		}
 	}
 }
 

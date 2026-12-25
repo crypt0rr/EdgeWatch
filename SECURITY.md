@@ -265,11 +265,16 @@ after the supervisor proves the process tree
 exited and was reaped, the trusted cleaner validates the pinned identity,
 restores mode `0700`, and iteratively removes entries without following
 symlinks, with limits of 100,000 entries and ten seconds. A cleanup or proof
-failure retains artifacts and quarantines the UID. A setup failure before any
+failure retains artifacts and quarantines the UID, and the daemon logs which
+scan caused it. A setup failure before any
 supervised scanner process starts releases its unused lease; after process
 start, a lease is released only after descendant reaping and cleanup are
-proven. Cancellation, timeout, and scanner output-limit failures terminate the
-invocation's process group.
+proven. The supervisor announces a scanner's start before it starts the
+process. A cancelled scan whose supervisor announced no start releases its
+lease only when the termination signal that EdgeWatch sent ended the
+supervisor; every other end without proof quarantines the UID. Cancellation,
+timeout, and scanner output-limit failures terminate the invocation's process
+group.
 
 The default `scanner.landlock: auto` independently restricts scanner file
 access to the system files a scan needs and its inherited files; Naabu's leaf

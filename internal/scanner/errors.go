@@ -6,6 +6,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+
+	"github.com/crypt0rr/edgewatch/internal/sandbox"
 )
 
 // ErrConfiguration marks a scanner error that cannot be repaired by rerunning
@@ -45,4 +47,29 @@ func ExecutableStartError(path string, err error) error {
 		return ConfigurationError(fmt.Errorf("start scanner executable %q: %w", path, err))
 	}
 	return err
+}
+
+// quarantinedCancellationError is a cancellation that also left its scanner
+// identity quarantined. Its text is the cancellation's alone; errors.As finds
+// the quarantine, which the application logs with the scan.
+type quarantinedCancellationError struct {
+	canceled    error
+	quarantined *sandbox.IdentityQuarantinedError
+}
+
+func (e *quarantinedCancellationError) Error() string { return e.canceled.Error() }
+
+func (e *quarantinedCancellationError) Unwrap() []error {
+	return []error{e.canceled, e.quarantined}
+}
+
+// cancellationError returns canceled, which reports an invocation that a
+// cancellation or a timeout stopped in place of invocationErr, the
+// invocation's own error. It keeps a quarantine that invocationErr reports.
+func cancellationError(canceled, invocationErr error) error {
+	var quarantined *sandbox.IdentityQuarantinedError
+	if errors.As(invocationErr, &quarantined) {
+		return &quarantinedCancellationError{canceled: canceled, quarantined: quarantined}
+	}
+	return canceled
 }

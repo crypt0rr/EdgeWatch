@@ -223,8 +223,9 @@ Jobs are configured in the console, which enforces these limits:
   process tree is gone and invocation cleanup succeeds. If that proof or
   cleanup is uncertain, the identity is quarantined while any process still
   holds its liveness reference; quarantined identities reduce available
-  capacity. Missing or damaged same-boot state fails closed rather than
-  reusing an identity whose process may still exist. A clean container restart
+  capacity. When a scan caused the quarantine, the daemon's log names it.
+  Missing or damaged same-boot state fails closed rather than reusing an
+  identity whose process may still exist. A clean container restart
   can archive and reset the old scope after every EdgeWatch process using the
   volume has exited and the new private PID namespace is verified. Older v2
   state has no liveness references and may require a host reboot or the

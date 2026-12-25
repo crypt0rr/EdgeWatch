@@ -22,7 +22,10 @@ set -euo pipefail
 # stops it. Require that cancelling a scan of a stand-in Nmap that leaves
 # background processes stops every one of them,
 # also one that tries to leave its process group, and that a sandboxed Nmap
-# dies with the edgewatch scan command that started it.
+# dies with the edgewatch scan command that started it. Cancel Nmap and Naabu
+# scans at many moments of their start, and require that this quarantines no
+# scanner identity and leaves no file. Require that a scan that ends without
+# cleanup proof quarantines its identity and that the log names the scan.
 image=${1:?usage: verify-scanner-sandbox.sh IMAGE}
 
 script_directory=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -682,6 +685,52 @@ def wait_for_scan(base, state, job_id, statuses, timeout=240):
     raise SystemExit(f"job {job_id} produced no scan with status {statuses}")
 
 
+def cancel_sweep(base, state, engine, count, longest_ms):
+    """Cancel count scans of one job, each a little later after it became
+    active, so that the cancellations cover the whole start of the scanner."""
+    if engine == "nmap":
+        job_id = create_job(base, state, "startup-cancel-nmap", "1-20000", "", "conservative")
+    else:
+        job_id = create_naabu_job(base, state, "startup-cancel-naabu", rate=1)
+
+    def active_scan():
+        for scan in request(base, state, "GET", "/scans/active")["scans"]:
+            if scan.get("job_id") == job_id:
+                return scan["id"]
+        return None
+
+    def wait_for(active):
+        deadline = time.time() + 120
+        while time.time() < deadline:
+            scan_id = active_scan()
+            if bool(scan_id) == active:
+                return scan_id
+            time.sleep(0.002)
+        raise SystemExit(f"{engine} scan of job {job_id} did not become {'active' if active else 'inactive'}")
+
+    def start():
+        # The previous run gives the job back shortly after its scan is no
+        # longer active.
+        deadline = time.time() + 120
+        while True:
+            try:
+                return request(base, state, "POST", f"/jobs/{job_id}/run")
+            except SystemExit as error:
+                if ": 409 " not in str(error) or time.time() > deadline:
+                    raise
+                time.sleep(0.05)
+
+    for index in range(count):
+        start()
+        scan_id = wait_for(True)
+        time.sleep(longest_ms / 1000 * index / count)
+        request(base, state, "POST", f"/scans/{scan_id}/cancel")
+        wait_for(False)
+        scan = request(base, state, "GET", f"/jobs/{job_id}/scans/{scan_id}")["scan"]
+        if scan["status"] != "canceled":
+            raise SystemExit(f"cancelled {engine} scan {scan_id} ended {scan['status']}: {scan.get('error', '')}")
+
+
 def main():
     command, base, state_path = sys.argv[1:4]
     args = sys.argv[4:]
@@ -711,6 +760,9 @@ def main():
             # services, which can change between runs. Report the listener.
             observed = [entry for entry in observed if entry[1] == int(wanted)]
         print(json.dumps(observed))
+    elif command == "cancel-sweep":
+        engine, count, longest_ms = args
+        cancel_sweep(base, state, engine, int(count), int(longest_ms))
     elif command == "scan-marker":
         name, expected = args
         scan_marker(base, state, name, expected)
@@ -1639,6 +1691,24 @@ PY
   container_processes_inactive "$capture" || fail "a captured daemon/supervisor/scanner process survived docker stop"
 }
 
+# quarantined_identities prints how many scanner identities health reports as
+# quarantined.
+quarantined_identities() {
+  docker exec "$container" edgewatch health --config /etc/edgewatch/config.yaml --output json |
+    python3 -c 'import json, sys; health=json.load(sys.stdin); print(health["scanner_sandbox"]["identity_pool"]["quarantined"])'
+}
+
+# expect_quarantine_log SCAN_ID UID requires that the daemon's log names the
+# scan whose missing cleanup proof quarantined the scanner identity UID.
+expect_quarantine_log() {
+  docker logs "$container" 2>&1 | python3 -c '
+import json, sys
+wanted = (sys.argv[1], int(sys.argv[2]), "scanner supervisor did not prove process-tree cleanup")
+entries = [json.loads(line) for line in sys.stdin if "scanner identity quarantined" in line]
+sys.exit(wanted not in [(entry.get("scan_id"), entry.get("uid"), entry.get("reason")) for entry in entries])
+' "$1" "$2" || fail "the daemon log does not name scan $1 and its missing cleanup proof as the cause of the quarantine of UID $2"
+}
+
 # expect_no_scanner_processes requires that no process of the sandbox
 # identity is left, other than zombies: the daemon, which is the container's
 # PID 1, does not reap processes that it did not start.
@@ -2248,9 +2318,9 @@ quarantined_target_stat=$(docker exec "$container" stat -c '%a %u %g' "$quaranti
 [ "$quarantined_target_stat" = "604 0 0" ] || fail "proof failure changed the parent-owned target-list file to '$quarantined_target_stat'"
 quarantined_journal_state=$(docker exec "$container" cat /var/lib/edgewatch/scanner-identities/leases.json | python3 -c 'import json, sys; journal=json.load(sys.stdin); print(journal.get("leases", {}).get(sys.argv[1], {}).get("state", "missing"))' "$quarantined_uid")
 [ "$quarantined_journal_state" = quarantined ] || fail "proof failure left scanner UID $quarantined_uid in journal state '$quarantined_journal_state'"
-quarantined_health_count=$(docker exec "$container" edgewatch health --config /etc/edgewatch/config.yaml --output json |
-  python3 -c 'import json, sys; health=json.load(sys.stdin); print(health["scanner_sandbox"]["identity_pool"]["quarantined"])')
+quarantined_health_count=$(quarantined_identities)
 [ "$quarantined_health_count" -ge 1 ] || fail "health JSON reports only $quarantined_health_count quarantined scanner identities after proof failure"
+expect_quarantine_log "$scan_id" "$quarantined_uid"
 docker exec --user "$quarantined_uid:$quarantined_uid" "$container" test -f "$quarantined_input" || fail "proof failure removed the saved leaf-local Naabu input"
 docker exec --user "$quarantined_uid:$quarantined_uid" "$container" test -d "$quarantined_database" || fail "proof failure removed the saved Naabu database directory"
 docker exec --user "$quarantined_uid:$quarantined_uid" "$container" test -f "$quarantined_database/CURRENT" || fail "proof failure removed the saved Naabu database CURRENT file"
@@ -2278,6 +2348,27 @@ remaining_namespaces=$(docker exec "$container" find /tmp -mindepth 1 -maxdepth 
 remaining_inputs=$(docker exec "$container" find /var/lib/edgewatch/tmp/scanner -type f -name 'edgewatch-naabu-targets-*' -print 2>/dev/null || true)
 [ "$remaining_inputs" = "$quarantined_target" ] || fail "the proof-timeout fixture left unexpected target-input state: $remaining_inputs"
 
+# An Nmap scan that is cancelled without that proof fails closed in the same
+# way: its XML file remains, and the log names the scan.
+started=$(python3 "$workdir/driver.py" start "$base" "$state" proof-timeout-nmap "1-20000")
+job_id=$(printf '%s' "$started" | python3 -c 'import json, sys; print(json.load(sys.stdin)["job_id"])')
+scan_id=$(printf '%s' "$started" | python3 -c 'import json, sys; print(json.load(sys.stdin)["scan_id"])')
+nmap_pid=$(scanner_pid nmap --stats-every)
+[ -n "$nmap_pid" ] || fail "the proof-timeout Nmap scan started no Nmap"
+quarantined_nmap_uid=$(scanner_uid "$nmap_pid")
+[ "$quarantined_nmap_uid" != "$quarantined_uid" ] || fail "the proof-timeout Nmap scan reused quarantined UID $quarantined_uid"
+quarantined_xml=$(scan_file 'edgewatch-nmap-*.xml')
+[ -n "$quarantined_xml" ] || fail "the proof-timeout Nmap scan has no XML file"
+supervisor_pid=$(scanner_supervisor_pid "$nmap_pid")
+docker exec "$container" kill -STOP "$supervisor_pid" || fail "could not stop the verified scanner supervisor $supervisor_pid"
+cancelled=$(python3 "$workdir/driver.py" cancel "$base" "$state" "$job_id" "$scan_id")
+[ "$cancelled" = canceled ] || fail "an Nmap scan without supervisor cleanup proof ended '$cancelled'"
+docker exec "$container" test -f "$quarantined_xml" || fail "proof failure removed the Nmap XML file"
+quarantined_health_count=$(quarantined_identities)
+[ "$quarantined_health_count" = 2 ] || fail "health JSON reports $quarantined_health_count quarantined scanner identities after the Naabu and Nmap proof failures, want 2"
+expect_quarantine_log "$scan_id" "$quarantined_nmap_uid"
+echo "verified failed-proof quarantine of an Nmap scan: UID=$quarantined_nmap_uid health-count=$quarantined_health_count"
+
 # A stand-in Nmap that leaves a background process that ignores the hangup of
 # its terminal, and tries to start another in a session of its own: the
 # seccomp filter refuses the new session, and cancelling the scan stops the
@@ -2302,6 +2393,24 @@ sleep 1
 cancelled=$(python3 "$workdir/driver.py" cancel "$base" "$state" "$job_id" "$scan_id")
 [ "$cancelled" = canceled ] || fail "the cancelled forking scan ended '$cancelled'"
 expect_no_scanner_processes "the cancelled forking scan"
+stop_daemon
+
+# Cancel scans at many moments of their start: the delay grows in small steps
+# from none to longer than a start takes. Every scan must return its identity
+# and remove its private files.
+startup_cancellations=120
+startup_cancel_longest_ms=120
+run_daemon startup-cancel auto "${bundled_caps[@]}"
+expect_health "enforced - NET_RAW landlock:enforced seccomp:enforced limits:- pool:enforced,per_invocation,60000-60063,64"
+for engine in nmap naabu; do
+  python3 "$workdir/driver.py" cancel-sweep "$base" "$state" "$engine" "$startup_cancellations" "$startup_cancel_longest_ms"
+  expect_no_scanner_processes "the $engine scans cancelled during their start"
+  quarantined=$(quarantined_identities)
+  [ "$quarantined" = 0 ] || fail "$startup_cancellations $engine scans cancelled during their start quarantined $quarantined scanner identities"
+  remaining=$(docker exec "$container" find /var/lib/edgewatch/tmp/scanner /tmp \( -name 'edgewatch-nmap-*' -o -name 'edgewatch-naabu-*' \) -print)
+  [ -z "$remaining" ] || fail "$engine scans cancelled during their start left files behind: $remaining"
+  echo "verified $startup_cancellations $engine scans cancelled within ${startup_cancel_longest_ms} ms of their start: no quarantined identity and no file left"
+done
 stop_daemon
 
 # Keep identity confinement while disabling Landlock. Naabu still starts

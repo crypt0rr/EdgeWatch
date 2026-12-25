@@ -135,6 +135,19 @@ func TestNaabuCancellationRetainsSanitizedLifecycleFailure(t *testing.T) {
 		})
 	}
 
+	t.Run("a quarantined identity stays recognizable and out of the text", func(t *testing.T) {
+		quarantined := &sandbox.IdentityQuarantinedError{UID: 60007, Err: errors.New("no proof for 192.0.2.9")}
+		invocationErr := errors.Join(context.Canceled, withNaabuLifecycleFailure(naabuLifecycleIdentityFinalize, quarantined))
+		got := naabuCancellationError(context.Canceled, invocationErr)
+		var found *sandbox.IdentityQuarantinedError
+		if !errors.Is(got, context.Canceled) || !errors.As(got, &found) || found.UID != 60007 {
+			t.Fatalf("cancellation error = %v, want the cancellation and the quarantined identity", got)
+		}
+		if want := "naabu discovery canceled or timed out: context canceled; scanner identity finalization failed"; got.Error() != want {
+			t.Fatalf("cancellation text = %q, want %q", got, want)
+		}
+	})
+
 	t.Run("ordinary cancellation keeps its existing wording", func(t *testing.T) {
 		got := naabuCancellationError(context.DeadlineExceeded, context.DeadlineExceeded)
 		if !errors.Is(got, context.DeadlineExceeded) || strings.Contains(got.Error(), "lifecycle") {

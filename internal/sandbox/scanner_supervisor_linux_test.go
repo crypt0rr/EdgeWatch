@@ -585,7 +585,7 @@ func TestScannerSupervisorInvocationRequiresProofAndCleanupBeforeRelease(t *test
 		if err := invocation.verifyProcessTree(); err != nil {
 			t.Fatal(err)
 		}
-		if err := invocation.finish(false); err == nil || !strings.Contains(err.Error(), "cleanup failed") {
+		if err := invocation.finish(false); err == nil || err.Error() != "scanner invocation cleanup failed; identity quarantined" {
 			t.Fatalf("finish with failed artifact cleanup = %v, want cleanup error", err)
 		}
 		if lease.releases != 0 || lease.quarantines != 1 {
@@ -593,6 +593,23 @@ func TestScannerSupervisorInvocationRequiresProofAndCleanupBeforeRelease(t *test
 		}
 		if err := invocation.finish(true); err != nil || lease.releases != 0 || lease.quarantines != 1 {
 			t.Fatalf("idempotent finish changed quarantined lease: err=%v releases=%d quarantines=%d", err, lease.releases, lease.quarantines)
+		}
+	})
+
+	t.Run("missing proof is the reason when nothing was cleaned up", func(t *testing.T) {
+		lease := &supervisorTestLease{identityOK: true}
+		invocation, peer, _ := newTestSupervisorInvocation(t, lease)
+		if err := invocation.started(); err != nil {
+			t.Fatal(err)
+		}
+		sendSupervisorTestFrame(t, peer, supervisorTestFrame(scannerSupervisorFrameUnclean))
+		proofErr := invocation.verifyProcessTree()
+		var quarantined *IdentityQuarantinedError
+		if err := invocation.finish(false); proofErr == nil || !errors.As(err, &quarantined) || !errors.Is(quarantined.Err, proofErr) {
+			t.Fatalf("finish after proof error %v = %v, want that reason", proofErr, err)
+		}
+		if lease.releases != 0 || lease.quarantines != 1 {
+			t.Fatalf("missing proof accounting = releases %d, quarantines %d; want 0, 1", lease.releases, lease.quarantines)
 		}
 	})
 
@@ -753,8 +770,9 @@ func TestScannerSupervisorVerificationUnavailableQuarantinesLease(t *testing.T) 
 	if err := invocation.verifyProcessTree(); err == nil || !strings.Contains(err.Error(), "unavailable") {
 		t.Fatalf("cached verify before start = %v, want unavailable error", err)
 	}
-	if err := invocation.finish(true); err != nil {
-		t.Fatalf("finish without a started supervisor: %v", err)
+	var quarantined *IdentityQuarantinedError
+	if err := invocation.finish(true); !errors.As(err, &quarantined) || quarantined.UID != 61000 {
+		t.Fatalf("finish without a started supervisor = %v, want the quarantined identity 61000", err)
 	}
 	if lease.releases != 0 || lease.quarantines != 1 {
 		t.Fatalf("unavailable supervisor accounting = releases %d, quarantines %d; want 0, 1", lease.releases, lease.quarantines)
@@ -779,8 +797,9 @@ func TestScannerSupervisorInvocationStartFailureAndInvalidState(t *testing.T) {
 	t.Run("failed cleanup quarantines", func(t *testing.T) {
 		lease := &supervisorTestLease{identityOK: true}
 		invocation, _, _ := newTestSupervisorInvocation(t, lease)
-		if err := invocation.startFailed(false); err != nil {
-			t.Fatal(err)
+		var quarantined *IdentityQuarantinedError
+		if err := invocation.startFailed(false); !errors.As(err, &quarantined) || quarantined.UID != 61000 {
+			t.Fatalf("failed start with failed cleanup = %v, want the quarantined identity 61000", err)
 		}
 		if lease.releases != 0 || lease.quarantines != 1 {
 			t.Fatalf("failed-start cleanup accounting = releases %d, quarantines %d; want 0, 1", lease.releases, lease.quarantines)

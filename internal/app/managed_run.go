@@ -8,6 +8,7 @@ import (
 	"github.com/crypt0rr/edgewatch/internal/config"
 	"github.com/crypt0rr/edgewatch/internal/engine"
 	"github.com/crypt0rr/edgewatch/internal/model"
+	"github.com/crypt0rr/edgewatch/internal/sandbox"
 	"github.com/crypt0rr/edgewatch/internal/scanner"
 	"github.com/crypt0rr/edgewatch/internal/store"
 )
@@ -327,8 +328,20 @@ func (r *managedRun) execute(ctx, scanCtx context.Context) (model.Snapshot, bool
 		} else {
 			snapshot, r.scanErr = a.Scanner.Scan(scanCtx, job)
 		}
+		a.logQuarantinedIdentity(job.Name, r.jobID, scanID, r.scanErr)
 	}
 	return snapshot, resumableRun, r.scanErr
+}
+
+// logQuarantinedIdentity names the scan that left a scanner identity
+// quarantined. The scan's own record keeps only its outcome, such as a
+// cancellation, and the health output only the number of these identities.
+func (a *App) logQuarantinedIdentity(job, jobID, scanID string, scanErr error) {
+	var quarantined *sandbox.IdentityQuarantinedError
+	if a.Logger == nil || !errors.As(scanErr, &quarantined) {
+		return
+	}
+	a.Logger.Warn("a scan left its scanner identity quarantined; a clean container restart makes the identity available again", "job", job, "job_id", jobID, "scan_id", scanID, "uid", quarantined.UID, "reason", quarantined.Err)
 }
 
 // finalize records the scan's outcome and saves it with the baseline

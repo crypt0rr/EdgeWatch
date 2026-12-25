@@ -170,6 +170,33 @@ func TestScannerSupervisorPrivilegedLifecycleCoverage(t *testing.T) {
 	t.Run("failed real notification reply reaps descendants before lease release", func(t *testing.T) {
 		runPrivilegedScannerNotificationReplyFailureCase(t, executable)
 	})
+	t.Run("cancellation during the start releases the lease", func(t *testing.T) {
+		cancelSupervisorsDuringTheirStart(t, 120, 60*time.Millisecond)
+	})
+	t.Run("supervisor killed after the scanner start quarantines the lease", func(t *testing.T) {
+		lease := &privilegedSupervisorCoverageLease{livenessFile: scannerLivenessTestFile(t)}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		invocation, command := prepareProductionSupervisor(ctx, t, lease, "/bin/sh", "-c", "echo started; exec sleep 300")
+		output, err := command.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		startProductionSupervisor(t, invocation, command)
+		if line, err := bufio.NewReader(output).ReadString('\n'); err != nil || line != "started\n" {
+			t.Fatalf("scanner output = %q, %v; want its start", line, err)
+		}
+		if err := command.Process.Kill(); err != nil {
+			t.Fatal(err)
+		}
+		_ = command.Wait()
+		proofErr := invocation.VerifyProcessTree()
+		finishErr := invocation.Finish(true)
+		var quarantined *IdentityQuarantinedError
+		if proofErr == nil || !errors.As(finishErr, &quarantined) || quarantined.UID != ScannerIdentityPoolUIDStart || lease.releases != 0 || lease.quarantines != 1 {
+			t.Fatalf("proof %v, finish %v, releases %d, quarantines %d; want one quarantine", proofErr, finishErr, lease.releases, lease.quarantines)
+		}
+	})
 }
 
 func runPrivilegedScannerNotificationReplyFailureCase(t *testing.T, executable string) {

@@ -93,10 +93,11 @@ disabled; and with the sandbox explicitly off. It requires matching results
 from these supported modes. It also checks concurrent invocations use distinct
 leased identities, that one invocation cannot read another's temporary files
 or target-list descriptor, and that an unproven cleanup quarantines its
-identity. It checks that a scanner identity cannot read the data
-directory, and that a process restricted with Landlock cannot read the
-database, list the data directory, read `config.yaml`, write to the data
-directory, or execute a file it wrote, even as UID 0. It requires that a
+identity, while a scan that is cancelled during its start returns it. It
+checks that a scanner identity cannot read the data directory, and that a
+process restricted with Landlock cannot read the database, list the data
+directory, read `config.yaml`, write to the data directory, or execute a file
+it wrote, even as UID 0. It requires that a
 running Nmap and the notification process each have one seccomp filter more
 than the daemon, and that neither they nor the daemon can dump core. With
 `TMPDIR` unset, it requires that a running scan's XML output and Naabu's target
@@ -427,6 +428,12 @@ released because no scanner process could have used it. For a started process,
 the lease is released only when the supervisor proves that descendants were
 reaped and invocation cleanup succeeds.
 
+The supervisor announces a scanner's start to EdgeWatch before it starts the
+process. When a scan is cancelled and its supervisor ends without an
+announcement and without a proof, the lease is released only if the
+termination signal that EdgeWatch sent ended the supervisor. After any other
+end, such as another signal or an exit, the UID is quarantined.
+
 A sandboxed scanner cannot list `./data` or reach a file below it by its name,
 and Landlock never grants the data directory to a scanner. With Landlock, a
 scanner reaches only the files of its own scan through the descriptors it
@@ -448,8 +455,10 @@ reaps adopted descendants before returning a cleanup proof. EdgeWatch waits a
 bounded time for that proof and for the scanner's output pipes and Nmap's
 terminal to close. It fails the scan if the process tree cannot be proven gone,
 retains its temporary artifacts, and quarantines the leased identity while any
-process still holds its liveness reference. It only removes scan files and
-releases the lease after the proof and cleanup succeed. The
+process still holds its liveness reference. The daemon then logs the warning
+`a scan left its scanner identity quarantined` with the job, the scan ID, the
+UID, and the reason. EdgeWatch only removes scan files and releases the lease
+after the proof and cleanup succeed. The
 [seccomp filter](#seccomp-filter) refuses the calls that leave a process
 group. On Linux the kernel also kills a scanner whose EdgeWatch process dies,
 and `edgewatch scan` cancels its scan when its terminal hangs up, as it does on

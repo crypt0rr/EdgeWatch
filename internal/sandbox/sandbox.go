@@ -373,6 +373,33 @@ type identityLease interface {
 	quarantine() error
 }
 
+// IdentityQuarantinedError reports that a scanner invocation ended without
+// proof that its processes and private files are gone, so its identity stays
+// reserved until a clean restart of the container. Its text names no target
+// and no path.
+type IdentityQuarantinedError struct {
+	// UID is the scanner UID and GID that stay reserved.
+	UID int
+	// Err explains the quarantine.
+	Err error
+}
+
+func (quarantined *IdentityQuarantinedError) Error() string {
+	return quarantined.Err.Error() + "; identity quarantined"
+}
+
+func (quarantined *IdentityQuarantinedError) Unwrap() error { return quarantined.Err }
+
+// quarantineScannerIdentity keeps lease reserved because of cause, and returns
+// the error that names the identity.
+func quarantineScannerIdentity(lease identityLease, cause error) error {
+	uid, _, _ := lease.identity()
+	if err := lease.quarantine(); err != nil {
+		cause = fmt.Errorf("%w: %w", cause, err)
+	}
+	return &IdentityQuarantinedError{UID: uid, Err: cause}
+}
+
 type scannerLivenessLease interface {
 	inheritedScannerLivenessFile() (*os.File, error)
 }
@@ -504,12 +531,11 @@ func (reservation *ScannerIdentityReservation) Finish(cleanupSucceeded bool) err
 	reservation.finished = true
 	if cleanupSucceeded {
 		if err := reservation.lease.release(); err != nil {
-			_ = reservation.lease.quarantine()
-			return err
+			return quarantineScannerIdentity(reservation.lease, err)
 		}
 		return nil
 	}
-	return reservation.lease.quarantine()
+	return quarantineScannerIdentity(reservation.lease, errors.New("scanner setup cleanup failed"))
 }
 
 // ScannerInvocation tracks one supervised scanner process tree. A Linux

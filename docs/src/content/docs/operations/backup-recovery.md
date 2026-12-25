@@ -145,7 +145,9 @@ with the newest copies dated before that one. Copies with a later date come
 last. They exist when the system clock moved back after they were made, for
 example because it was ahead for some time. The daemon logs a warning while
 there are such copies. After a small correction of the clock, a copy that is
-slightly newer can therefore go before older ones.
+slightly newer can therefore go before older ones. When a copy with the time
+of the new backup exists already, the name of the new one gets the next free
+second.
 
 Some file systems, such as a CIFS share, give every file the same mode. A
 backup there is still a good one, but the daemon cannot recognize its own

@@ -212,34 +212,68 @@ func TestScheduledBackupRotationKeepsLatestWriteAfterClockRollback(t *testing.T)
 }
 
 // Copies from a time when the clock was ahead do not take the places of the
-// copies that follow the correction of the clock.
+// copies that follow the correction of the clock. After a clock that was some
+// days ahead, copies with the times of the new ones can exist too.
 func TestScheduledBackupRotationDropsLaterCopiesFirst(t *testing.T) {
 	t.Parallel()
-	var logs bytes.Buffer
-	a, dir, now := backupTestApp(t, 4, &logs)
-	for day := 1; day <= 7; day++ {
-		writeBackupTestFile(t, filepath.Join(dir, fmt.Sprintf("edgewatch-scheduled-202710%02dT030000Z.db", day)), 0o600)
-	}
-	status := BackupStatus{}
-	for day := 1; day <= 6; day++ {
-		*now = time.Date(2026, 10, day, 3, 0, 0, 0, time.UTC)
-		status = a.runScheduledBackup(context.Background(), a.Config.Backup, status)
-		if names := directoryNames(t, dir); len(names) != 4 || !slices.Contains(names, status.LastBackup) {
-			t.Fatalf("copies after backup %d = %v, want four with %q", day, names, status.LastBackup)
-		}
-		if day == 1 && !strings.Contains(logs.String(), "later_backups=7 latest=edgewatch-scheduled-20271007T030000Z.db") {
-			t.Fatalf("the later copies were not reported: %s", logs.String())
-		}
-	}
-	want := []string{
-		"edgewatch-scheduled-20261003T030000Z.db", "edgewatch-scheduled-20261004T030000Z.db",
-		"edgewatch-scheduled-20261005T030000Z.db", "edgewatch-scheduled-20261006T030000Z.db",
-	}
-	if names := directoryNames(t, dir); !slices.Equal(names, want) {
-		t.Fatalf("copies = %v, want %v", names, want)
-	}
-	if reports := strings.Count(logs.String(), "have a later date than the new one"); reports != 4 {
-		t.Fatalf("the later copies were reported %d times, want once for each backup next to them: %s", reports, logs.String())
+	first := time.Date(2026, 10, 1, 3, 0, 0, 0, time.UTC)
+	for _, test := range []struct {
+		name string
+		// ahead is the date of the first of seven daily copies that exist.
+		ahead   time.Time
+		backups int
+		// later is what the first backup reports, and reports is the number of
+		// backups that report later copies.
+		later   string
+		reports int
+		want    []string
+	}{
+		{
+			name: "a year", ahead: first.AddDate(1, 0, 0), backups: 6,
+			later: "later_backups=7 latest=edgewatch-scheduled-20271007T030000Z.db", reports: 4,
+			want: []string{
+				"edgewatch-scheduled-20261003T030000Z.db", "edgewatch-scheduled-20261004T030000Z.db",
+				"edgewatch-scheduled-20261005T030000Z.db", "edgewatch-scheduled-20261006T030000Z.db",
+			},
+		},
+		{
+			name: "some days", ahead: first, backups: 4,
+			later: "later_backups=6 latest=edgewatch-scheduled-20261007T030000Z.db", reports: 3,
+			want: []string{
+				"edgewatch-scheduled-20261001T030001Z.db", "edgewatch-scheduled-20261002T030000Z.db",
+				"edgewatch-scheduled-20261003T030000Z.db", "edgewatch-scheduled-20261004T030000Z.db",
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			var logs bytes.Buffer
+			a, dir, now := backupTestApp(t, 4, &logs)
+			for day := range 7 {
+				name := scheduledBackupPrefix + test.ahead.AddDate(0, 0, day).Format(scheduledBackupTimeLayout) + ".db"
+				writeBackupTestFile(t, filepath.Join(dir, name), 0o600)
+			}
+			status := BackupStatus{}
+			for backup := range test.backups {
+				*now = first.AddDate(0, 0, backup)
+				status = a.runScheduledBackup(context.Background(), a.Config.Backup, status)
+				if status.ConsecutiveFailures != 0 || !status.LastSuccessAt.Equal(*now) {
+					t.Fatalf("status after the backup of %s = %+v", now, status)
+				}
+				if names := directoryNames(t, dir); len(names) != 4 || !slices.Contains(names, status.LastBackup) {
+					t.Fatalf("copies after the backup of %s = %v, want four with %q", now, names, status.LastBackup)
+				}
+				if backup == 0 && !strings.Contains(logs.String(), test.later) {
+					t.Fatalf("the later copies were not reported: %s", logs.String())
+				}
+			}
+			if names := directoryNames(t, dir); !slices.Equal(names, test.want) {
+				t.Fatalf("copies = %v, want %v", names, test.want)
+			}
+			if reports := strings.Count(logs.String(), "have a later date than the new one"); reports != test.reports {
+				t.Fatalf("the later copies were reported %d times, want once for each backup next to them (%d): %s", reports, test.reports, logs.String())
+			}
+		})
 	}
 }
 
@@ -799,6 +833,42 @@ func TestScheduledBackupFollowsAClockJump(t *testing.T) {
 		cancel()
 		<-done
 	})
+}
+
+// After the clock moved back by some days, a copy with the time of the next
+// backup exists already. The new backup gets a free name instead of failing.
+func TestScheduledBackupSucceedsWhenItsNameIsTaken(t *testing.T) {
+	t.Parallel()
+	a, dir, now := backupTestApp(t, 7, nil)
+	*now = time.Date(2026, 10, 8, 10, 0, 0, 0, time.UTC)
+	for _, stamp := range []string{"20261005T030000Z", "20261006T030000Z", "20261006T030001Z", "20261007T030000Z", "20261008T030000Z"} {
+		writeBackupTestFile(t, filepath.Join(dir, scheduledBackupPrefix+stamp+".db"), 0o600)
+	}
+	var waits []time.Time
+	a.backupWait = func(_ context.Context, next time.Time) bool {
+		waits = append(waits, next)
+		switch len(waits) {
+		case 1:
+			*now = now.Add(-77 * time.Hour)
+			return true
+		case 2:
+			*now = next
+			return true
+		}
+		return false
+	}
+	waitForBackupWorker(t, a.startBackupWorker(context.Background()))
+	planned := time.Date(2026, 10, 6, 3, 0, 0, 0, time.UTC)
+	if len(waits) != 3 || !waits[1].Equal(planned) || !waits[2].Equal(planned.Add(24*time.Hour)) {
+		t.Fatalf("scheduled times = %v, want the second at %s", waits, planned)
+	}
+	status := a.BackupStatus()
+	if status.ConsecutiveFailures != 0 || !status.LastSuccessAt.Equal(planned) || status.LastBackup != "edgewatch-scheduled-20261006T030002Z.db" {
+		t.Fatalf("status after the clock moved back = %+v", status)
+	}
+	if names := directoryNames(t, dir); len(names) != 6 || !slices.Contains(names, status.LastBackup) {
+		t.Fatalf("copies = %v, want the five older ones and %q", names, status.LastBackup)
+	}
 }
 
 func TestWaitRunningStopsWithTheDaemon(t *testing.T) {

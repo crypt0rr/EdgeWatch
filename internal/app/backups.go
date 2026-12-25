@@ -22,7 +22,8 @@ import (
 const (
 	// scheduledBackupPrefix starts the name of every scheduled backup. The
 	// name continues with the UTC time the backup started, in
-	// scheduledBackupTimeLayout, and ends in .db.
+	// scheduledBackupTimeLayout, and ends in .db. See freeScheduledBackupName
+	// for a time that an existing backup has.
 	scheduledBackupPrefix     = "edgewatch-scheduled-"
 	scheduledBackupTimeLayout = "20060102T150405Z"
 	// backupStatusFile records the outcome of the scheduled backups beside
@@ -469,7 +470,7 @@ func (a *App) scheduledBackupFailed(logger *slog.Logger, settings config.Backup,
 func (a *App) runScheduledBackup(ctx context.Context, settings config.Backup, status BackupStatus) BackupStatus {
 	logger := a.backupLogger()
 	started := a.nowUTC()
-	name := scheduledBackupPrefix + started.Format(scheduledBackupTimeLayout) + ".db"
+	name := freeScheduledBackupName(settings.Directory, started)
 	result, err := a.Store.BackupWithOptions(ctx, filepath.Join(settings.Directory, name), store.BackupOptions{})
 	if err != nil {
 		if ctx.Err() != nil {
@@ -497,6 +498,20 @@ func (a *App) runScheduledBackup(ctx context.Context, settings config.Backup, st
 	status.LastBackupBytes, status.LastBackupSchemaVersion = result.Bytes, result.SchemaVersion
 	status.ConsecutiveFailures, status.FirstRunAt = 0, time.Time{}
 	return status
+}
+
+// freeScheduledBackupName returns the name in dir of a scheduled backup that
+// starts at started. After the clock moved back, an earlier backup can have
+// that name. The new one then gets the time of the next free second.
+func freeScheduledBackupName(dir string, started time.Time) string {
+	for at := started; ; at = at.Add(time.Second) {
+		name := scheduledBackupPrefix + at.Format(scheduledBackupTimeLayout) + ".db"
+		if _, err := os.Lstat(filepath.Join(dir, name)); err != nil {
+			// The name is free, or the directory cannot be read. Writing the
+			// backup reports the latter.
+			return name
+		}
+	}
 }
 
 // boundedBackupError is the reason of a failed backup, on one line and at

@@ -408,7 +408,8 @@ Archiving stops a job while keeping its results and incidents available. An
 administrator can permanently delete an archived job by typing its exact name;
 this also removes that job's scan results, incidents, saved scan progress,
 change-window history, and notification delivery records. The job and its
-evidence disappear from the interface immediately. The retained data is
+evidence disappear from the interface and from `edgewatch baseline export`
+immediately, and another job can use its name at once. The retained data is
 erased in the background, in short steps with pauses between them, so scans,
 the console, and host commands keep working; a restart continues where the
 erasure stopped. Deliveries are removed before their window history. The

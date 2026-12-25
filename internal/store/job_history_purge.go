@@ -107,6 +107,18 @@ var jobHistoryPurgeSteps = []jobHistoryPurgeStep{
 	{jobPurgePhaseWindows, "change_windows", `SELECT w.rowid FROM change_windows AS w JOIN jobs AS j ON j.id=w.job_id WHERE j.tenant_id=?1 AND j.id=?2`},
 }
 
+// purgedJobNameSQL is the name of the hidden row of a job whose history is
+// being purged, in a statement on the jobs table. The control character
+// keeps it apart from every name that a job can be given.
+const purgedJobNameSQL = `'deleted'||char(31)||id`
+
+// releasePurgedJobNames renames the hidden rows of the pending purges that an
+// earlier release started, which kept the job's name until the purge ended.
+func (ss *SystemStore) releasePurgedJobNames(ctx context.Context) error {
+	_, err := ss.store.DB.ExecContext(ctx, `UPDATE jobs SET name=`+purgedJobNameSQL+` WHERE id IN (SELECT job_id FROM job_history_purges WHERE phase<>'complete') AND name<>`+purgedJobNameSQL)
+	return err
+}
+
 func startJobHistoryPurgeTx(ctx context.Context, tx *sql.Tx, tenantID, jobID string, now time.Time) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO job_history_purges(tenant_id,job_id,phase,created_at,updated_at) VALUES(?,?,?,?,?)`, tenantID, jobID, jobPurgePhaseCycleCheckpoints, sqliteTimestamp(now), sqliteTimestamp(now))
 	return err
@@ -131,13 +143,18 @@ func (ss *SystemStore) purgeDeletedJobHistories(ctx context.Context, options job
 		options.repairTime = latestHostRepairTime
 	}
 	var purged int64
-	for {
+	for first := true; ; first = false {
 		record, err := nextJobHistoryPurge(ctx, ss.store.reader())
 		if err != nil {
 			return purged, err
 		}
 		if record == nil {
 			return purged, nil
+		}
+		if first {
+			if err := ss.store.maintenance.write(ctx, func() error { return ss.releasePurgedJobNames(ctx) }); err != nil {
+				return purged, fmt.Errorf("release the names of deleted jobs: %w", err)
+			}
 		}
 		rows, err := ss.purgeJobHistory(ctx, *record, options)
 		purged += rows

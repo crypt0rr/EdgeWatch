@@ -27,6 +27,7 @@ test('a job is tuned within the range of the profile revision it pins', async ({
     await page.goto(`${harness.url}/scanner-profiles`)
     await page.getByLabel('Name', { exact: true }).fill('Branch offices')
     await page.getByLabel('Engine').selectOption('naabu_nmap')
+    await page.getByLabel('Rate', { exact: true }).fill('500')
     await page.getByRole('checkbox', { name: /^rate/ }).check()
     await page.getByLabel('Minimum rate').fill('100')
     await page.getByLabel('Maximum rate').fill('2000')
@@ -41,6 +42,7 @@ test('a job is tuned within the range of the profile revision it pins', async ({
     })
     expect(created.status).toBe(201)
     const savedTCP = async () => (await callAPI(page, `/jobs/${created.body.id}`, 'GET', csrf)).body.job.tcp
+    expect(await savedTCP()).toMatchObject({ profile_revision: 1, naabu: { rate: 500 } })
 
     // Revision 2 fixes the rate, but the job keeps revision 1.
     await page.getByRole('button', { name: 'Edit Branch offices' }).click()
@@ -57,6 +59,15 @@ test('a job is tuned within the range of the profile revision it pins', async ({
     await expect(page).toHaveURL(`${harness.url}/jobs/${created.body.id}`)
     expect(await savedTCP()).toMatchObject({ profile_revision: 1, naabu: { rate: 200 } })
 
+    // A blank rate is the rate of the profile, not EdgeWatch's default.
+    await page.goto(`${harness.url}/jobs/${created.body.id}/edit`)
+    await expect(rate).toBeEnabled()
+    await expect(rate).toHaveValue('200')
+    await rate.fill('')
+    await page.getByRole('button', { name: 'Save changes' }).click()
+    await expect(page).toHaveURL(`${harness.url}/jobs/${created.body.id}`)
+    expect(await savedTCP()).toMatchObject({ profile_revision: 1, naabu: { rate: 500 } })
+
     // The job moves to revision 2, whose rate stays fixed when revision 3
     // allows a range again, until the job takes revision 3.
     await page.goto(`${harness.url}/jobs/${created.body.id}/edit`)
@@ -64,7 +75,7 @@ test('a job is tuned within the range of the profile revision it pins', async ({
     await expect(rate).toBeDisabled()
     await page.getByRole('button', { name: 'Save changes' }).click()
     await expect(page).toHaveURL(`${harness.url}/jobs/${created.body.id}`)
-    expect(await savedTCP()).toMatchObject({ profile_revision: 2, naabu: { rate: 1000 } })
+    expect(await savedTCP()).toMatchObject({ profile_revision: 2, naabu: { rate: 500 } })
     const third = await callAPI(page, `/scanner-profiles/${profile.id}`, 'PUT', csrf, { name: 'Branch offices', ...profile.definition, revision: 2, password })
     expect(third.status).toBe(200)
     await page.goto(`${harness.url}/jobs/${created.body.id}/edit`)

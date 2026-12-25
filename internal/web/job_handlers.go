@@ -132,7 +132,15 @@ func (p jobPayload) config() (config.Job, error) {
 		job.UDP = &config.Protocol{Ports: p.UDP.Ports, Mode: p.UDP.Mode, ServiceDetection: p.UDP.ServiceDetection, Engine: p.UDP.Engine, ProfileID: strings.TrimSpace(p.UDP.ProfileID), ProfileRevision: p.UDP.ProfileRevision, Naabu: p.UDP.Naabu, NaabuArgs: cloneStrings(p.UDP.NaabuArgs), NmapArgs: cloneStrings(p.UDP.NmapArgs), EnrichmentArgs: cloneStrings(p.UDP.EnrichmentArgs), NSEProfile: strings.TrimSpace(p.UDP.NSEProfile), NSEArgs: cloneStringMap(p.UDP.NSEArgs)}
 	}
 	job.Baseline.Samples, job.Change.Confirmations = p.BaselineSamples, p.ChangeConfirmations
-	return config.NormalizeJob(job), nil
+	job = config.NormalizeJob(job)
+	if job.TCP != nil && job.TCP.ProfileID != "" {
+		// NormalizeJob fills omitted Naabu options with EdgeWatch's defaults.
+		// A job with a scanner profile takes them from its profile revision
+		// instead, so keep what the request sent: applySelectedScannerProfile
+		// completes the options.
+		job.TCP.Naabu = p.TCP.Naabu
+	}
+	return job, nil
 }
 
 func parseDuration(raw string) (time.Duration, error) {

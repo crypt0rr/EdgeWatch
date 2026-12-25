@@ -89,9 +89,8 @@ func (s *Server) applySelectedScannerProfile(ctx context.Context, ts *store.Tena
 	job.TCP.NSEProfile = definition.NSEProfile
 	job.TCP.NSEArgs = cloneStringMap(definition.NSEArgs)
 	if definition.Engine == config.EngineNaabuNmap {
-		hasRequested := job.TCP.Naabu != nil
 		requested := config.NaabuOptions{}
-		if hasRequested {
+		if job.TCP.Naabu != nil {
 			requested = *job.TCP.Naabu
 		}
 		options := definition.Naabu
@@ -99,11 +98,11 @@ func (s *Server) applySelectedScannerProfile(ctx context.Context, ts *store.Tena
 		// Operators may tune only fields explicitly marked adjustable by the
 		// profile and only inside the administrator-defined inclusive bounds.
 		// Administrators receive the same bounded behavior; profile defaults
-		// remain authoritative for every other field.
+		// remain authoritative for every other field, and for an adjustable
+		// field that the job leaves out. That default must be inside the bounds
+		// too: the console sends every value of a job back, so the next save of
+		// the job would be refused otherwise.
 		for _, field := range definition.OperatorAdjustable {
-			if !hasRequested {
-				break
-			}
 			switch field {
 			case "scan_type":
 				if requested.ScanType != "" {
@@ -124,12 +123,17 @@ func (s *Server) applySelectedScannerProfile(ctx context.Context, ts *store.Tena
 			if !ok {
 				continue
 			}
-			if !naabuOptionSet(requested, field) {
-				continue
+			own := naabuOptionValue(options, field)
+			value := own
+			if naabuOptionSet(requested, field) {
+				value = naabuOptionValue(requested, field)
 			}
-			value := naabuOptionValue(requested, field)
 			if value < bound.Min || value > bound.Max {
-				return invalidProfileSelection(field, fmt.Sprintf("naabu %s must be between %d and %d", field, bound.Min, bound.Max))
+				message := fmt.Sprintf("naabu %s must be between %d and %d", field, bound.Min, bound.Max)
+				if value == own {
+					message += fmt.Sprintf("; the scanner profile's own value, %d, is outside this range, so the job must set its own", own)
+				}
+				return invalidProfileSelection(field, message)
 			}
 			setNaabuOptionValue(&options, field, value)
 		}

@@ -227,9 +227,10 @@ A Naabu profile decides which discovery settings a job may tune and within
 which range. The profile revision that the job is pinned to decides this, also
 when the profile has a newer revision. The job editor enables only those
 fields, shows each range, and keeps every field disabled until that revision
-has loaded. To tune a field that only a newer revision allows, select **Apply
-latest profile** first. When you archive a profile, the jobs that use it keep
-it, and the job editor shows it as archived.
+has loaded. A number that you leave blank takes the value of that revision, and
+the saved job shows it. To tune a field that only a newer revision allows,
+select **Apply latest profile** first. When you archive a profile, the jobs that
+use it keep it, and the job editor shows it as archived.
 
 The built-in Naabu profile fixes every discovery setting. An administrator can
 create a profile that allows tuning on the **Scanner profiles** page: tick a

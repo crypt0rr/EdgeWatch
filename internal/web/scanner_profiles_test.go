@@ -187,3 +187,140 @@ func TestJobPinnedToRefusedTuningCanStillBeSaved(t *testing.T) {
 		t.Fatalf("arguments of the job = %q", args)
 	}
 }
+
+// A tuning setting that a job request leaves out keeps the value of the
+// scanner profile, not EdgeWatch's own default for it.
+func TestJobKeepsTheProfileValueOfASettingThatItLeavesOut(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	server, db, admin := newUsersTestServer(t)
+	operator := admin
+	operator.Role = store.RoleOperator
+	tenant := defaultTenant(db)
+	// Every value differs from EdgeWatch's default, and the range of the rate
+	// does not hold the default of 1000.
+	own := config.NaabuOptions{ScanType: "syn", Rate: 300, Workers: 40, Retries: 0, RetriesSet: true, TimeoutMS: 2000, WarmUpSeconds: 0, WarmUpSecondsSet: true, Verify: false, VerifySet: true, AddressBatchSize: 8}
+	definition := config.ScannerProfile{
+		Engine: config.EngineNaabuNmap, Naabu: own,
+		OperatorAdjustable: []string{"scan_type", "verify", "rate", "workers", "retries", "timeout_ms", "warm_up_seconds", "address_batch_size"},
+		OperatorBounds:     map[string]config.NumericBound{"rate": {Min: 100, Max: 500}, "workers": {Min: 1, Max: 100}, "retries": {Min: 0, Max: 5}, "timeout_ms": {Min: 100, Max: 5000}, "warm_up_seconds": {Min: 0, Max: 10}, "address_batch_size": {Min: 1, Max: 64}},
+	}
+	profile, err := tenant.CreateScannerProfile(ctx, "Own values", "", definition, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := func(profileID, tcp, rest string) string {
+		return fmt.Sprintf(`{"name":"Left out","schedule":"0 * * * *","timezone":"UTC","targets":["192.0.2.10"],"tcp":{"ports":"1-65535","mode":"connect","profile_id":%q%s},"timeout":"1h","timing":"balanced","baseline_samples":2,"change_confirmations":1,"max_expanded_hosts":256%s}`, profileID, tcp, rest)
+	}
+	prepare := func(body string) (config.Job, bool, *httptest.ResponseRecorder) {
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/jobs", strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		job, _, ok := server.prepareNewJob(response, request, operator, tenant)
+		return job, ok, response
+	}
+	values := func(options config.NaabuOptions) string {
+		raw, err := json.Marshal(options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	changed := func(change func(*config.NaabuOptions)) config.NaabuOptions {
+		options := own
+		change(&options)
+		return options
+	}
+	for _, test := range []struct {
+		name, tcp string
+		want      config.NaabuOptions
+	}{
+		{"profile only", ``, own},
+		{"no tuning", `,"engine":"naabu_nmap"`, own},
+		{"empty tuning", `,"engine":"naabu_nmap","naabu":{}`, own},
+		{"null", `,"engine":"naabu_nmap","naabu":{"rate":null,"verify":null}`, own},
+		{"one number", `,"engine":"naabu_nmap","naabu":{"workers":25}`, changed(func(o *config.NaabuOptions) { o.Workers = 25 })},
+		{"the other settings", `,"engine":"naabu_nmap","naabu":{"scan_type":"connect","verify":true,"rate":200}`, changed(func(o *config.NaabuOptions) { o.ScanType, o.Verify, o.Rate = "connect", true, 200 })},
+	} {
+		job, ok, response := prepare(payload(profile.ID, test.tcp, ""))
+		if !ok {
+			t.Errorf("%s: new job = %d %s", test.name, response.Code, response.Body.String())
+			continue
+		}
+		if got := values(*job.TCP.Naabu); got != values(test.want) {
+			t.Errorf("%s: new job has %s, want %s", test.name, got, values(test.want))
+		}
+	}
+
+	// Clearing a setting of an existing job goes back to the revision that the
+	// job is pinned to.
+	job, ok, response := prepare(payload(profile.ID, `,"engine":"naabu_nmap","naabu":{"rate":200}`, ""))
+	if !ok {
+		t.Fatalf("new job = %d %s", response.Code, response.Body.String())
+	}
+	record, err := tenant.CreateJob(ctx, job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer := definition
+	newer.Naabu.Rate = 450
+	if _, err := tenant.UpdateScannerProfile(ctx, profile.ID, 1, "Own values", "", newer, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPut, "/api/v1/jobs/"+record.ID, strings.NewReader(payload(profile.ID, `,"engine":"naabu_nmap","profile_revision":1,"naabu":{"workers":25}`, fmt.Sprintf(`,"revision":%d`, record.Revision))))
+	request.Header.Set("Content-Type", "application/json")
+	updated := httptest.NewRecorder()
+	server.jobRoute(updated, request, operator, tenant, record.ID)
+	if updated.Code != http.StatusOK {
+		t.Fatalf("update = %d %s", updated.Code, updated.Body.String())
+	}
+	saved, err := tenant.GetJob(ctx, record.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := values(*saved.Job.TCP.Naabu), values(changed(func(o *config.NaabuOptions) { o.Workers = 25 })); saved.Job.TCP.ProfileRevision != 1 || got != want {
+		t.Errorf("updated job has revision %d and %s, want revision 1 and %s", saved.Job.TCP.ProfileRevision, got, want)
+	}
+}
+
+// The range of a setting holds for the value of the profile too, so a job
+// that does not set its own value is refused when that one is outside it.
+func TestJobNeedsItsOwnValueWhenTheProfileValueIsOutsideTheRange(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	server, db, admin := newUsersTestServer(t)
+	tenant := defaultTenant(db)
+	definition := config.BuiltinNaabuProfile()
+	definition.Naabu.Rate = 5000
+	definition.OperatorAdjustable = []string{"rate"}
+	definition.OperatorBounds = map[string]config.NumericBound{"rate": {Min: 100, Max: 2000}}
+	profile, err := tenant.CreateScannerProfile(ctx, "Outside", "", definition, admin.Username)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const plain = "naabu rate must be between 100 and 2000"
+	const explained = plain + "; the scanner profile's own value, 5000, is outside this range, so the job must set its own"
+	for _, test := range []struct {
+		naabu *config.NaabuOptions
+		want  string
+	}{
+		{nil, explained},
+		{&config.NaabuOptions{Workers: 30}, explained},
+		{&config.NaabuOptions{Rate: 5000}, explained},
+		{&config.NaabuOptions{Rate: 2001}, plain},
+		{&config.NaabuOptions{Rate: 2000}, ""},
+	} {
+		job := config.Job{TCP: &config.Protocol{ProfileID: profile.ID, Naabu: test.naabu}}
+		err := server.applySelectedScannerProfile(ctx, tenant, &job, false, false)
+		if test.want == "" {
+			if err != nil || job.TCP.Naabu.Rate != test.naabu.Rate {
+				t.Errorf("tuning %+v = %v with %+v", test.naabu, err, job.TCP.Naabu)
+			}
+			continue
+		}
+		var invalid *config.FieldValidationError
+		if err == nil || err.Error() != test.want || !errors.As(err, &invalid) || invalid.Field != "rate" {
+			t.Errorf("tuning %+v = %v, want %q for the rate", test.naabu, err, test.want)
+		}
+	}
+}

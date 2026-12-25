@@ -287,6 +287,11 @@ profile fails. EdgeWatch refuses them when you validate or save a profile:
 
 A number without a unit means seconds.
 
+One combination depends on the job, so EdgeWatch does not check it when you save
+the profile. **Conservative (T2)** timing sets the maximum parallelism to 1. If a
+job with that timing uses a profile that sets `--min-parallelism` above 1, the
+profile must also set `--max-parallelism`, or every scan of the job fails.
+
 A profile revision that was saved with such a value before EdgeWatch refused it
 does not change. You can still open the profile, and the jobs that use the
 revision fail with the same Nmap error as before. To repair them, correct the

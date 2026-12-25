@@ -166,11 +166,15 @@ The same checks keep dependency provenance current. Renovate reads the
 golangci-lint pin from `.golangci-lint-version` using GitHub Releases, and its
 Alpine package manager must match every Alpine minor version used by the
 Dockerfile. The workflow test parses continued `apk add` commands so every
-package stays version-pinned and Renovate-managed, on both architectures. It also compares the bundled
-Naabu version and immutable commit in `THIRD_PARTY_LICENSES.md` with the
-Dockerfile arguments. The release manifest takes its GoReleaser version from
-the release workflow's canonical pin; an explicit `GORELEASER_VERSION` must
-match that pin or manifest generation fails.
+package stays version-pinned and Renovate-managed, on both architectures. It
+also compares the bundled Naabu version and immutable commit in `THIRD_PARTY_LICENSES.md` with the
+Dockerfile arguments, and requires `scripts/naabu-reviewed-behaviors.txt` to
+name that version. The file lists the few Naabu behaviors that EdgeWatch
+relies on and that no test sees change, such as host discovery staying off.
+For a Naabu update, check them in the source of the new release before you
+change the version in the file. The release manifest takes its GoReleaser
+version from the release workflow's canonical pin; an explicit
+`GORELEASER_VERSION` must match that pin or manifest generation fails.
 
 CI's Go jobs and GoReleaser, which builds the release binaries, use the Go
 release that the `go` line in `go.mod` names. The Dockerfile's `golang` images

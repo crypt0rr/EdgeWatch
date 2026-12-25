@@ -424,6 +424,16 @@ with the four race-enabled test shards. This exercises credential and helper
 paths that need the scanner control capabilities; it does not replace the
 race-enabled suite or change its coverage gates.
 
+Only CI applies the Go coverage gates, because only CI has that profile. The
+release runs the race-enabled suite again and keeps its coverage for
+diagnosis, but requires a passing CI run of the tagged commit instead of
+judging coverage itself.
+
+The merge needs the coverage of every shard and of the container job. These
+files are kept for seven days, so "Re-run failed jobs" works for a week after
+a run. After that, the merge step names the missing parts: use "Re-run all
+jobs".
+
 Runtime changes to notification delivery rows go through
 `applyOutboxTransition` in `internal/store/outbox_transitions.go`, using a
 named transition whose column dispositions are checked against the migrated
@@ -530,6 +540,6 @@ cleanup; expired artifacts may still appear in the API. Choose a threshold
 suitable for the account. Prioritize old PR caches and expired or superseded
 diagnostics, and retain current run coverage needed for debugging. Record
 before/after snapshots when cleaning up or changing retention. Existing CI
-retention stays at one day for intermediate coverage and 14 days for final
-diagnostics; release candidate retention and the release's cache-free build
-remain unchanged.
+retention stays at seven days for intermediate coverage, which a re-run of
+failed jobs reads, and 14 days for final diagnostics; release candidate
+retention and the release's cache-free build remain unchanged.

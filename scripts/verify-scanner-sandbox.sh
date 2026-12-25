@@ -187,7 +187,8 @@ func requireProbeInitialCapabilities(status string, profile capabilityProfile) e
 // thread, replaces only Inheritable with CAP_NET_RAW, and writes it back. That
 // keeps both permitted/effective network caps while the kernel drops
 // CAP_NET_ADMIN from Ambient because ambient must remain a subset of
-// inheritable. Naabu v2.7.0's own pkg/privileges only reads the state.
+// inheritable. Naabu's own pkg/privileges only reads the state
+// (scripts/naabu-reviewed-behaviors.txt).
 // Reproduce that exact transition before checking/probing. Version 3 reads
 // and writes two data structs.
 func applyNaabuCapabilityTransition() error {

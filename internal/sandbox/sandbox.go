@@ -86,8 +86,9 @@ const (
 	ScannerOOMScoreAdj = 1000
 	// ScannerMaxOpenFiles bounds the descriptors a restricted scanner process
 	// can hold, and so the sockets it can open at once. Nmap raises its own
-	// soft limit to the hard limit, and Naabu v2.7.0 keeps at most the limit
-	// less 128 connect sockets in flight, however high its rate.
+	// soft limit to the hard limit, and Naabu keeps at most the limit less 128
+	// connect sockets in flight, however high its rate
+	// (scripts/naabu-reviewed-behaviors.txt).
 	ScannerMaxOpenFiles = 65536
 )
 

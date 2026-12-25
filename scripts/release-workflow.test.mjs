@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -40,12 +41,16 @@ const naabuModuleVersionsVerifier = await readRepositoryFile('scripts/verify-naa
 const scanScriptPath = 'scripts/scan-image-vulnerabilities.sh'
 const scanScript = await readRepositoryFile(scanScriptPath)
 const naabuAllowlist = await readRepositoryFile('scripts/naabu-vulncheck-allowlist.txt')
+const naabuBehaviorsPath = 'scripts/naabu-reviewed-behaviors.txt'
+const naabuBehaviors = await readRepositoryFile(naabuBehaviorsPath)
 const grypeConfig = await readRepositoryFile('.grype.yaml')
 const composeScript = await readRepositoryFile('scripts/verify-compose-deployment.sh')
 const binaryImageScript = await readRepositoryFile('scripts/verify-release-image-binary.sh')
 const prebuiltFrontendTest = await readRepositoryFile('scripts/test-prebuilt-frontend-fails-closed.sh')
 const lintBaseScript = await readRepositoryFile('scripts/resolve-lint-base.sh')
 const scannerSandboxVerifier = await readRepositoryFile('scripts/verify-scanner-sandbox.sh')
+const scannerNaabuSource = await readRepositoryFile('internal/scanner/naabu.go')
+const sandboxSource = await readRepositoryFile('internal/sandbox/sandbox.go')
 const scannerPidSelector = await readRepositoryFile('scripts/scanner-pid-selector.sh')
 const scannerProcessHold = await readRepositoryFile('scripts/scanner-process-hold.sh')
 
@@ -1049,6 +1054,26 @@ function assertNaabuNoticeMatches(source, notice) {
   assert.equal(noticeCommits[0][1], commit, 'third-party notice commit must match Dockerfile NAABU_COMMIT')
 }
 
+function assertNaabuBehaviorsReviewed(source, behaviors) {
+  const reviewed = [...behaviors.matchAll(/^# Reviewed for Naabu (v[0-9]+\.[0-9]+\.[0-9]+)$/gm)]
+  assert.equal(reviewed.length, 1, `${naabuBehaviorsPath} must name the reviewed Naabu version exactly once`)
+  assert.equal(reviewed[0][1], dockerfileArgFrom(source, 'NAABU_VERSION'),
+    `check the Naabu behaviors in ${naabuBehaviorsPath} against the source of the Dockerfile's NAABU_VERSION, then name that version there`)
+}
+
+test('the Naabu behaviors that EdgeWatch relies on are reviewed for the bundled release', () => {
+  assertNaabuBehaviorsReviewed(dockerfile, naabuBehaviors)
+  const updated = dockerfile.replace(/^ARG NAABU_VERSION=\S+$/m, 'ARG NAABU_VERSION=v99.0.0')
+  assert.notEqual(updated, dockerfile)
+  assert.throws(() => assertNaabuBehaviorsReviewed(updated, naabuBehaviors), /scripts\/naabu-reviewed-behaviors\.txt against the source/,
+    'an update that changes only the version must point to the list')
+  assert.deepEqual([...naabuBehaviors.matchAll(/^(\d+)\. /gm)].map(([, number]) => Number(number)), [1, 2, 3, 4])
+  // Other files refer to the list instead of naming a release themselves.
+  for (const [path, text] of [['internal/scanner/naabu.go', scannerNaabuSource], ['internal/sandbox/sandbox.go', sandboxSource], ['scripts/verify-scanner-sandbox.sh', scannerSandboxVerifier]]) {
+    assert.ok(text.includes(naabuBehaviorsPath), `${path} must refer to ${naabuBehaviorsPath}`)
+  }
+})
+
 test('release images are staged under unique candidate tags', () => {
   const image = jobBlock('image')
   assert.deepEqual(needsOf(image), ['verify', 'ci-status'])
@@ -1962,6 +1987,57 @@ test('CI requires and merges the privileged sandbox coverage profile', () => {
   assert.match(aggregate, /check-diff-coverage\.mjs --language go --coverage coverage\.out/)
 })
 
+// Some sandbox code runs only in a privileged container, so a Go coverage
+// gate that lacks that profile refuses changes that CI accepted, and in the
+// release it would do so after the tag is public (#1970).
+test('every Go coverage gate reads the privileged sandbox profile', () => {
+  const gate = /check-go-coverage\.sh|check-diff-coverage\.mjs --language go\b/
+  const gated = []
+  for (const { file, text } of workflows) {
+    for (const { name, block } of jobsOf(text)) {
+      const steps = stepsOf(block)
+      const firstGate = steps.findIndex((step) => gate.test(step))
+      if (firstGate < 0) continue
+      gated.push(`${file} ${name}`)
+      const before = steps.slice(0, firstGate).join('')
+      assert.match(before, /pattern: go-coverage-\*/, `${file} job ${name} applies a Go coverage gate without the CI profiles`)
+      assert.match(before, /container-sandbox/, `${file} job ${name} applies a Go coverage gate without the privileged sandbox profile`)
+      assert.match(before, /merge-go-coverage\.sh/, `${file} job ${name} applies a Go coverage gate to one profile`)
+    }
+  }
+  assert.deepEqual(gated, ['.github/workflows/ci.yml test'])
+  assert.ok(needsOf(jobBlock('image')).includes('ci-status'), 'the release relies on the coverage gates of the passing CI run')
+})
+
+// "Re-run failed jobs" does not repeat a shard that passed, so its coverage
+// must outlive the day of the run, and a missing part must be named (#1979).
+test('a CI re-run days later finds the coverage or says what is missing', () => {
+  for (const [job, step] of [['go-test', 'Upload shard coverage'], ['container', 'Upload privileged sandbox coverage']]) {
+    assert.match(stepBlock(ciJobBlock(job), step), /^ {10}retention-days: 7$/m, `${job} must keep its coverage for a later re-run`)
+  }
+  const merge = stepBlock(ciJobBlock('test'), 'Merge shard coverage')
+  const script = merge.slice(merge.indexOf('run: |\n') + 'run: |\n'.length).split('\n').map((line) => line.slice(10)).join('\n')
+  assert.match(script, /^\.\/scripts\/merge-go-coverage\.sh /m)
+  const directory = mkdtempSync(join(tmpdir(), 'edgewatch-coverage-parts-'))
+  try {
+    for (const part of ['store-1', 'store-3', 'other']) mkdirSync(join(directory, 'shards', `go-coverage-${part}`), { recursive: true })
+    const result = spawnSync('bash', ['-c', script], { cwd: directory, encoding: 'utf8' })
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /go-coverage-store-2 go-coverage-container-sandbox\b/)
+    assert.doesNotMatch(result.stderr, /go-coverage-(?:store-1|store-3|other)\b/)
+    assert.match(result.stderr, /use "Re-run all jobs"/)
+    // With every part present, the step reaches the merge script.
+    for (const part of ['store-2', 'container-sandbox']) mkdirSync(join(directory, 'shards', `go-coverage-${part}`), { recursive: true })
+    mkdirSync(join(directory, 'scripts'))
+    writeFileSync(join(directory, 'scripts', 'merge-go-coverage.sh'), '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 })
+    const merged = spawnSync('bash', ['-c', script], { cwd: directory, encoding: 'utf8' })
+    assert.equal(merged.status, 0, merged.stderr)
+    assert.equal(merged.stdout.match(/shards\/go-coverage-/g)?.length, 5)
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
 test('pull request title edits run a small independent check', () => {
   assert.match(ciWorkflow, /^ {2}pull_request:\n {4}types: \[opened, synchronize, reopened, ready_for_review\]$/m,
     'the heavy CI workflow must not run for PR description edits')
@@ -2199,15 +2275,68 @@ test('every checkout leaves the job token out of the Git configuration', () => {
   assert.ok(checkouts >= 14, `expected every workflow job to check out, found ${checkouts}`)
 })
 
-test('both CI architectures use the Docker Hub mirror for daemon and BuildKit pulls', () => {
-  for (const name of ['container', 'arm64-sandbox']) {
-    const job = ciJobBlock(name)
-    const mirror = stepBlock(job, 'Configure Docker Hub mirror')
-    assert.match(mirror, /CI_RUNNER_ENVIRONMENT: \$\{\{ runner\.environment \}\}/)
-    assert.match(mirror, /run: \.\/scripts\/configure-ci-docker-mirror\.sh/)
-    assert.ok(job.indexOf(mirror) < job.indexOf('uses: docker/'), name)
-    const buildx = stepBlock(job, 'Set up Docker Buildx')
-    assert.match(buildx, /buildkitd-config-inline: \|\n +\[registry\."docker\.io"\]\n +mirrors = \["mirror\.gcr\.io"\]/)
+// Jobs that pull from Docker Hub without the mirror, with the reason. The key
+// is the workflow file and the job.
+const jobsWithoutDockerHubMirror = {}
+
+// What a step pulls from Docker Hub: an image it names, an image that a script
+// it runs names, or the pinned images behind an image build.
+async function dockerHubPulls(step) {
+  const pulls = [...step.matchAll(/docker\.io\/[a-z0-9][^\s"'\]]*/g)].map(([image]) => image)
+  if (/uses: docker\/build-push-action@/.test(step)) pulls.push('the base images of the Dockerfile')
+  if (/uses: docker\/setup-(?:qemu|buildx)-action@/.test(step) && pulls.length === 0) pulls.push('the default image of the action')
+  // Shell scripts run Docker; the tests, such as this file, only name images.
+  for (const [, path] of step.matchAll(/(?:^|[\s"'])(?:\.\/)?(scripts\/[A-Za-z0-9_.-]+\.sh)\b/gm)) {
+    const script = await readRepositoryFile(path)
+    if (/^[^#\n]*docker\.io\/[a-z0-9]/m.test(script)) pulls.push(`an image of ${path}`)
+  }
+  return pulls
+}
+
+// Docker Hub refused pulls on 16 December 2026, and CI failed (#1904). The
+// release and the daily scan pull the same images (#1987).
+test('every job that pulls from Docker Hub uses the mirror for daemon and BuildKit pulls', async () => {
+  const pulling = []
+  for (const { file, text } of workflows) {
+    for (const { name, block } of jobsOf(text)) {
+      const steps = stepsOf(block)
+      const pulls = await Promise.all(steps.map(dockerHubPulls))
+      const firstPull = pulls.findIndex((images) => images.length > 0)
+      if (firstPull < 0) continue
+      const key = `${file} ${name}`
+      pulling.push(key)
+      if (jobsWithoutDockerHubMirror[key]) continue
+      const mirror = steps.findIndex((step) => step.startsWith('      - name: Configure Docker Hub mirror\n'))
+      assert.ok(mirror >= 0 && mirror < firstPull, `${key} pulls ${pulls[firstPull][0]} without the Docker Hub mirror`)
+      assert.match(steps[mirror], /CI_RUNNER_ENVIRONMENT: \$\{\{ runner\.environment \}\}/)
+      assert.match(steps[mirror], /run: \.\/scripts\/configure-ci-docker-mirror\.sh/)
+      const login = steps.findIndex((step) => /uses: docker\//.test(step))
+      assert.ok(login < 0 || mirror < login, `${key} must restart Docker for the mirror before it uses Docker`)
+      for (const step of steps.filter((step) => /uses: docker\/setup-buildx-action@/.test(step))) {
+        assert.match(step, /buildkitd-config-inline: \|\n +\[registry\."docker\.io"\]\n +mirrors = \["mirror\.gcr\.io"\]/,
+          `${key} must give BuildKit the mirror, because it does not use the Docker daemon's`)
+      }
+    }
+  }
+  assert.deepEqual(pulling.sort(), [
+    '.github/workflows/ci.yml arm64-sandbox',
+    '.github/workflows/ci.yml container',
+    '.github/workflows/release.yml image',
+    '.github/workflows/release.yml scan',
+    '.github/workflows/scheduled.yml published-image',
+  ])
+  for (const key of Object.keys(jobsWithoutDockerHubMirror)) assert.ok(pulling.includes(key), `${key} no longer needs its mirror exception`)
+})
+
+// After the release is public, a promotion job must depend on GHCR alone.
+// imagetools copies manifests without a BuildKit container.
+test('the promotion jobs pull nothing from Docker Hub', async () => {
+  for (const name of ['promote-semver', 'promote-latest']) {
+    const block = jobBlock(name)
+    assert.doesNotMatch(block, /uses: docker\/(?:setup-|build-)/, `${name} must not start BuildKit or QEMU`)
+    for (const step of stepsOf(block)) assert.deepEqual(await dockerHubPulls(step), [], name)
+    assert.doesNotMatch(block, /docker (?:pull|run|build)\b|docker buildx (?:build|bake|create)\b/, `${name} only copies manifests`)
+    assert.match(block, /docker buildx imagetools create/)
   }
 })
 
@@ -2240,9 +2369,7 @@ test('the QEMU, BuildKit, and SBOM generator images are pinned by digest', () =>
   assert.equal(buildkit.size, 1, `every workflow must use one BuildKit pin: ${[...buildkit]}`)
   const sbom = /^ {10}sbom: generator=(\S+)$/m.exec(stepBlock(jobBlock('image'), 'Build and push image'))?.[1]
   assert.match(sbom ?? '', pinnedImage('docker/buildkit-syft-scanner', '\\d+\\.\\d+\\.\\d+'))
-  for (const job of ['image', 'promote-semver', 'promote-latest']) {
-    assert.match(jobBlock(job), /uses: docker\/setup-buildx-action@/, `${job} sets up the pinned BuildKit`)
-  }
+  assert.match(jobBlock('image'), /uses: docker\/setup-buildx-action@/, 'the image job sets up the pinned BuildKit')
 })
 
 test('Renovate updates every pinned image, package, and the Naabu release', () => {
@@ -2256,7 +2383,7 @@ test('Renovate updates every pinned image, package, and the Naabu release', () =
       .map(({ depName, currentValue, currentDigest }) => `${depName}:${currentValue}@${currentDigest}`)
     assert.deepEqual(extracted.sort(), pinned.sort(), `Renovate must update every digest-pinned image in ${file}`)
   }
-  assert.ok(images >= 9, `expected the digest-pinned images, found ${images}`)
+  assert.ok(images >= 7, `expected the digest-pinned images, found ${images}`)
   assert.match(scanScript, /^grype_image=docker\.io\/anchore\/grype:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$/m)
 
   const binfmtVersioning = renovate.packageRules.find((rule) => rule.matchDepNames?.includes('docker.io/tonistiigi/binfmt'))?.versioning

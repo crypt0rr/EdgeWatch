@@ -1,0 +1,42 @@
+# Behaviors of the bundled Naabu that EdgeWatch relies on.
+#
+# Reviewed for Naabu v2.8.0
+#
+# No test of EdgeWatch sees most of these change. When NAABU_VERSION in the
+# Dockerfile changes, read the named places in the source of the new release,
+# correct this list and the EdgeWatch code that relies on it, and only then
+# name the new version above. scripts/release-workflow.test.mjs fails until
+# both versions match.
+#
+# Format: one behavior per paragraph, with where Naabu implements it and what
+# relies on it in EdgeWatch.
+
+1. Host discovery runs only with -with-host-discovery (-wn) or
+   -host-discovery (-sn). -skip-host-discovery is accepted and has no effect.
+   Naabu: shouldDiscoverHosts in pkg/runner/options.go.
+   EdgeWatch: naabuNoHostDiscovery in internal/scanner/naabu.go. Otherwise
+   Naabu could probe addresses that a job does not name.
+
+2. One process sends at most -rate probes per second. IPv4 and IPv6 SYN
+   probes share one budget, and -verify dials with a limiter of its own only
+   after the scan has ended. Before v2.8.0, each family had its own budget,
+   so a list with both could send twice the rate.
+   Naabu: scanSinglePortOnTargets in pkg/runner/smartscan.go, and
+   ConnectVerification in pkg/runner/runner.go.
+   EdgeWatch: naabuAddressBatches in internal/scanner/naabu.go gives each
+   process one address family, which keeps the rate with either design.
+
+3. A connect scan raises its soft limit for open files to the hard limit, and
+   keeps at most that limit less 128 sockets in flight.
+   Naabu: connectConcurrency in pkg/runner/fdlimit.go and raiseOpenFileLimit
+   in pkg/runner/fdlimit_unix.go.
+   EdgeWatch: ScannerMaxOpenFiles in internal/sandbox/sandbox.go.
+
+4. Naabu's own code only reads its capabilities. The package
+   github.com/projectdiscovery/utils/permission, which it imports, replaces
+   the inheritable set with NET_RAW when the process starts.
+   Naabu: pkg/privileges/privileges_linux.go, and the version of
+   projectdiscovery/utils in go.mod.
+   EdgeWatch: applyNaabuCapabilityTransition in
+   scripts/verify-scanner-sandbox.sh repeats that step, and the script runs
+   the real binary with the sandbox's capabilities.

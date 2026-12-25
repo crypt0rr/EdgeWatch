@@ -261,7 +261,14 @@ not contain enough change identity to count unique changes; EdgeWatch reports
 those events as incomplete instead of guessing. When an incomplete event
 reports a number of entries, that is shown as a reported count, not a unique
 change count. The totals remain exact for identities EdgeWatch could retain.
-Job readers can see the summary counts.
+Job readers can see the summary counts on the job page, and in the **Jobs**
+list while the review is due. EdgeWatch counts once, when the window closes.
+Until then, both pages say that changes are counted when the window closes. A
+window that has reached its end time is shown as **Expired**, even if EdgeWatch
+has not closed it yet. A window that closed with change activity is shown as
+**Review due** instead, and as **Reviewed** once the review is complete. When a
+window closes without change activity, the job page says that no closing review
+was created. A window that was canceled before its start has no counts.
 Incident details and evidence links require `incidents.read`; marking the
 review complete requires `incidents.manage`. Canceling before a scheduled
 window starts produces no closing review. Canceling an active window closes it

@@ -8,6 +8,33 @@ export function jobStatePresentation(archived: boolean, enabled: boolean): { lab
   return { label: 'Paused', tone: 'amber' }
 }
 
+type ChangeWindowState = { status: string; review_state: string; end_reason?: string; closed_at: string | null }
+
+/**
+ * A window's review comes before its lifecycle status. The status is expired
+ * from the window's end time on, also while the window is not closed yet.
+ */
+export function changeWindowPresentation(window: ChangeWindowState): { label: string; tone: 'green' | 'blue' | 'amber' | 'gray' } {
+  if (window.review_state === 'due') return { label: 'Review due', tone: 'amber' }
+  if (window.review_state === 'reviewed') return { label: 'Reviewed', tone: 'green' }
+  switch (window.status) {
+    case 'scheduled': return { label: 'Scheduled', tone: 'blue' }
+    case 'active': return { label: 'Active', tone: 'amber' }
+    case 'cancelled': return { label: 'Cancelled', tone: 'gray' }
+    case 'expired': return { label: 'Expired', tone: 'gray' }
+    default: return { label: 'Closed', tone: 'gray' }
+  }
+}
+
+/**
+ * Changes are counted once, when a window closes. Until then the counts are
+ * zero because nothing was counted, not because nothing changed. A window that
+ * was cancelled before it started is never counted.
+ */
+export function changeWindowCounted(window: ChangeWindowState): boolean {
+  return !!window.closed_at && window.end_reason !== 'cancelled-before-start'
+}
+
 type ScanOutcome = string | { status: string; resumable?: boolean; cycle_status?: string }
 
 /**

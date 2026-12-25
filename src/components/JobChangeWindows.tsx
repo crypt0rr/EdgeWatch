@@ -5,7 +5,7 @@ import { cancelJobChangeWindow, createJobChangeWindow, getJobChangeWindow, jobCh
 import { ActionDialog } from './ActionDialog'
 import { ErrorNotice } from './ErrorNotice'
 import { changeWindowLocalTime, formatChangeWindowTime, isChangeWindowTimeZoneSupported } from '../change-window-time'
-import { changeKindLabel, changeTargetLabel, severityTone } from '../status'
+import { changeKindLabel, changeTargetLabel, changeWindowCounted, changeWindowPresentation, severityTone } from '../status'
 import type { ChangeWindowStatus } from '../generated/api-types'
 
 type Props = {
@@ -27,17 +27,6 @@ const maximumWindowMs = 24 * 60 * 60 * 1000
 
 function bytes(value: string) {
   return new TextEncoder().encode(value).length
-}
-
-function windowState(window: WindowRecord) {
-  if (window.review_state === 'due') return { label: 'Review due', tone: 'amber' }
-  if (window.review_state === 'reviewed') return { label: 'Reviewed', tone: 'green' }
-  switch (window.status) {
-    case 'scheduled': return { label: 'Scheduled', tone: 'blue' }
-    case 'active': return { label: 'Active', tone: 'amber' }
-    case 'cancelled': return { label: 'Cancelled', tone: 'gray' }
-    default: return { label: window.end_reason === 'expired' ? 'Expired' : 'Closed', tone: 'gray' }
-  }
 }
 
 function changeLabel(change: { kind: string; target: string; address?: string; protocol?: string; port?: number; old?: string; new?: string }) {
@@ -251,7 +240,7 @@ export function JobChangeWindows({ jobID, jobName, timezone, archived, latestWin
       : windows.error ? <ErrorNotice message="Could not load planned change windows." onRetry={() => windows.refetch()} />
           : items.length === 0 ? <div className="inline-empty">No planned change windows for this job.</div>
           : <div className="change-window-list">{items.map(window => {
-            const presentation = windowState(window)
+            const presentation = changeWindowPresentation(window)
             const hasChangeEvidence = window.suppressed_event_count > 0 || window.in_flight_event_count > 0 || window.unknown_outcome_event_count > 0 || window.incomplete_event_count > 0 || window.review_state === 'due'
             const isSelected = selectedWindowID === window.id
             const summary = canReadIncidents && isSelected ? detail.data?.window.summary : null
@@ -264,7 +253,8 @@ export function JobChangeWindows({ jobID, jobName, timezone, archived, latestWin
                 {window.closed_at && <div><dt>Closed</dt><dd><time dateTime={window.closed_at}>{formatChangeWindowTime(window.closed_at, window.timezone)}</time></dd></div>}
                 {window.review_state === 'reviewed' && <div><dt>Reviewed</dt><dd>{('reviewer_label' in window && window.reviewer_label) || 'Reviewer'}{'reviewed_at' in window && window.reviewed_at ? ` · ${formatChangeWindowTime(window.reviewed_at, window.timezone)}` : ''}</dd></div>}
               </dl>
-              <div className="change-window-counts" aria-label="Change window summary counts">
+              {!window.closed_at && <p className="muted">Changes are counted when the window closes.</p>}
+              {changeWindowCounted(window) && <div className="change-window-counts" aria-label="Change window summary counts">
                 <div><strong>{window.new_count}</strong><span>New changes</span></div>
                 <div><strong>{window.recovered_count}</strong><span>Recovered changes</span></div>
                 <div><strong>{window.still_open_count}</strong><span>Still open</span></div>
@@ -272,7 +262,7 @@ export function JobChangeWindows({ jobID, jobName, timezone, archived, latestWin
                 <div><strong>{window.in_flight_event_count}</strong><span>Change events in flight at close</span></div>
                 <div><strong>{window.unknown_outcome_event_count}</strong><span>Change events with unknown prior outcome</span></div>
                 <div><strong>{window.incomplete_event_count}</strong><span>Older events with incomplete identities</span></div>
-              </div>
+              </div>}
               {hasChangeEvidence && (canReadIncidents
                 ? <button className="button secondary" type="button" aria-expanded={isSelected} aria-controls={summaryButtonID} onClick={() => setSelectedWindowID(isSelected ? '' : window.id)}>{isSelected ? 'Hide closing summary' : 'View closing summary'}</button>
                 : <p className="muted change-window-details-locked">Closing summary details require incidents.read.</p>)}
@@ -301,7 +291,7 @@ export function JobChangeWindows({ jobID, jobName, timezone, archived, latestWin
                   {reviewErrors[window.id] && <p className="form-error" role="alert">{reviewErrors[window.id]}</p>}
                 </>
                 : <p className="muted">Marking this review complete requires incidents.manage.</p>)}
-              {(window.status === 'closed' || window.status === 'cancelled') && !hasChangeEvidence && <p className="muted change-window-no-activity">No change activity was recorded; no closing review was created.</p>}
+              {window.closed_at && !hasChangeEvidence && <p className="muted change-window-no-activity">No change activity was recorded; no closing review was created.</p>}
               {canManageWindows && !archived && (window.status === 'scheduled' || window.status === 'active') && <button className="button ghost" type="button" disabled={busyWindowID === window.id} onClick={() => { setCancelError(''); setCancelTarget(window) }}>{busyWindowID === window.id ? 'Cancelling…' : 'Cancel window'}</button>}
             </article>
           })}</div>}

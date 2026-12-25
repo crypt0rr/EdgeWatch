@@ -1,12 +1,32 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { changeKindLabel, changeTargetLabel, deliveryFailureLabel, hostHasNoRoute, hostPortsLabel, hostStatusLabel, jobStatePresentation, scanOutcomeTone, severityLabel, severityTone, statusReasonLabel } from './status'
+import { changeKindLabel, changeTargetLabel, changeWindowCounted, changeWindowPresentation, deliveryFailureLabel, hostHasNoRoute, hostPortsLabel, hostStatusLabel, jobStatePresentation, scanOutcomeTone, severityLabel, severityTone, statusReasonLabel } from './status'
 
 describe('shared status presentation', () => {
   it('uses consistent job labels and tones', () => {
     expect(jobStatePresentation(false, true)).toEqual({ label: 'Scheduled', tone: 'green' })
     expect(jobStatePresentation(false, false)).toEqual({ label: 'Paused', tone: 'amber' })
     expect(jobStatePresentation(true, false)).toEqual({ label: 'Archived', tone: 'gray' })
+  })
+
+  it('labels a change window by its review first and by its status after that', () => {
+    const window = { status: 'expired', review_state: 'none', end_reason: 'expired', closed_at: '2026-10-25T03:00:00Z' }
+    expect(changeWindowPresentation({ ...window, review_state: 'due' })).toEqual({ label: 'Review due', tone: 'amber' })
+    expect(changeWindowPresentation({ ...window, review_state: 'reviewed' })).toEqual({ label: 'Reviewed', tone: 'green' })
+    expect(changeWindowPresentation(window)).toEqual({ label: 'Expired', tone: 'gray' })
+    expect(changeWindowPresentation({ status: 'expired', review_state: 'none', closed_at: null })).toEqual({ label: 'Expired', tone: 'gray' })
+    expect(changeWindowPresentation({ ...window, status: 'cancelled' })).toEqual({ label: 'Cancelled', tone: 'gray' })
+    expect(changeWindowPresentation({ status: 'scheduled', review_state: 'none', closed_at: null })).toEqual({ label: 'Scheduled', tone: 'blue' })
+    expect(changeWindowPresentation({ status: 'active', review_state: 'none', closed_at: null })).toEqual({ label: 'Active', tone: 'amber' })
+    expect(changeWindowPresentation({ ...window, status: 'other' })).toEqual({ label: 'Closed', tone: 'gray' })
+  })
+
+  it('knows the changes of a window only after it closed', () => {
+    const window = { status: 'expired', review_state: 'none', closed_at: '2026-10-25T03:00:00Z' }
+    expect(changeWindowCounted({ ...window, end_reason: 'expired' })).toBe(true)
+    expect(changeWindowCounted({ ...window, status: 'cancelled', end_reason: 'cancelled' })).toBe(true)
+    expect(changeWindowCounted({ ...window, status: 'cancelled', end_reason: 'cancelled-before-start' })).toBe(false)
+    expect(changeWindowCounted({ ...window, closed_at: null })).toBe(false)
   })
 
   it('emphasizes failed scans while keeping canceled and incomplete scans neutral', () => {

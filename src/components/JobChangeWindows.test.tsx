@@ -24,7 +24,7 @@ const windowRecord = {
   reason: 'Router replacement',
   actor_label: 'Riley',
   created_at: '2026-10-24T12:00:00Z',
-  status: 'closed',
+  status: 'expired',
   end_reason: 'expired',
   closed_at: '2026-10-25T03:00:00Z',
   effective_end: '2026-10-25T03:00:00Z',
@@ -40,6 +40,24 @@ const windowRecord = {
   reviewer_label: '',
   revision: 7,
   summary: null,
+}
+
+/** A window that is not closed. The API returns zeros for its counts. */
+const openWindow = {
+  ...windowRecord,
+  status: 'active',
+  end_reason: undefined,
+  closed_at: null as string | null,
+  effective_end: null as string | null,
+  new_count: 0,
+  recovered_count: 0,
+  still_open_count: 0,
+  suppressed_event_count: 0,
+  in_flight_event_count: 0,
+  unknown_outcome_event_count: 0,
+  incomplete_event_count: 0,
+  review_state: 'none',
+  revision: 1,
 }
 
 const fullSummary = {
@@ -102,6 +120,52 @@ describe('planned change windows', () => {
     expect(getJobChangeWindow).not.toHaveBeenCalled()
     expect(screen.queryByText(/router\.example/)).not.toBeInTheDocument()
     expect(screen.queryByText(/private-scan/)).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['scheduled', 'Scheduled'],
+    ['active', 'Active'],
+    // The end time has passed, but EdgeWatch has not closed the window yet.
+    ['expired', 'Expired'],
+  ])('shows no counts for a window with the status %s that is not closed', async (status, label) => {
+    vi.mocked(jobChangeWindows).mockResolvedValue({ windows: [{ ...openWindow, status }] } as never)
+    renderWindows({ canReadIncidents: true })
+
+    expect(await screen.findByText('Router replacement')).toBeInTheDocument()
+    expect(screen.getByText(label, { exact: true })).toBeInTheDocument()
+    expect(screen.queryByText('Closed')).not.toBeInTheDocument()
+    expect(screen.getByText('Changes are counted when the window closes.')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Change window summary counts')).not.toBeInTheDocument()
+    expect(screen.queryByText('Still open')).not.toBeInTheDocument()
+    expect(screen.queryByText('Change events held')).not.toBeInTheDocument()
+    expect(screen.queryByText(/No change activity was recorded/)).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['expired', 'expired', 'Expired'],
+    ['cancelled', 'cancelled', 'Cancelled'],
+  ])('shows the counted zeros and an explanation for a quiet window with the status %s', async (status, endReason, label) => {
+    vi.mocked(jobChangeWindows).mockResolvedValue({ windows: [{ ...openWindow, status, end_reason: endReason, closed_at: '2026-10-25T03:00:00Z', effective_end: '2026-10-25T03:00:00Z', still_open_count: 2, revision: 2 }] } as never)
+    renderWindows({ canReadIncidents: true })
+
+    expect(await screen.findByText('No change activity was recorded; no closing review was created.')).toBeInTheDocument()
+    expect(screen.getByText(label, { exact: true })).toBeInTheDocument()
+    expect(screen.getByText('New changes').closest('div')?.querySelector('strong')).toHaveTextContent('0')
+    expect(screen.getByText('Change events held').closest('div')?.querySelector('strong')).toHaveTextContent('0')
+    // An incident from before the window is no change activity of the window.
+    expect(screen.getByText('Still open').closest('div')?.querySelector('strong')).toHaveTextContent('2')
+    expect(screen.queryByText('Changes are counted when the window closes.')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'View closing summary' })).not.toBeInTheDocument()
+  })
+
+  it('shows no counts for a window that was cancelled before it started', async () => {
+    vi.mocked(jobChangeWindows).mockResolvedValue({ windows: [{ ...openWindow, status: 'cancelled', end_reason: 'cancelled-before-start', closed_at: '2026-10-24T13:00:00Z', revision: 2 }] } as never)
+    renderWindows()
+
+    expect(await screen.findByText('No change activity was recorded; no closing review was created.')).toBeInTheDocument()
+    expect(screen.getByText('Cancelled')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Change window summary counts')).not.toBeInTheDocument()
+    expect(screen.queryByText('Changes are counted when the window closes.')).not.toBeInTheDocument()
   })
 
   it('fetches incident details only when requested and gates scan evidence links', async () => {
@@ -205,16 +269,10 @@ describe('planned change windows', () => {
 
   it('keeps a due review actionable after 100 scheduled windows', async () => {
     const scheduled = Array.from({ length: 100 }, (_, index) => ({
-      ...windowRecord,
+      ...openWindow,
       id: `scheduled-${index}`,
       reason: `Future maintenance ${index}`,
       status: 'scheduled',
-      end_reason: '',
-      closed_at: null,
-      effective_end: null,
-      review_state: 'none',
-      reviewed_at: null,
-      revision: 1,
     }))
     vi.mocked(jobChangeWindows).mockResolvedValue({ windows: [...scheduled, windowRecord] } as never)
     renderWindows({ canManageIncidents: true })
@@ -240,8 +298,7 @@ describe('planned change windows', () => {
   it('keeps create and cancel failures in their own surfaces', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     vi.setSystemTime(new Date('2026-10-01T12:00:00Z'))
-    const activeWindow = { ...windowRecord, status: 'active', review_state: 'none', closed_at: null, effective_end: null }
-    vi.mocked(jobChangeWindows).mockResolvedValue({ windows: [activeWindow] } as never)
+    vi.mocked(jobChangeWindows).mockResolvedValue({ windows: [openWindow] } as never)
     vi.mocked(createJobChangeWindow).mockRejectedValue(new Error('Create was rejected.'))
     vi.mocked(cancelJobChangeWindow).mockRejectedValue(new Error('Cancel was rejected.'))
     renderWindows({ canManageWindows: true })
@@ -267,7 +324,7 @@ describe('planned change windows', () => {
       closed_at: '2026-09-01T02:00:00Z',
       timezone: 'UTC',
       reason: 'Core switch replacement',
-      status: 'closed',
+      status: 'expired',
       end_reason: 'expired',
       review_state: 'due',
       new_count: 2,

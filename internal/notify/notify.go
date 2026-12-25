@@ -1080,13 +1080,20 @@ const notificationTitle = "EdgeWatch"
 // with its removal.
 func sendInProcessForChild(rawURL, message string) error {
 	recorder := recordSend()
-	return recorder.result(sendInProcess(rawURL, message))
+	return recorder.result(sendWithProvider(rawURL, message, nil, recorder))
 }
 
 // sendInProcess sends with the provider code in this process and returns
 // errProviderTimeout when the provider does not answer within the provider
 // timeout.
 func sendInProcess(rawURL, message string) error {
+	return sendWithProvider(rawURL, message, nil, &sendRecorder{})
+}
+
+// sendWithProvider runs the provider code of a destination. The HTTP client
+// that a provider creates for itself gets the guards of policy, which may be
+// nil, and the answer limit.
+func sendWithProvider(rawURL, message string, policy *destinationPolicy, recorder *sendRecorder) error {
 	return withProviderTimeout(func() error {
 		// Some providers contact their server while their URL is parsed, so
 		// this counts toward the timeout as well.
@@ -1094,14 +1101,21 @@ func sendInProcess(rawURL, message string) error {
 		if err != nil {
 			return err
 		}
-		return sendToService(service, message)
+		if policy != nil {
+			if err := guardProviderClient(policy, service); err != nil {
+				return err
+			}
+		}
+		limitProviderClient(service)
+		return sendToService(service, rawURL, message, recorder)
 	})
 }
 
 // withProviderTimeout runs one provider's code and returns errProviderTimeout
 // when it does not finish within the provider timeout. The code is left
-// running then; the notification child exits and ends it.
-func withProviderTimeout(run func() error) error {
+// running then; the notification child exits and ends it. It is a variable so
+// that a test can end the timeout on a condition instead of after a time.
+var withProviderTimeout = func(run func() error) error {
 	result := make(chan error, 1)
 	go func() { result <- run() }()
 	timer := time.NewTimer(notificationProviderTimeout)
@@ -1154,17 +1168,7 @@ func sendInProcessWithPolicyLifetime(ctx context.Context, rawURL, message string
 	// classification below is about the provider's own lookup only.
 	blocked.reset()
 	recorder := recordSend()
-	err = withProviderTimeout(func() error {
-		service, err := (&router.ServiceRouter{}).Locate(rawURL)
-		if err != nil {
-			return err
-		}
-		if err := guardProviderClient(policy, service); err != nil {
-			return err
-		}
-		return sendToService(service, message)
-	})
-	err = recorder.result(err)
+	err = recorder.result(sendWithProvider(rawURL, message, policy, recorder))
 	if providerRefusedDestination(err) || smtpDestinationWasRefused(err, rawURL, blocked) {
 		return ErrDestinationExcluded
 	}

@@ -477,7 +477,9 @@ restricts the scanner:
 - `oom_score_adj` is `1000`, the highest value, so that when the container or
   host runs out of memory the kernel's out-of-memory killer stops a scanner
   before the daemon, which every business unit shares. The scan fails; the
-  daemon keeps running.
+  daemon keeps running. A [notification process](#notification-sandbox) that
+  is restricted with Landlock has the same value. Of the processes with this
+  value, the kernel stops the one that uses the most memory.
 - The soft and hard open file limits are at most 65,536 descriptors. Nmap
   raises its soft limit to the hard limit for connect scans, and Naabu keeps
   at most 65,408 connect sockets in flight, the limit less 128, however high
@@ -628,6 +630,11 @@ A sandboxed notification process:
   destination URL out of argv and the environment, and remains non-dumpable
   until it exits. Same-UID processes cannot trace it or read the URL from its
   memory;
+- has an `oom_score_adj` of `1000` when it is restricted with Landlock, so that
+  the kernel stops it before the daemon when memory runs out;
+- reads a
+  [limited part of a provider's answer](/user-guide/notifications/#delivery-retries-and-health),
+  as an unconfined notification process does;
 - keeps its network access and the proxy, time zone, and certificate authority
   variables the daemon passes to it: `HTTP_PROXY`, `HTTPS_PROXY`,
   `ALL_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `TZ`, `LANG`, and

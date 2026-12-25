@@ -302,7 +302,10 @@ invocations have different identities. Its `seccomp` and
 process, which receives one destination URL, runs in a sandbox of its own with
 `notifications.sandbox: auto`: as UID and GID 65531 without capabilities,
 restricted with Landlock to reading the system files and certificate
-authorities it trusts, and unable to write any file. The compatibility matrix,
+authorities it trusts, and unable to write any file. With Landlock, it has the
+same `oom_score_adj` as a scanner, so the kernel stops it before the daemon
+when memory runs out. With or without the sandbox, it reads at most 1 MiB of a
+provider's answer and 256 KiB of the answer's header. The compatibility matrix,
 the sandbox, bind-mount
 ownership guidance, and the criteria for a non-root daemon are maintained in
 [`docs/src/content/docs/deployment/container-hardening.md`](docs/src/content/docs/deployment/container-hardening.md).

@@ -327,6 +327,16 @@ from it, the chats before it can receive the alert again with every retry, and
 the chats after it may not receive it. To avoid this, use a separate
 destination for each chat.
 
+EdgeWatch reads at most 1 MiB of a provider's answer, after decompression, and
+256 KiB of its header. For a mail server, 1 MiB is the limit for everything
+that it sends during one delivery. A provider that keeps sending gets the same
+result as one that ends its answer at the limit: a generic webhook that
+answered with a 2xx status has received the alert, also when its answer does
+not end within 15 seconds, and it is not sent again. The send fails when the
+provider's answer has to be read in full, as for Matrix and Gotify. A mail
+server has received the alert when it accepted the message for the last
+recipient; what it answers after that does not count.
+
 Discord, Telegram, and Zulip refuse long messages. An alert with too many
 changes for them keeps its headline with the total, its job, and its scan,
 lists the changes that fit with critical changes first, and ends with a line

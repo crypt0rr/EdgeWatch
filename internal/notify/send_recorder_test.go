@@ -79,11 +79,16 @@ func newProviderServer(t *testing.T) *providerServer {
 	certificate, roots := testDestinationCertificate(t, hosts...)
 	server := &providerServer{closed: closedAddress(t)}
 	plain := httptest.NewServer(server)
-	t.Cleanup(plain.Close)
 	secure := httptest.NewUnstartedServer(server)
 	secure.TLS = &tls.Config{Certificates: []tls.Certificate{certificate}}
 	secure.StartTLS()
-	t.Cleanup(secure.Close)
+	t.Cleanup(func() {
+		// Some providers leave the connection of an answer open.
+		plain.CloseClientConnections()
+		secure.CloseClientConnections()
+		plain.Close()
+		secure.Close()
+	})
 	server.plain, server.tls = plain.Listener.Addr().String(), secure.Listener.Addr().String()
 
 	oldTransport, oldClientTransport, oldRedirect := http.DefaultTransport, http.DefaultClient.Transport, http.DefaultClient.CheckRedirect
@@ -115,19 +120,22 @@ func answerWith(status int, body string) http.HandlerFunc {
 	}
 }
 
-// childSends are the two sends of the notification child. Without a policy,
-// the child leaves the recorder on the default client until it exits, so the
-// send of a test removes it.
+// sendFromChild sends as the notification child does without a policy. The
+// child leaves the recorder on the default client until it exits, so a test
+// removes it.
+func sendFromChild(rawURL, message string) error {
+	transport := http.DefaultClient.Transport
+	defer func() { http.DefaultClient.Transport = transport }()
+	return sendInProcessForChild(rawURL, message)
+}
+
+// childSends are the two sends of the notification child.
 func childSends(t *testing.T) map[string]func(rawURL string) error {
 	t.Helper()
 	policy := destinationTestPolicy(t)
 	return map[string]func(string) error{
-		"with a policy": func(rawURL string) error { return sendInProcessWithPolicy(context.Background(), rawURL, "m", policy) },
-		"without a policy": func(rawURL string) error {
-			transport := http.DefaultClient.Transport
-			defer func() { http.DefaultClient.Transport = transport }()
-			return sendInProcessForChild(rawURL, "m")
-		},
+		"with a policy":    func(rawURL string) error { return sendInProcessWithPolicy(context.Background(), rawURL, "m", policy) },
+		"without a policy": func(rawURL string) error { return sendFromChild(rawURL, "m") },
 	}
 }
 
@@ -239,7 +247,7 @@ func TestRefusedRedirectOfASilentProviderIsExcluded(t *testing.T) {
 }
 
 func TestRefusedSMTPConnectionIsReported(t *testing.T) {
-	err := sendInProcessForChild("smtp://"+closedAddress(t)+"/?fromAddress=from%40host.tld&toAddresses=to%40host.tld", "m")
+	err := sendFromChild("smtp://"+closedAddress(t)+"/?fromAddress=from%40host.tld&toAddresses=to%40host.tld", "m")
 	if err == nil || failureClass(err) != store.DeliveryClassConnect {
 		t.Fatalf("a refused SMTP connection = %v, want a failed connection", err)
 	}

@@ -20,6 +20,13 @@ const pages: { path: string; title: string; text: string; change: (page: Page, v
     field: page => page.getByLabel('Title'),
     change: async (page, value = 'Changed title') => page.getByLabel('Title').fill(value),
   },
+  {
+    path: '/scanner-profiles',
+    title: 'scanner profile settings',
+    text: 'Your changes to the scanner profile are not saved.',
+    field: page => page.getByLabel('Name', { exact: true }),
+    change: async (page, value = 'Careful scan') => page.getByLabel('Name', { exact: true }).fill(value),
+  },
 ]
 
 test.describe('unsaved changes (#1982)', () => {

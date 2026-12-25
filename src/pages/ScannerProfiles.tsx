@@ -5,6 +5,7 @@ import { APIError, archiveScannerProfile, createScannerProfile, getSession, list
 import type { NumericBound, ScannerProfile, ScannerProfilePayload } from '../api'
 import { ActionDialog } from '../components/ActionDialog'
 import { ErrorNotice } from '../components/ErrorNotice'
+import { useDraftNavigation } from '../hooks/useDraftNavigation'
 import { useServerDraft } from '../hooks/useServerDraft'
 import { optionalNumber } from '../job-form'
 import type { NaabuOptions } from '../types'
@@ -52,6 +53,30 @@ function scannerEditorDraft(profile: ScannerProfile): ScannerEditorDraft {
   }
 }
 
+const argumentLines = (value: string) => value.split('\n').map(item => item.trim()).filter(Boolean)
+
+/**
+ * Compares two editors by what they would send. The order in which fields were
+ * ticked, blank lines, and the kept range of an unticked field do not count.
+ */
+function sameEditorDraft(left: ScannerEditorDraft, right: ScannerEditorDraft) {
+  const comparable = ({ payload, args, nseArgs, ranges }: ScannerEditorDraft) => {
+    const ticked = [...(payload.operator_adjustable ?? [])].sort()
+    return JSON.stringify([
+      payload.name, payload.description, payload.engine, payload.nse_profile ?? '',
+      Object.entries(payload.naabu ?? {}).filter(([, value]) => value !== undefined).sort(([a], [b]) => a.localeCompare(b)),
+      argumentLines(args.nmap), argumentLines(args.naabu), argumentLines(args.enrichment), argumentLines(nseArgs),
+      ticked.map(field => defaultBounds[field] ? [field, ranges[field]?.min ?? null, ranges[field]?.max ?? null] : [field]),
+    ])
+  }
+  return comparable(left) === comparable(right)
+}
+
+/** Every way out of the page loses the editor's draft. */
+function discardsEditorDraft() {
+  return false
+}
+
 /** Reads one key=value per line. A line that cannot be sent is an error; it is never left out. */
 function readNSEArguments(text: string): Record<string, string> {
   const args = new Map<string, string>()
@@ -97,6 +122,9 @@ export function ScannerProfiles() {
   })
   const { draft: editor, setDraft, baseRevision, rebase, adopt, markSaved } = editorState
   const remoteChanged = !!editingServer && editorState.hasDraft && baseRevision !== editingServer.revision
+  const dirty = canManage && editorState.hasDraft && !sameEditorDraft(editor, editorServer)
+  // What the administrator wants to open instead of a changed draft; null is a new profile.
+  const [replacement, setReplacement] = useState<{ profile: ScannerProfile | null } | null>(null)
   const [password, setPassword] = useState('')
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
@@ -104,6 +132,7 @@ export function ScannerProfiles() {
   const [preview, setPreview] = useState<PreviewCommand[]>([])
   const [pendingLifecycle, setPendingLifecycle] = useState<{ profile: ScannerProfile; action: 'archive' | 'restore' } | null>(null)
   const feedbackRef = useRef<HTMLDivElement>(null)
+  const { discardNavigation, confirmDiscard, cancelDiscard } = useDraftNavigation({ dirty, saving, allowDestination: discardsEditorDraft })
 
   useEffect(() => {
     if (message || error) feedbackRef.current?.scrollIntoView?.({ block: 'nearest' })
@@ -128,9 +157,19 @@ export function ScannerProfiles() {
     setPreview([])
   }
 
+  function open(profile: ScannerProfile | null) {
+    if (profile) select(profile)
+    else reset()
+  }
+
+  /** Opens a profile or an empty form, but asks first when that replaces changes. */
+  function requestOpen(profile: ScannerProfile | null) {
+    if (dirty) setReplacement({ profile })
+    else open(profile)
+  }
+
   function payload(): ScannerProfilePayload {
-    const lines = (value: string) => value.split('\n').map(item => item.trim()).filter(Boolean)
-    return { ...editor.payload, nmap_args: lines(editor.args.nmap), naabu_args: lines(editor.args.naabu), enrichment_args: lines(editor.args.enrichment), nse_args: readNSEArguments(editor.nseArgs), operator_bounds: readRanges(editor), password }
+    return { ...editor.payload, nmap_args: argumentLines(editor.args.nmap), naabu_args: argumentLines(editor.args.naabu), enrichment_args: argumentLines(editor.args.enrichment), nse_args: readNSEArguments(editor.nseArgs), operator_bounds: readRanges(editor), password }
   }
 
   async function save() {
@@ -228,10 +267,10 @@ export function ScannerProfiles() {
   }
 
   return <section className="page">
-    <div className="page-heading"><div><p className="eyebrow">Administration</p><h1>Scanner profiles</h1><p className="muted">Tune fixed Naabu and Nmap executables with validated argument arrays. Profiles are revisioned and never execute through a shell.</p></div>{canManage && <button className="button primary" onClick={reset}><Plus size={16} /> New profile</button>}</div>
+    <div className="page-heading"><div><p className="eyebrow">Administration</p><h1>Scanner profiles</h1><p className="muted">Tune fixed Naabu and Nmap executables with validated argument arrays. Profiles are revisioned and never execute through a shell.</p></div>{canManage && <button className="button primary" onClick={() => requestOpen(null)}><Plus size={16} /> New profile</button>}</div>
     <div className="dashboard-columns">
       <div className="panel"><div className="panel-heading"><div><h2>Available profiles</h2><p className="muted">Built-ins are immutable. Archived profiles remain available to existing jobs.</p></div><Code2 className="muted-icon" size={18} /></div>
-        {profiles.isLoading ? <div className="loading"><span className="spinner" />Loading profiles…</div> : profiles.error ? <ErrorNotice message="Could not load scanner profiles." onRetry={() => profiles.refetch()} /> : <>{(profiles.data?.invalid_profiles?.length ?? 0) > 0 && <div className="notice warning" role="status"><AlertTriangle size={16} /><span><strong>{profiles.data?.invalid_profiles?.length} stored profile{profiles.data?.invalid_profiles?.length === 1 ? '' : 's'} need attention.</strong> Invalid definitions are hidden from selection until repaired or removed.</span></div>}{profiles.data?.profiles.length ? <div className="activity-list">{profiles.data.profiles.map(profile => <div className="activity-row" key={profile.id}><div><strong>{profile.name}</strong><span>{profile.definition.engine === 'naabu_nmap' ? 'Naabu full TCP → Nmap' : 'Nmap'} · revision {profile.revision}{profile.archived ? ' · archived' : ''}</span></div><span className={profile.built_in ? 'pill blue' : profile.archived ? 'pill gray' : 'pill green'}>{profile.built_in ? 'Built-in' : profile.archived ? 'Archived' : 'Managed'}</span>{canManage && !profile.built_in && <><button className="icon-button" aria-label={`Edit ${profile.name}`} onClick={() => select(profile)}><Save size={15} /></button>{profile.archived ? <button className="icon-button" aria-label={`Restore ${profile.name}`} onClick={() => requestLifecycle(profile, 'restore')}><RotateCcw size={15} /></button> : <button className="icon-button" aria-label={`Archive ${profile.name}`} onClick={() => requestLifecycle(profile, 'archive')}><Trash2 size={15} /></button>}</>}</div>)}</div> : <div className="inline-empty">No valid scanner profiles are configured.</div>}</>}
+        {profiles.isLoading ? <div className="loading"><span className="spinner" />Loading profiles…</div> : profiles.error ? <ErrorNotice message="Could not load scanner profiles." onRetry={() => profiles.refetch()} /> : <>{(profiles.data?.invalid_profiles?.length ?? 0) > 0 && <div className="notice warning" role="status"><AlertTriangle size={16} /><span><strong>{profiles.data?.invalid_profiles?.length} stored profile{profiles.data?.invalid_profiles?.length === 1 ? '' : 's'} need attention.</strong> Invalid definitions are hidden from selection until repaired or removed.</span></div>}{profiles.data?.profiles.length ? <div className="activity-list">{profiles.data.profiles.map(profile => <div className="activity-row" key={profile.id}><div><strong>{profile.name}</strong><span>{profile.definition.engine === 'naabu_nmap' ? 'Naabu full TCP → Nmap' : 'Nmap'} · revision {profile.revision}{profile.archived ? ' · archived' : ''}</span></div><span className={profile.built_in ? 'pill blue' : profile.archived ? 'pill gray' : 'pill green'}>{profile.built_in ? 'Built-in' : profile.archived ? 'Archived' : 'Managed'}</span>{canManage && !profile.built_in && <><button className="icon-button" aria-label={`Edit ${profile.name}`} onClick={() => requestOpen(profile)}><Save size={15} /></button>{profile.archived ? <button className="icon-button" aria-label={`Restore ${profile.name}`} onClick={() => requestLifecycle(profile, 'restore')}><RotateCcw size={15} /></button> : <button className="icon-button" aria-label={`Archive ${profile.name}`} onClick={() => requestLifecycle(profile, 'archive')}><Trash2 size={15} /></button>}</>}</div>)}</div> : <div className="inline-empty">No valid scanner profiles are configured.</div>}</>}
       </div>
       <div className="panel form-panel"><div className="panel-heading"><div><h2 title={editing ? `Edit ${editing.name}` : 'Create profile'}>{editing ? `Edit ${editing.name}` : 'Create profile'}</h2><p className="muted">{canManage ? 'Password confirmation is required for every mutation.' : 'Profiles are read-only for your account.'}</p></div><LockKeyhole className="muted-icon" size={18} /></div>{!canManage && <div className="notice notification-read-only" role="status"><LockKeyhole size={16} />Only administrators can create, validate, or revise scanner profiles.</div>}
         {remoteChanged && <div className="notice warning" role="status"><span>This profile changed elsewhere. Your edits are kept, and saves still use revision {baseRevision}.</span><button type="button" className="text-button" onClick={keepMyEdits}>Keep my edits</button><button type="button" className="text-button" onClick={loadTheirs}>Load theirs</button></div>}
@@ -272,6 +311,9 @@ export function ScannerProfiles() {
       onCancel={() => { setPendingLifecycle(null); setError('') }}
       error={error}
     />}
+    {discardNavigation
+      ? <ActionDialog title="Discard unsaved changes?" description="Your changes to the scanner profile are not saved. Leave this page and discard them?" confirmLabel="Discard changes" destructive onConfirm={confirmDiscard} onCancel={cancelDiscard} />
+      : replacement && <ActionDialog title="Discard unsaved changes?" description={`Your changes to the scanner profile are not saved. Discard them and ${replacement.profile ? `open “${replacement.profile.name}”` : 'start a new profile'}?`} confirmLabel="Discard changes" destructive onConfirm={() => { setReplacement(null); open(replacement.profile) }} onCancel={() => setReplacement(null)} />}
   </section>
 }
 

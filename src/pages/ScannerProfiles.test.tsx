@@ -1,6 +1,7 @@
 /** @vitest-environment jsdom */
 
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import { Link } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { APIError, archiveScannerProfile, createScannerProfile, getSession, listScannerProfiles, restoreScannerProfile, updateScannerProfile, validateScannerProfile } from '../api'
 import type { ScannerProfile } from '../api'
@@ -245,6 +246,60 @@ describe('scanner profiles', () => {
 
     expect(screen.getByLabelText('Description')).toHaveValue('saved remotely')
     expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('asks before unsaved changes are lost, but not after they were undone', async () => {
+    const other = { ...profile, id: 'profile-2', name: 'Second profile' }
+    vi.mocked(listScannerProfiles).mockResolvedValue({ profiles: [profile, other] })
+    renderWithProviders(<><ScannerProfiles /><Link to="/jobs">Leave</Link></>)
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit Managed connect' }))
+    const name = () => screen.getByLabelText('Name')
+    const dialog = () => screen.queryByRole('dialog', { name: 'Discard unsaved changes?' })
+
+    // Each way to lose the draft asks, and Cancel keeps it.
+    fireEvent.change(name(), { target: { value: 'Renamed' } })
+    for (const [leave, text] of [
+      [() => fireEvent.click(screen.getByRole('link', { name: 'Leave' })), 'Leave this page and discard them?'],
+      [() => fireEvent.click(screen.getByRole('button', { name: 'Edit Second profile' })), 'open “Second profile”?'],
+      [() => fireEvent.click(screen.getByRole('button', { name: 'New profile' })), 'start a new profile?'],
+    ] as const) {
+      leave()
+      expect(dialog()).toHaveTextContent(text)
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      expect(dialog()).not.toBeInTheDocument()
+      expect(name()).toHaveValue('Renamed')
+    }
+
+    // The same settings in another order, and a tick that was taken back, are
+    // no changes.
+    fireEvent.change(name(), { target: { value: profile.name } })
+    fireEvent.click(screen.getByRole('checkbox', { name: /^workers/ }))
+    fireEvent.click(screen.getByRole('checkbox', { name: /^workers/ }))
+    fireEvent.click(screen.getByRole('checkbox', { name: /^rate/ }))
+    fireEvent.click(screen.getByRole('checkbox', { name: /^rate/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Second profile' }))
+    expect(dialog()).not.toBeInTheDocument()
+    expect(name()).toHaveValue('Second profile')
+
+    // A changed range counts.
+    fireEvent.change(screen.getByLabelText('Maximum rate'), { target: { value: '500' } })
+    fireEvent.click(screen.getByRole('button', { name: 'New profile' }))
+    expect(dialog()).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Discard changes' }))
+    await waitFor(() => expect(name()).toHaveValue(''))
+    expect(dialog()).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Create profile' })).toBeInTheDocument()
+  })
+
+  it('does not ask after the changes were saved', async () => {
+    renderWithProviders(<><ScannerProfiles /><Link to="/jobs">Leave</Link></>)
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit Managed connect' }))
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Renamed' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save revision' }))
+    await waitFor(() => expect(screen.getByText('Scanner profile saved. Jobs keep their pinned revision until explicitly upgraded.')).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'New profile' }))
+    fireEvent.click(screen.getByRole('link', { name: 'Leave' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
   it('surfaces validation and save failures while retaining the editor', async () => {

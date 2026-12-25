@@ -243,6 +243,9 @@ Keep the profile's own value of a setting within its range. Otherwise EdgeWatch
 refuses to create or save a job with this profile until the job sets its own
 value in the full editor. The guided setup cannot set it.
 
+EdgeWatch asks before you leave the page, start a new profile, or open another
+profile with changes that are not saved.
+
 ## NSE scripts
 
 A scanner profile can run one approved NSE script with Nmap, and pass it

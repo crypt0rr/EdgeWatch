@@ -462,7 +462,9 @@ address of one /64 shares one budget, and rotating the addresses of a
 network gains nothing; IPv4 and loopback addresses are counted as they are.
 The same identity applies to the limits of the setups, activation, the
 password and TOTP confirmations, and the anonymous requests for the public
-pages and the setup status. Set the prefix to 128 to count each IPv6
+pages and the setup status. A request for the setup status with a valid session
+is not anonymous: it is neither counted nor refused, while one whose cookie names
+no valid session is both. Set the prefix to 128 to count each IPv6
 address on its own, for example when unrelated clients share one /64. Audit
 records and the untrusted-proxy notice keep the full address. EdgeWatch
 keeps these limits for an address that is not loopback, except for the shared

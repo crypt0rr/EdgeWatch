@@ -7,7 +7,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { APIError, adminStatus, getPerimeter, getPerimeterRange, getSession, incidentInboxSummary, listEvents, listIncidents, listJobs, login, logout, recordActivity, scanSlotDemand, setupStatus } from './api'
 import { formatDateTimeInTimeZone, setDisplayTimeZone } from './format'
-import { AppContent, AuthRoutes, createQueryClient, Jobs, ProtectedApp, retryQuery, retryQueryDelay, Shell, unitBreadcrumb } from './main'
+import { AppContent, AuthRoutes, createQueryClient, Jobs, ProtectedApp, retryQuery, retryQueryDelay, setupStatusRetryInterval, Shell, unitBreadcrumb } from './main'
 import { perimeterOverview, perimeterRangeDetail } from './test/perimeter-fixtures'
 import { renderWithProviders } from './test/test-utils'
 
@@ -985,6 +985,39 @@ describe('application shell', () => {
     vi.mocked(getSession).mockRejectedValueOnce(new Error('unauthenticated'))
     renderWithProviders(<AppContent />, { route: ['/'] })
     await waitFor(() => expect(screen.getByRole('heading', { name: /Sign in to EdgeWatch/ })).toBeInTheDocument())
+  })
+
+  // A busy machine renders a page slowly; wait longer for it than the default
+  // second.
+  const loaded = { timeout: 8000 }
+  it('says that requests are rate limited when the first setup status read is refused with a 429', async () => {
+    vi.mocked(setupStatus).mockRejectedValueOnce(new APIError('setup status requests are temporarily rate limited', 'rate_limited', undefined, 429, 60))
+    vi.mocked(getSession).mockRejectedValueOnce(new APIError('authentication required', 'unauthorized', undefined, 401))
+    renderWithProviders(<AppContent />, { route: ['/'] })
+    expect(await screen.findByRole('heading', { name: 'Too many requests' }, loaded)).toBeInTheDocument()
+    expect(screen.queryByText('EdgeWatch is not responding')).not.toBeInTheDocument()
+    expect(screen.queryByText('Unable to contact EdgeWatch.')).not.toBeInTheDocument()
+    vi.mocked(setupStatus).mockResolvedValueOnce({ configured: true } as never)
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByRole('heading', { name: /Sign in to EdgeWatch/ }, loaded)).toBeInTheDocument()
+  }, 20_000)
+
+  it('says that EdgeWatch is not responding when the first setup status read fails with a 503', async () => {
+    vi.mocked(setupStatus).mockRejectedValueOnce(new APIError('temporarily unavailable', 'unavailable', undefined, 503))
+    vi.mocked(getSession).mockRejectedValueOnce(new APIError('authentication required', 'unauthorized', undefined, 401))
+    renderWithProviders(<AppContent />, { route: ['/'] })
+    expect(await screen.findByRole('heading', { name: 'EdgeWatch is not responding' }, loaded)).toBeInTheDocument()
+    expect(screen.queryByText('Too many requests')).not.toBeInTheDocument()
+  }, 20_000)
+
+  it('repeats a refused setup status read after its Retry-After, and another failure after three seconds', () => {
+    const refused = (seconds?: number) => new APIError('rate limited', 'rate_limited', undefined, 429, seconds)
+    expect(setupStatusRetryInterval(refused(20))).toBe(20_000)
+    // The server's window is a minute, so a longer wait has no use.
+    expect(setupStatusRetryInterval(refused(86_400))).toBe(60_000)
+    expect(setupStatusRetryInterval(refused())).toBe(3000)
+    expect(setupStatusRetryInterval(new APIError('temporarily unavailable', 'unavailable', undefined, 503))).toBe(3000)
+    expect(setupStatusRetryInterval(new TypeError('Failed to fetch'))).toBe(3000)
   })
 
   it('returns to login after logout or an unauthorized event', async () => {

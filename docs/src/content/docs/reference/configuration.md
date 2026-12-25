@@ -170,7 +170,9 @@ Jobs are configured in the console, which enforces these limits:
 - The rate limits count an IPv6 client by its network of
   `web.ipv6_rate_limit_prefix` bits, a /64 by default, so all addresses of
   one /64 share the sign-in budget and the other per-client limits, including
-  the anonymous limits of the public pages. IPv4 and loopback addresses are
+  the anonymous limits of the public pages and of the setup status, which the
+  console reads on each load. A request for the setup status with a valid session
+  is neither counted nor refused. IPv4 and loopback addresses are
   counted as they are, and audit records keep the full address. Set
   `web.ipv6_rate_limit_prefix: 128` when unrelated clients share one /64, or
   a shorter prefix, down to 32, when one client holds a larger network.

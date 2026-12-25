@@ -251,6 +251,16 @@ Open the console by the listed name, over HTTPS.
 [The origin of the browser](/deployment/reverse-proxies/#the-origin-of-the-browser)
 has the full rules and a check with `curl`.
 
+## The console says "Too many requests"
+
+EdgeWatch answers 120 requests a minute for the setup status from one client
+address, or one IPv6 /64, when they carry no valid session. The sign-in page
+needs that status, so it opens by itself once the limit allows it, usually within
+a minute. EdgeWatch itself is running. Signed-in users are neither counted nor
+refused. When this happens often, many people share the address: a proxy that is
+not listed in `web.trusted_proxies` makes all its clients one address. See
+[Reverse proxies](/deployment/reverse-proxies/).
+
 ## A proxy in another container cannot reach the console
 
 A `502 Bad Gateway` from a proxy in another container means that the proxy gets

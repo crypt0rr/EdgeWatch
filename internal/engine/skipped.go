@@ -155,7 +155,9 @@ func sameAddressFamily(a, b string) bool {
 // names an address, any port that baseline knows to be on such an address
 // tells that the baseline saw the address, so the port may be there too.
 func (s skippedAddresses) hidesPort(baseline model.Snapshot, target, protocol string, port int, known []string) bool {
-	if !s.any() || len(s.byProtocol[normalizedProtocol(protocol)]) == 0 {
+	// Only a name with a DNS answer has skipped addresses. A job can have tens
+	// of thousands of other targets, so leave those out before the search.
+	if len(s.dns[target]) == 0 || len(s.byProtocol[normalizedProtocol(protocol)]) == 0 {
 		return false
 	}
 	addresses := slices.Clone(known)

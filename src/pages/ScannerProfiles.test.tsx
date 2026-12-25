@@ -60,6 +60,38 @@ describe('scanner profiles', () => {
     expect(screen.getByText('Scanner profile saved. Jobs keep their pinned revision until explicitly upgraded.')).toBeInTheDocument()
   })
 
+  it('names an NSE argument line that it cannot send and sends nothing', async () => {
+    renderWithProviders(<ScannerProfiles />)
+    await waitFor(() => expect(screen.getByText('Managed connect')).toBeInTheDocument())
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Banners' } })
+    fireEvent.change(screen.getByLabelText('NSE profile'), { target: { value: 'banner' } })
+    const args = screen.getByLabelText(/NSE arguments/)
+    const cases = [
+      { text: 'banner.ports=common\n\nbanner.timeout 5', message: 'NSE arguments, line 3: “banner.timeout 5” is not key=value.' },
+      { text: '=5s', message: 'NSE arguments, line 1: “=5s” is not key=value.' },
+      { text: 'banner.timeout=', message: 'NSE arguments, line 1: “banner.timeout=” is not key=value.' },
+      { text: 'banner.timeout=5s\nbanner.timeout = 9s', message: 'NSE arguments, line 2: “banner.timeout = 9s” sets banner.timeout a second time.' },
+    ]
+    for (const { text, message } of cases) {
+      fireEvent.change(args, { target: { value: text } })
+      for (const button of ['Validate & preview', 'Create profile']) {
+        // A pending or finished request would replace the message, so each
+        // click must show it again.
+        fireEvent.change(args, { target: { value: text } })
+        fireEvent.click(screen.getByRole('button', { name: button }))
+        await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(message))
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Create profile' })).toBeEnabled())
+      }
+      expect(args).toHaveValue(text)
+    }
+    expect(validateScannerProfile).not.toHaveBeenCalled()
+    expect(createScannerProfile).not.toHaveBeenCalled()
+
+    fireEvent.change(args, { target: { value: '\n banner.timeout = 5s \n\n' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create profile' }))
+    await waitFor(() => expect(createScannerProfile).toHaveBeenCalledWith(expect.objectContaining({ nse_args: { 'banner.timeout': '5s' } })))
+  })
+
   it('requires administrator confirmation for archive and surfaces conflicts', async () => {
     vi.mocked(archiveScannerProfile).mockRejectedValue(new APIError('profile changed', 'conflict'))
     renderWithProviders(<ScannerProfiles />)

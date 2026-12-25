@@ -248,6 +248,10 @@ arguments of its own:
 | `ssl-cert` | none |
 | `dns-recursion` | none |
 
+On the **Scanner profiles** page, enter one argument per line as `key=value`,
+for example `banner.timeout=5s`. The page names a line that has another form or
+that repeats a key, and sends nothing until you correct it.
+
 A script also reads the arguments of the NSE libraries and of other scripts,
 such as `newtargets`, which would let a script add scan targets that the
 target exclusions and probe budgets never see, so saving a profile refuses

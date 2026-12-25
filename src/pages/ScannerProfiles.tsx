@@ -14,6 +14,9 @@ type ScannerEditorDraft = {
   nseArgs: string
 }
 
+/** Reports what is wrong with the form itself, before anything is sent. */
+class FormError extends Error {}
+
 const defaultBounds: Record<string, { min: number; max: number }> = {
   rate: { min: 1, max: 100000 }, workers: { min: 1, max: 1024 }, retries: { min: 0, max: 10 },
   timeout_ms: { min: 100, max: 60000 }, warm_up_seconds: { min: 0, max: 60 }, address_batch_size: { min: 1, max: 256 },
@@ -41,6 +44,22 @@ function scannerEditorDraft(profile: ScannerProfile): ScannerEditorDraft {
     args: { nmap: (definition.nmap_args ?? []).join('\n'), naabu: (definition.naabu_args ?? []).join('\n'), enrichment: (definition.enrichment_args ?? []).join('\n') },
     nseArgs: Object.entries(definition.nse_args ?? {}).map(([key, value]) => `${key}=${value}`).join('\n'),
   }
+}
+
+/** Reads one key=value per line. A line that cannot be sent is an error; it is never left out. */
+function readNSEArguments(text: string): Record<string, string> {
+  const args = new Map<string, string>()
+  text.split('\n').forEach((raw, index) => {
+    const line = raw.trim()
+    if (!line) return
+    const separator = line.indexOf('=')
+    const key = line.slice(0, Math.max(separator, 0)).trim()
+    const value = line.slice(separator + 1).trim()
+    if (!key || !value) throw new FormError(`NSE arguments, line ${index + 1}: “${line}” is not key=value.`)
+    if (args.has(key)) throw new FormError(`NSE arguments, line ${index + 1}: “${line}” sets ${key} a second time.`)
+    args.set(key, value)
+  })
+  return Object.fromEntries(args)
 }
 
 function formatCommand(command: PreviewCommand) {
@@ -93,12 +112,7 @@ export function ScannerProfiles() {
 
   function payload(): ScannerProfilePayload {
     const lines = (value: string) => value.split('\n').map(item => item.trim()).filter(Boolean)
-    const structured = editor.nseArgs.split('\n').map(item => item.trim()).filter(Boolean).reduce<Record<string, string>>((out, item) => {
-      const separator = item.indexOf('=')
-      if (separator > 0) out[item.slice(0, separator).trim()] = item.slice(separator + 1).trim()
-      return out
-    }, {})
-    return { ...editor.payload, nmap_args: lines(editor.args.nmap), naabu_args: lines(editor.args.naabu), enrichment_args: lines(editor.args.enrichment), nse_args: structured, password }
+    return { ...editor.payload, nmap_args: lines(editor.args.nmap), naabu_args: lines(editor.args.naabu), enrichment_args: lines(editor.args.enrichment), nse_args: readNSEArguments(editor.nseArgs), password }
   }
 
   async function save() {
@@ -125,7 +139,7 @@ export function ScannerProfiles() {
           return
         }
       }
-      setError(err instanceof APIError ? err.message : 'The scanner profile could not be saved.')
+      setError(err instanceof APIError || err instanceof FormError ? err.message : 'The scanner profile could not be saved.')
     } finally {
       setSaving(false)
     }

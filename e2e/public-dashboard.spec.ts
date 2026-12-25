@@ -52,7 +52,7 @@ test('public status controls remain interactive and navigation leaves the page',
       const total = q ? hosts.length : 221
       return json({ hosts, pagination: { limit: 100, offset, total, has_more: offset + hosts.length < total, next_offset: offset + hosts.length < total ? offset + 100 : null } })
     }
-    if (path === '/jobs') return json({ jobs: [] })
+    if (path === '/jobs') return json({ jobs: [{ id: 'job-later', archived: false, enabled: true, revision: 1, job: { name: 'later-job', schedule: '0 * * * *', timezone: 'UTC', targets: ['198.51.100.99'], tcp: { ports: '443', mode: 'connect' } }, baseline: { status: 'complete', samples: 1 } }] })
     return json({ error: { code: 'not_found', message: `${method} ${path}` } }, 404)
   })
 
@@ -113,6 +113,16 @@ test('public status controls remain interactive and navigation leaves the page',
   await page.getByRole('button', { name: 'Save public view' }).click()
   await expect(page.locator('.save-feedback[role="status"]')).toContainText('Public view saved.')
   expect(saved).toMatchObject({ enabled: true, hosts: [{ job_id: 'job-later', address: '198.51.100.99' }] })
+
+  // The saved host is on the second inventory page; the list of selected hosts
+  // removes it without searching for its row.
+  await expect(page.getByText('Selected for publication (1)')).toBeVisible()
+  await page.getByRole('button', { name: 'Remove 198.51.100.99 of later-job' }).focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByText('Selected for publication (0)')).toBeFocused()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320)
+  await page.getByRole('button', { name: 'Save public view' }).click()
+  await expect.poll(() => saved).toMatchObject({ enabled: true, hosts: [] })
 
   const openNavigation = page.getByRole('button', { name: 'Open navigation' })
   if (await openNavigation.isVisible()) await openNavigation.click()

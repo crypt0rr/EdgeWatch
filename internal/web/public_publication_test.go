@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/crypt0rr/edgewatch/internal/config"
+	"github.com/crypt0rr/edgewatch/internal/model"
 	"github.com/crypt0rr/edgewatch/internal/store"
 	"github.com/crypt0rr/edgewatch/internal/store/storetest"
 )
@@ -228,6 +230,101 @@ func TestPublicDashboardEditorRejectsStaleSaves(t *testing.T) {
 	edited := saved(put(`{"enabled":false,"title":"Status","introduction":"edited by B","hosts":[],"updated_at":"` + reloaded.UpdatedAt + `"}`))
 	if edited.Introduction != "edited by B" || edited.Enabled || edited.UpdatedAt == reloaded.UpdatedAt {
 		t.Fatalf("save after reload = %#v", edited)
+	}
+}
+
+// Retention can remove every scan of a published host while the selection
+// remains. Such a selection must not block switching the page off, editing its
+// text, or removing another host, and only a selection that the page already
+// holds gets this.
+func TestPublicDashboardSaveKeepsASelectionWhoseScansAreGone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	server, db, admin := newUsersTestServer(t)
+	job, err := defaultTenant(db).CreateJob(ctx, config.NormalizeJob(config.Job{Name: "expired", Schedule: "0 * * * *", Timezone: "UTC", Targets: []string{"198.51.100.10", "198.51.100.11"}, TCP: &config.Protocol{Ports: "443", Mode: "syn"}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	scanned := time.Now().UTC().Add(-48 * time.Hour)
+	observed := func(address string) model.HostObservation {
+		return model.HostObservation{Address: address, Protocols: []model.ProtocolObservation{{Protocol: "tcp", ScannedPorts: "443", ScannedPortCount: 1, Ports: []model.PortObservation{{Port: 443, State: "open"}}}}}
+	}
+	saveScan := func(id string, at time.Time, addresses ...string) {
+		t.Helper()
+		scan := model.Scan{ID: id, JobID: job.ID, JobRevision: job.Revision, Job: job.Job.Name, StartedAt: at, FinishedAt: at, Status: "success"}
+		for _, address := range addresses {
+			scan.Snapshot.Hosts = append(scan.Snapshot.Hosts, observed(address))
+		}
+		if err := db.System().SaveScan(ctx, scan); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saveScan("expired-scan", scanned, "198.51.100.10", "198.51.100.11")
+	put := func(token, enabled, title string, addresses ...string) *httptest.ResponseRecorder {
+		t.Helper()
+		hosts := make([]string, 0, len(addresses))
+		for _, address := range addresses {
+			hosts = append(hosts, `{"job_id":"`+job.ID+`","address":"`+address+`"}`)
+		}
+		request := httptest.NewRequest(http.MethodPut, "/api/v1/public-dashboard", strings.NewReader(`{"enabled":`+enabled+`,"title":"`+title+`","hosts":[`+strings.Join(hosts, ",")+`],"updated_at":"`+token+`"}`))
+		request.Header.Set("Content-Type", "application/json")
+		recorder := httptest.NewRecorder()
+		server.publicDashboardRoute(recorder, request, admin, defaultTenantStore(server))
+		return recorder
+	}
+	token := func() string { return publicDashboardToken(t, server, admin) }
+	first := token()
+	if response := put(first, "true", "Status", "198.51.100.10", "198.51.100.11"); response.Code != http.StatusOK {
+		t.Fatalf("publish = %d: %s", response.Code, response.Body.String())
+	}
+	// Retention keeps the newest scan of a job, which no longer has the hosts.
+	saveScan("newest-scan", time.Now().UTC(), "198.51.100.13")
+	if _, err := db.System().Prune(ctx, time.Now().UTC().Add(-24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if scans, err := defaultTenant(db).ListScans(ctx, job.Job.Name, 10); err != nil || len(scans) != 1 || scans[0].ID != "newest-scan" {
+		t.Fatalf("retained scans = %#v, %v; want only the newest", scans, err)
+	}
+
+	for _, step := range []struct {
+		name, enabled, title string
+		addresses            []string
+	}{
+		{"change the title", "true", "New title", []string{"198.51.100.10", "198.51.100.11"}},
+		{"switch the page off", "false", "New title", []string{"198.51.100.10", "198.51.100.11"}},
+		{"switch the page on", "true", "New title", []string{"198.51.100.10", "198.51.100.11"}},
+		{"remove the other host", "true", "New title", []string{"198.51.100.10"}},
+	} {
+		if response := put(token(), step.enabled, step.title, step.addresses...); response.Code != http.StatusOK {
+			t.Fatalf("%s = %d: %s", step.name, response.Code, response.Body.String())
+		}
+		current, err := defaultTenant(db).GetPublicDashboard(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if current.Enabled != (step.enabled == "true") || current.Title != step.title || len(current.Hosts) != len(step.addresses) {
+			t.Fatalf("%s saved %#v", step.name, current)
+		}
+	}
+	// The page itself shows nothing about a host without a retained scan.
+	if page := anonymousPublicRequest(server, "198.51.100.50:1000"); page.Code != http.StatusOK || strings.Contains(page.Body.String(), "198.51.100.10") {
+		t.Fatalf("public page = %d: %s", page.Code, page.Body.String())
+	}
+
+	// A selection that the page does not hold still needs a scan, also while
+	// the page is off, and one that was removed counts as new.
+	for _, address := range []string{"198.51.100.12", "198.51.100.11"} {
+		for _, enabled := range []string{"true", "false"} {
+			response := put(token(), enabled, "New title", "198.51.100.10", address)
+			if body := decodeAPIError(t, response); response.Code != http.StatusBadRequest || body.Error.Code != "validation_failed" {
+				t.Fatalf("new selection %s with enabled=%s = %d %#v, want 400", address, enabled, response.Code, body.Error)
+			}
+		}
+	}
+	// A draft from before the removal gets the conflict, not a complaint
+	// about the host that another administrator removed.
+	if response := put(first, "true", "New title", "198.51.100.10", "198.51.100.11"); response.Code != http.StatusConflict {
+		t.Fatalf("stale draft = %d: %s, want 409", response.Code, response.Body.String())
 	}
 }
 

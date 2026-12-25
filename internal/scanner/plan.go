@@ -495,7 +495,7 @@ func (n *Nmap) ScanWorkUnit(ctx context.Context, job config.Job, unit WorkUnit, 
 		}
 	}
 	assumeAlive := job.AssumesAlive()
-	includeDownHosts := !assumeAlive
+	includeDownHosts := reportsDownHosts(unit.Protocol, pc, assumeAlive)
 	if unit.Phase == "enrichment" {
 		// Naabu has already discovered each address while finding open ports.
 		// Skip redundant Nmap host discovery and do not treat its output as

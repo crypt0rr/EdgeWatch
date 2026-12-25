@@ -85,9 +85,21 @@ export function hostHasNoRoute(host: { status_reason?: string }): boolean {
   return host.status_reason === noRouteReason
 }
 
+/** The status reason of an address on the scanner's own network that did not answer the request for its link address. */
+const noLinkResponseReason = 'no-link-response'
+
+/** Explains a complete protocol scan of an address that showed no sign of life. */
+export function completedWithoutResponseLabel(protocol: { status?: string; status_reason?: string }): string | undefined {
+  if (protocol.status !== 'unknown') return undefined
+  if (protocol.status_reason === 'scan-complete') return 'full-range scan completed with no positive ports'
+  if (protocol.status_reason === noLinkResponseReason) return 'no positive ports, because nothing answered at this address on the local network'
+  return undefined
+}
+
 /** Explains the scanner's reason for a host or protocol status. */
 export function statusReasonLabel(reason?: string): string | undefined {
   if (reason === 'scan-complete') return 'full-range scan complete'
+  if (reason === noLinkResponseReason) return 'no answer at this address on the local network'
   if (reason === noRouteReason) return 'EdgeWatch has no network route to this address'
   return reason
 }

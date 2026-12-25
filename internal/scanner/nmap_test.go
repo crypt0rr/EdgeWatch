@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net"
 	"os"
@@ -1631,8 +1632,12 @@ func TestNmapArgsHostDiscovery(t *testing.T) {
 	if countNmapVerbosity(withDiscovery) != 1 {
 		t.Fatalf("assume_alive=false args must request explicit down hosts with one -v: %v", withDiscovery)
 	}
-	if countNmapVerbosity(withAssumption) != 0 {
-		t.Fatalf("assume_alive=true must preserve the default command without -v: %v", withAssumption)
+	if countNmapVerbosity(withAssumption) != 1 {
+		t.Fatalf("a SYN scan with assume_alive=true must request hosts without a link address with one -v: %v", withAssumption)
+	}
+	protocol.Mode = "connect"
+	if args := nmapArgs(4, "tcp", protocol, "balanced", true, addresses); countNmapVerbosity(args) != 0 {
+		t.Fatalf("a connect scan with assume_alive=true must not ask for down hosts: %v", args)
 	}
 }
 
@@ -1652,7 +1657,12 @@ func TestNmapDiscoveryVerbosityAcrossProtocolsAndProfiles(t *testing.T) {
 			pc := config.Protocol{Ports: "22,53", Mode: "connect"}
 			for _, assumeAlive := range []bool{false, true} {
 				args := nmapArgs(4, protocol, pc, "balanced", assumeAlive, []string{"192.0.2.9"})
-				if got := countNmapVerbosity(args); got != map[bool]int{false: 1, true: 0}[assumeAlive] {
+				want := 1
+				if assumeAlive && protocol == "tcp" {
+					// A connect scan needs no link address of its own.
+					want = 0
+				}
+				if got := countNmapVerbosity(args); got != want {
 					t.Fatalf("assume_alive=%t verbosity count = %d, args=%v", assumeAlive, got, args)
 				}
 				if assumeAlive != slices.Contains(args, "-Pn") {
@@ -1724,6 +1734,87 @@ func TestScanUsesVerboseNmapXMLToRecordCompletedDownHostDiscovery(t *testing.T) 
 		if protocol.Status != "unreachable" || protocol.StatusReason != "no-response" || protocol.DiscoveryState != "down" {
 			t.Errorf("Nmap verbose down evidence for %s = %#v", protocol.Protocol, protocol)
 		}
+	}
+}
+
+// Nmap asks for the link address of a target on its own network before a UDP or
+// SYN scan, also with -Pn, and reports an address without an answer as down
+// when it runs with -v. That completes the scan of the address without an open
+// port. An address that Nmap leaves out, or that it calls down for another
+// reason, stays incomplete.
+func TestScanCompletesAddressesWithoutALinkResponse(t *testing.T) {
+	t.Parallel()
+	host := func(address, family, status string) string {
+		return `<host><status ` + status + `/><address addr="` + address + `" addrtype="` + family + `"/><ports><port protocol="PROTO" portid="53"><state state="open" reason="response"/></port></ports></host>`
+	}
+	down := func(address, family, reason string) string {
+		return `<host><status state="down" reason="` + reason + `"/><address addr="` + address + `" addrtype="` + family + `"/></host>`
+	}
+	report := func(hosts ...string) string {
+		return `<?xml version="1.0"?><nmaprun>` + strings.Join(hosts, "") + `<runstats><finished exit="success"/></runstats></nmaprun>`
+	}
+	const live, silent, omitted, unreachable, live6, silent6 = "192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4", "2001:db8::1", "2001:db8::2"
+	up := `state="up" reason="user-set"`
+	for _, test := range []struct {
+		name     string
+		protocol string
+		job      config.Job
+	}{
+		{"udp", "udp", config.Job{UDP: &config.Protocol{Ports: "53"}}},
+		{"syn", "tcp", config.Job{TCP: &config.Protocol{Ports: "53", Mode: "syn"}}},
+		{"syn profile", "tcp", config.Job{TCP: &config.Protocol{Ports: "53", Mode: "syn", NmapArgs: []string{config.PlaceholderPorts, config.PlaceholderStructuredOutput, config.PlaceholderAddresses}}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			nmapPath := filepath.Join(dir, "nmap")
+			v4 := report(host(live, "ipv4", up), down(silent, "ipv4", "no-response"), down(unreachable, "ipv4", "host-unreach"))
+			v6 := report(host(live6, "ipv6", up), down(silent6, "ipv6", "no-response"))
+			quiet := report(host(live, "ipv4", up))
+			script := "#!/bin/sh\nverbose=0\nout='" + v4 + "'\nfor arg in \"$@\"; do case \"$arg\" in -v) verbose=1 ;; -6) out='" + v6 + "' ;; esac; done\n[ $verbose -eq 1 ] || out='" + quiet + "'\nprintf '%s' \"$out\"\n"
+			if err := os.WriteFile(nmapPath, []byte(strings.ReplaceAll(script, "PROTO", test.protocol)), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			n := New(nmapPath)
+			if err := n.SetTargetExclusions([]string{}); err != nil {
+				t.Fatal(err)
+			}
+			n.Resolver = fakeResolver{ips: []net.IP{net.ParseIP(live), net.ParseIP(silent6)}}
+			job := test.job
+			job.Name, job.Targets, job.MaxExpandedHosts = test.name, []string{live, silent, omitted, unreachable, live6, "edge.example"}, 8
+			job = config.NormalizeJob(job)
+			if !job.AssumesAlive() {
+				t.Fatal("the job does not assume that targets are alive")
+			}
+			snapshot, err := n.Scan(context.Background(), job)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := map[string][2]string{
+				live:        {"up", "user-set"},
+				live6:       {"up", "user-set"},
+				silent:      {"unknown", model.StatusReasonNoLinkResponse},
+				silent6:     {"unknown", model.StatusReasonNoLinkResponse},
+				omitted:     {"unreachable", "nmap-omitted"},
+				unreachable: {"unreachable", "host-unreach"},
+			}
+			if len(snapshot.Hosts) != len(want) {
+				t.Fatalf("hosts = %#v, want %d", snapshot.Hosts, len(want))
+			}
+			for _, observed := range snapshot.Hosts {
+				expected := want[observed.Address]
+				if observed.Status != expected[0] || observed.StatusReason != expected[1] || len(observed.Protocols) != 1 || observed.Protocols[0].Status != expected[0] || observed.Protocols[0].StatusReason != expected[1] || observed.Protocols[0].DiscoveryState != "" {
+					t.Errorf("%s = %s/%s %#v, want %v and no discovery state", observed.Address, observed.Status, observed.StatusReason, observed.Protocols, expected)
+				}
+			}
+			ports := map[string]int{}
+			for _, unit := range snapshot.Units {
+				ports[unit.Target] = len(unit.Ports)
+			}
+			if want := map[string]int{live: 1, silent: 0, live6: 1, "edge.example": 1}; !maps.Equal(ports, want) {
+				t.Errorf("open ports by target = %v, want %v and no unit for an incomplete address", ports, want)
+			}
+		})
 	}
 }
 

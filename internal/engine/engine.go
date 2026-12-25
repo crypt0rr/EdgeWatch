@@ -63,6 +63,7 @@ func (e *Engine) FinalizeManagedScanWithOptions(ctx context.Context, jobID strin
 		// budget skip is reported again.
 		state.BudgetSkipAlertKey = ""
 		if current.Status == "success" {
+			confirmPartialLookups(state, &current.Snapshot)
 			MarkIncompleteScan(current)
 		}
 		if current.Status == "success" || current.Status == "incomplete" {
@@ -141,6 +142,7 @@ func processSuccessWithChangesAndReminders(state *model.JobState, job config.Job
 
 func processSuccessWithReminderSettings(state *model.JobState, job config.Job, scan model.Scan, reminderSettings store.IncidentReminderSettings) ([]model.Event, []model.Change, error) {
 	completeHostDiscoveryStates(&scan.Snapshot)
+	confirmPartialLookups(state, &scan.Snapshot)
 	// A partial or explicitly incomplete result may be retained for diagnosis,
 	// but it must never trigger a recurring reminder.
 	remindersEnabled := reminderSettings.Enabled && scan.Status == "success"
@@ -591,7 +593,7 @@ func positivePortCount(snapshot model.Snapshot) int {
 }
 
 func snapshotHasUnreachableHost(snapshot model.Snapshot) bool {
-	return len(snapshot.TargetFailures) > 0 || len(incompleteHostAddresses(snapshot)) > 0
+	return slices.ContainsFunc(snapshot.TargetFailures, leavesTargetIncomplete) || len(incompleteHostAddresses(snapshot)) > 0
 }
 
 func incompleteScanError(snapshot model.Snapshot) string {
@@ -612,7 +614,7 @@ func incompleteScanError(snapshot model.Snapshot) string {
 		}
 	}
 	for _, failure := range snapshot.TargetFailures {
-		if target := strings.TrimSpace(failure.Target); target != "" {
+		if target := strings.TrimSpace(failure.Target); target != "" && leavesTargetIncomplete(failure) {
 			addresses = append(addresses, target)
 		}
 	}
@@ -639,14 +641,6 @@ func addressPreview(addresses []string) string {
 }
 
 type incompleteCoverage map[string]map[string]struct{}
-
-// scanCompleteCoverageReason is emitted by the Naabu full-range discovery
-// phase when every port was examined but no positive JSONL records were
-// produced. The host remains unknown for display, but this reason means the
-// scan covered its configured scope and must not be treated as a partial
-// result. Other unknown observations (for example unknown/no-response from a
-// failed or legacy scan) remain conservatively incomplete.
-const scanCompleteCoverageReason = "scan-complete"
 
 type protocolCoverageStatus struct {
 	status          string
@@ -720,7 +714,7 @@ func incompleteProtocolCoverage(snapshot model.Snapshot) incompleteCoverage {
 			// the address as healthy later. A blank status is retained only until
 			// explicit evidence for the same protocol is available.
 			existing := statuses[name]
-			if incomplete || existing.status == "" || (existing.status == "unknown" && strings.EqualFold(existing.reason, scanCompleteCoverageReason) && status == "up") {
+			if incomplete || existing.status == "" || (model.CompleteWithoutResponse(existing.status, existing.reason) && status == "up") {
 				statuses[name] = observed
 			}
 			if incomplete {
@@ -768,7 +762,7 @@ func isIncompleteCoverageStatus(status string) bool {
 }
 
 func isIncompleteCoverageObservation(status, reason string) bool {
-	if strings.EqualFold(strings.TrimSpace(status), "unknown") && strings.EqualFold(strings.TrimSpace(reason), scanCompleteCoverageReason) {
+	if model.CompleteWithoutResponse(status, reason) {
 		return false
 	}
 	return isIncompleteCoverageStatus(status)
@@ -1052,7 +1046,7 @@ func incompleteTargets(baseline *model.Snapshot, current model.Snapshot, coverag
 			}
 		}
 		for _, failure := range snapshot.TargetFailures {
-			if strings.TrimSpace(failure.Target) == "" {
+			if strings.TrimSpace(failure.Target) == "" || !leavesTargetIncomplete(failure) {
 				continue
 			}
 			protectedTargets[failure.Target] = struct{}{}

@@ -32,6 +32,18 @@ data, but they do not independently create incidents. Each Naabu invocation
 scans addresses of one family, IPv4 or IPv6, so the profile's rate bounds all
 of its probes; Naabu paces SYN probes of the two families separately.
 
+On a network that the EdgeWatch host is connected to, prefer connect discovery.
+There, Naabu SYN discovery falls far below its rate when three or more
+addresses are unused: the probes to an address that does not answer the request
+for its link address wait in a queue of the kernel, and Naabu waits with them.
+In a measurement with a rate of 1,000 probes per second, 20,000 probes took
+22 seconds without unused addresses and 83 seconds with seven of them, and a
+higher rate did not help. A large job can then reach its timeout. If you need SYN
+discovery on such a network, a smaller queue avoids the wait: with
+`net.ipv4.neigh.<interface>.unres_qlen_bytes=8192` as a `sysctl` setting of the
+network interface, the same scan took 22 seconds. EdgeWatch uses the host's
+network in the bundled Compose file, so it is a setting of the Docker host.
+
 Naabu reports open ports only, so Nmap also confirms every TCP port the job
 still tracks: baseline ports and the ports of open incidents, pending changes,
 and suppressed changes. It checks them on every address the target resolves
@@ -54,6 +66,15 @@ that combines it with `assume_alive: false` when the job is saved. Naabu SYN
 discovery accepts `assume_alive: false`, but still runs without host
 discovery and only leaves silent addresses incomplete. For host-state
 tracking, use **Nmap only**.
+
+`assume_alive` does not stop one kind of request. For an address on a network
+that the EdgeWatch host is connected to, a UDP or SYN scan first asks for the
+link address (ARP or IPv6 neighbor discovery), also with `-Pn`. In a UDP or
+Nmap-only SYN scan, an address that does not answer counts as scanned without
+open ports, as it does in a connect scan. Its host details show **no answer at
+this address on the local network**, and switching a host off reports the ports
+that it had open. When Nmap confirms Naabu discoveries with a SYN scan, such an
+address stays incomplete instead, because Naabu has just seen an open port on it.
 
 Repeated Naabu results are
 counted once. One Naabu invocation keeps at most 131,070 distinct open ports,

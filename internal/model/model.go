@@ -39,6 +39,33 @@ type Unit struct {
 // "no-route" is the answer of a router on the way to the address.
 const StatusReasonNoRoute = "no-local-route"
 
+const (
+	// StatusReasonScanComplete is the status reason of an unknown address
+	// whose configured ports Naabu examined without finding an open one.
+	StatusReasonScanComplete = "scan-complete"
+	// StatusReasonNoLinkResponse is the status reason of an unknown address on
+	// a network of the EdgeWatch host that did not answer the request for its
+	// link address (ARP or IPv6 neighbor discovery). Nmap sends that request
+	// before a UDP or SYN scan, also when the job assumes that targets are
+	// alive, and nothing can be open on an address that does not answer it.
+	StatusReasonNoLinkResponse = "no-link-response"
+)
+
+// CompleteWithoutResponse reports whether an observation with this status and
+// reason covers its whole scope although the address showed no sign of life.
+// Every other unknown observation leaves the scope incomplete.
+func CompleteWithoutResponse(status, reason string) bool {
+	if !strings.EqualFold(strings.TrimSpace(status), "unknown") {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(reason)) {
+	case StatusReasonScanComplete, StatusReasonNoLinkResponse:
+		return true
+	default:
+		return false
+	}
+}
+
 // HostObservation is the technical, per-effective-address evidence captured
 // from one or more protocol scans. Units remain the compact logical view used
 // by the baseline/change engine; observations deliberately do not participate
@@ -149,6 +176,13 @@ type HostState struct {
 	Address string `json:"address"`
 	State   string `json:"state"`
 }
+
+// TargetFailurePartialLookup is the reason of a DNS target whose lookup failed
+// for one address family while it returned addresses of the other. The scan
+// covers the returned addresses. It is incomplete only when the job already
+// knows an address of the missing family, because a name can lack that family
+// for good while its name server fails the query instead of saying so.
+const TargetFailurePartialLookup = "partial-lookup"
 
 // TargetCoverageFailure records a configured target that could not be fully
 // resolved before scanning. It is diagnostic/incomplete-coverage metadata,

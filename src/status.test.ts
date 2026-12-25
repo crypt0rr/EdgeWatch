@@ -67,6 +67,7 @@ describe('shared status presentation', () => {
 
     expect(statusReasonLabel('no-local-route')).toBe('EdgeWatch has no network route to this address')
     expect(statusReasonLabel('scan-complete')).toBe('full-range scan complete')
+    expect(statusReasonLabel('no-link-response')).toBe('no answer at this address on the local network')
     expect(statusReasonLabel('nmap-host-timeout')).toBe('nmap-host-timeout')
     expect(statusReasonLabel()).toBeUndefined()
   })

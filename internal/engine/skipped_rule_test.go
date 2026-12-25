@@ -651,11 +651,31 @@ func (j *routedJob) state() model.JobState {
 	return state
 }
 
+func (j *routedJob) accept(key string) {
+	j.t.Helper()
+	if _, err := defaultTenant(j.db).AcceptIncidentWithAudit(context.Background(), j.record.ID, j.record.Job.Name, key, store.AuditEntry{Action: "incident.accepted", Detail: key}); err != nil {
+		j.t.Fatal(err)
+	}
+}
+
 func (j *routedJob) suppress(key string) {
 	j.t.Helper()
 	if _, err := defaultTenant(j.db).SuppressIncidentWithAudit(context.Background(), j.record.ID, j.record.Job.Name, key, store.AuditEntry{Action: "incident.suppressed", Detail: key}); err != nil {
 		j.t.Fatal(err)
 	}
+}
+
+// baselineAddresses returns the addresses that the baseline has for a port.
+func (j *routedJob) baselineAddresses(port int) []string {
+	j.t.Helper()
+	for _, unit := range j.state().Baseline.Units {
+		for _, state := range unit.Ports {
+			if state.Port == port {
+				return state.Evidence
+			}
+		}
+	}
+	return nil
 }
 
 // with443 has port 22 on its addresses, and port 443 on its own if any.
@@ -664,6 +684,110 @@ func with443(on22, on443 []string) exposure {
 		return exposure{22: on22}
 	}
 	return exposure{22: on22, 443: on443}
+}
+
+// A port that is accepted while the host has no route to an address of the
+// name is compared on each address from then on.
+func TestAcceptedPortIsComparedWhileAnAddressIsSkipped(t *testing.T) {
+	t.Parallel()
+	v4, second, v6 := []string{dualStackV4}, []string{dualStackSecondV4}, []string{dualStackV6}
+	onAddress := func(address string) []string { return []string{portAddressChangeKey(443, address)} }
+	open443 := []string{portKey(443)}
+
+	t.Run("two IPv4 addresses and one IPv6 address", func(t *testing.T) {
+		t.Parallel()
+		addresses := []string{dualStackV4, dualStackSecondV4, dualStackV6}
+		routed := func(on []string) model.Snapshot {
+			return nameSnapshot(addresses, with443(bothAddresses, on))
+		}
+		lost := func(on []string) model.Snapshot { return withoutRoute(routed(on), dualStackV6) }
+		job := newRoutedJob(t)
+		job.scan(routed(nil))
+		job.expect("443 opens", lost(v4), open443, nil)
+		job.accept(portKey(443))
+		if got := job.baselineAddresses(443); !slices.Equal(got, v4) {
+			t.Fatalf("accepted port has the addresses %q", got)
+		}
+		job.expect("nothing changes", lost(v4), nil, nil)
+		job.expect("443 opens on the second address", lost(slices.Concat(v4, second)), onAddress(dualStackSecondV4), nil)
+		job.expect("443 closes on the accepted address", lost(second), onAddress(dualStackV4), nil)
+		job.expect("the route is back", routed(slices.Concat(second, v6)), onAddress(dualStackV6), nil)
+		if got := job.baselineAddresses(443); !slices.Equal(got, v4) {
+			t.Fatalf("a scan changed the addresses of the accepted port to %q", got)
+		}
+	})
+
+	routed := func(on []string) model.Snapshot { return dualStackSnapshot(with443(bothAddresses, on)) }
+	lost := func(on []string) model.Snapshot { return withoutRoute(routed(on), dualStackV6) }
+
+	t.Run("one IPv4 and one IPv6 address", func(t *testing.T) {
+		t.Parallel()
+		job := newRoutedJob(t)
+		job.scan(routed(nil))
+		job.expect("443 opens", lost(v4), open443, nil)
+		job.accept(portKey(443))
+		if got := job.baselineAddresses(443); !slices.Equal(got, v4) {
+			t.Fatalf("accepted port has the addresses %q", got)
+		}
+		job.expect("443 closes", lost(nil), open443, nil)
+		job.expect("443 opens again", lost(v4), nil, open443)
+		job.expect("the route is back", routed(bothAddresses), onAddress(dualStackV6), nil)
+	})
+
+	t.Run("the skipped address exposed the port too", func(t *testing.T) {
+		t.Parallel()
+		job := newRoutedJob(t)
+		job.scan(routed(nil))
+		job.expect("443 opens", routed(bothAddresses), open443, nil)
+		job.expect("the route is lost", lost(bothAddresses), nil, nil)
+		job.accept(portKey(443))
+		if got := job.baselineAddresses(443); !slices.Equal(got, bothAddresses) {
+			t.Fatalf("accepted port has the addresses %q", got)
+		}
+		job.expect("443 closes on IPv4", lost(v6), onAddress(dualStackV4), nil)
+		job.expect("the route is back", routed(v6), nil, nil)
+	})
+
+	// 192.0.2.11 joins the name, and 443 opens on both of its addresses.
+	const joined = "dns|" + dualStackTarget + "|" + dualStackSecondV4
+	for _, test := range []struct {
+		name  string
+		order []string
+	}{
+		{"a port on an address that joined the name is accepted first", []string{portKey(443), joined}},
+		{"an address that joined the name is accepted first", []string{joined, portKey(443)}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			job := newRoutedJob(t)
+			job.scan(nameSnapshot(v4, exposure{22: v4}))
+			both := slices.Concat(v4, second)
+			now := nameSnapshot(both, exposure{22: v4, 443: both})
+			job.expect("an address joins and 443 opens", now, []string{joined, portKey(443)}, nil)
+			for _, key := range test.order {
+				job.accept(key)
+			}
+			if got := job.baselineAddresses(443); !slices.Equal(got, both) {
+				t.Fatalf("accepted port has the addresses %q", got)
+			}
+			job.expect("nothing changes", now, nil, nil)
+			job.expect("443 closes on the address that joined", nameSnapshot(both, exposure{22: v4, 443: v4}), onAddress(dualStackSecondV4), nil)
+		})
+	}
+
+	t.Run("a port that moved is accepted per address", func(t *testing.T) {
+		t.Parallel()
+		job := newRoutedJob(t)
+		job.scan(routed(v4))
+		job.expect("443 moves to IPv6", routed(v6), slices.Concat(onAddress(dualStackV4), onAddress(dualStackV6)), nil)
+		job.accept(portAddressChangeKey(443, dualStackV4))
+		job.accept(portAddressChangeKey(443, dualStackV6))
+		if got := job.baselineAddresses(443); !slices.Equal(got, v6) {
+			t.Fatalf("accepted port has the addresses %q", got)
+		}
+		job.expect("the route is lost", lost(v6), nil, nil)
+		job.expect("the route is back", routed(v6), nil, nil)
+	})
 }
 
 // A suppressed finding keeps its addresses, so that a scan that skips one of

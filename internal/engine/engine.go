@@ -1830,9 +1830,9 @@ func unseenPorts(expected, observed model.Unit, skipped skippedAddresses) []mode
 }
 
 // learnMissingPortEvidence records which addresses expose a positive baseline
-// port of a DNS target when the baseline does not say. An incident names only
-// the logical target, so a port accepted from one has no address evidence,
-// and neither has a port of a baseline recorded before ports carried it.
+// port of a DNS target when the baseline does not say. That is so for a port
+// of a baseline recorded before ports carried their addresses, and for a port
+// accepted from an incident that had none.
 // Such a port's addresses are unknown rather than changed: this complete scan
 // supplies them, limited to addresses in both DNS answers, so that later
 // scans can compare them. A unit with an address whose host discovery

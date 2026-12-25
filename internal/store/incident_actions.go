@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -75,13 +76,14 @@ func (ts *TenantStore) AcceptIncidentWithExpectedOutboxAndAudit(ctx context.Cont
 		}
 		hostIndex := buildAcceptedHostAddressIndex(state.Baseline)
 		addedPorts := make(map[string]bool, len(accepted))
-		for _, acceptedChange := range accepted {
+		for index, acceptedChange := range accepted {
 			if acceptedChange.Kind == "port" && !baselineHasPort(state.Baseline, acceptedChange) {
 				addedPorts[fingerprintCandidateKey(acceptedChange)] = true
 			}
 			if err := applyAcceptedChangeWithHostIndex(state.Baseline, acceptedChange, hostIndex); err != nil {
 				return nil, err
 			}
+			recordAcceptedPortAddresses(state.Baseline, acceptedChange, state.Incidents[acceptedKeys[index]].Addresses)
 		}
 		// Accepting a port's closure on one address of a DNS target recomputes
 		// the port's expected service from the addresses that still expose it.
@@ -626,6 +628,32 @@ func acceptPortChangeWithIndex(snapshot *model.Snapshot, change model.Change, ho
 	return nil
 }
 
+// recordAcceptedPortAddresses gives an accepted port of a DNS target the
+// addresses that its incident recorded, when the baseline has none for it. The
+// next scans compare the port on each of them, also while an address of the
+// name has no network route and no scan can supply all its addresses.
+//
+// An address that is not in the baseline's DNS answer is recorded too, because
+// the user accepted the port on it. Its ports are compared once that DNS change
+// is accepted, and the port must not be reported as new there.
+func recordAcceptedPortAddresses(snapshot *model.Snapshot, change model.Change, addresses []string) {
+	unitIndex := findUnit(snapshot, change.Target, change.Protocol)
+	if change.Kind != "port" || !positiveAcceptedPortState(change.New) || len(addresses) == 0 || unitIndex < 0 {
+		return
+	}
+	for i := range snapshot.Units[unitIndex].Ports {
+		port := &snapshot.Units[unitIndex].Ports[i]
+		if port.Port != change.Port || len(port.Evidence) > 0 {
+			continue
+		}
+		for _, address := range addresses {
+			port.Evidence = append(port.Evidence, normalizedAcceptedTarget(address))
+		}
+		slices.Sort(port.Evidence)
+		return
+	}
+}
+
 // acceptPortAddressChange records that a port of a DNS target is now, or is
 // no longer, exposed on one of the target's resolved addresses. The logical
 // port stays in the baseline. Its address evidence changes, the expected host
@@ -659,7 +687,7 @@ func acceptPortAddressChange(snapshot *model.Snapshot, change model.Change) erro
 		return fmt.Errorf("%w: baseline port is missing", ErrUnsupportedIncidentChange)
 	}
 	port := &snapshot.Units[unitIndex].Ports[portIndex]
-	if len(port.Evidence) == 0 {
+	if len(port.Evidence) == 0 && !opened {
 		// The port's addresses are unknown, and the next complete scan records
 		// them. There is no expectation to change.
 		return nil

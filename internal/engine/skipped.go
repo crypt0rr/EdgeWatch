@@ -28,7 +28,9 @@ import (
 //   - an open finding that the scan still sees on another address goes on as it
 //     was, and keeps the skipped address (continuedFindings,
 //     withSkippedAddresses). Only a scan that saw a finding confirms it, and
-//     only one that saw it gone ends it.
+//     only one that saw it gone ends it;
+//   - an accepted port keeps the addresses of its finding, so that the baseline
+//     knows them too. The store does that.
 //
 // An address without a route that a job lists itself, and a name without any
 // address that has a route, are incomplete coverage instead.

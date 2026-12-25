@@ -81,9 +81,10 @@ test.describe('load and save error recovery (#982)', () => {
   test('the startup connection screen retries automatically when service status returns', async ({ page }) => {
     await mockConsole(page)
     let statusRequests = 0
+    let available = false
     await page.route('**/api/v1/setup/status', async route => {
       statusRequests += 1
-      if (statusRequests === 1) {
+      if (!available) {
         await route.fulfill({ status: 503, json: { error: { code: 'unavailable', message: 'temporarily unavailable' } } })
         return
       }
@@ -93,7 +94,8 @@ test.describe('load and save error recovery (#982)', () => {
     await page.goto('/login')
     await expect(page.getByRole('heading', { name: 'EdgeWatch is not responding' })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Reload status' })).toBeVisible()
-    await expect(page.getByRole('heading', { name: 'Good day, administrator' })).toBeVisible({ timeout: 10_000 })
+    available = true
+    await expect(page.getByRole('heading', { name: 'Good day, administrator' })).toBeVisible({ timeout: 20_000 })
     expect(statusRequests).toBeGreaterThanOrEqual(2)
   })
 

@@ -3,7 +3,7 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { useQueryClient } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { useLocation } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { APIError, acceptIncident, getSession, listIncidents, listJobs, suppressIncident, updateIncidentReview } from '../api'
 import type { IncidentInboxItem, IncidentInboxPage, IncidentReview } from '../generated/api-types'
 import { formatDateTime, setDisplayTimeZone } from '../format'
@@ -389,6 +389,92 @@ describe('shared review workflow', () => {
     expect(note).toHaveValue('My draft')
     fireEvent.click(within(panel).getByRole('button', { name: 'Save review' }))
     await waitFor(() => expect(updateIncidentReview).toHaveBeenLastCalledWith('job-1', expect.objectContaining({ expected_revision: 2, note: 'My draft' })))
+  })
+})
+
+describe('leaving the inbox with an unsaved review', () => {
+  const second: IncidentInboxItem = { ...item, occurrence_token: 'occurrence-2', job: 'Staging', incident: { ...item.incident, change: { ...item.incident.change, key: 'port|192.0.2.10|tcp|22', port: 22 } } }
+  const dialog = () => screen.queryByRole('dialog', { name: 'Discard unsaved changes?' })
+  async function openInbox(rows: IncidentInboxItem[] = [item]) {
+    vi.mocked(listIncidents).mockResolvedValue(page(rows) as never)
+    renderWithProviders(<><Incidents /><nav><Link to="/jobs">Jobs</Link><Link to="/incidents">Incidents</Link></nav><LocationOutput /></>, { route: ['/incidents?view=all_active'] })
+    await waitForInbox()
+    openFirstEvidence()
+    return within(await screen.findByRole('complementary', { name: 'Evidence and review' }))
+  }
+  function typeNote(panel: ReturnType<typeof within>, value: string) {
+    fireEvent.change(panel.getByRole('textbox', { name: 'Shared reviewer note' }), { target: { value } })
+  }
+
+  it('asks before a changed review is lost, keeps it on cancel, and leaves on confirmation', async () => {
+    const panel = await openInbox()
+    typeNote(panel, 'Seen on the test host')
+    fireEvent.click(screen.getByRole('link', { name: 'Jobs' }))
+    expect(dialog()).toHaveTextContent('The review of an incident has changes that are not saved.')
+    expect(screen.getByTestId('location')).toHaveTextContent('/incidents')
+    fireEvent.click(within(dialog()!).getByRole('button', { name: 'Cancel' }))
+    expect(dialog()).not.toBeInTheDocument()
+    expect(panel.getByRole('textbox', { name: 'Shared reviewer note' })).toHaveValue('Seen on the test host')
+
+    fireEvent.click(screen.getByRole('link', { name: 'Jobs' }))
+    await act(async () => { fireEvent.click(within(dialog()!).getByRole('button', { name: 'Discard changes' })) })
+    expect(screen.getByTestId('location')).toHaveTextContent('/jobs')
+  })
+
+  it('does not ask without a change, after an undone change, or inside the inbox', async () => {
+    const panel = await openInbox()
+    typeNote(panel, 'x')
+    fireEvent.change(panel.getByRole('combobox', { name: 'Review status' }), { target: { value: 'investigating' } })
+    fireEvent.click(screen.getByRole('link', { name: 'Incidents' }))
+    expect(dialog()).not.toBeInTheDocument()
+    await waitFor(() => expect(locationSearch().get('view')).toBe('needs_review'))
+
+    await waitForInbox()
+    openFirstEvidence()
+    const reopened = within(await screen.findByRole('complementary', { name: 'Evidence and review' }))
+    expect(reopened.getByRole('textbox', { name: 'Shared reviewer note' })).toHaveValue('x')
+    typeNote(reopened, '')
+    fireEvent.change(reopened.getByRole('combobox', { name: 'Review status' }), { target: { value: 'needs_review' } })
+    fireEvent.click(screen.getByRole('link', { name: 'Jobs' }))
+    expect(dialog()).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/jobs'))
+  })
+
+  it('counts the reviews of other incidents that are kept in the background', async () => {
+    const panel = await openInbox([item, second])
+    typeNote(panel, 'First')
+    fireEvent.click(screen.getAllByRole('button', { name: 'Review evidence' })[1])
+    await screen.findByRole('form', { name: 'Review Staging incident' })
+    typeNote(within(screen.getByRole('complementary', { name: 'Evidence and review' })), 'Second')
+    fireEvent.click(screen.getByRole('link', { name: 'Jobs' }))
+    expect(dialog()).toHaveTextContent('The reviews of 2 incidents have changes that are not saved.')
+  })
+
+  it('stays on the page while a review is being saved and asks nothing after it', async () => {
+    let finishSave!: (value: IncidentReview) => void
+    vi.mocked(updateIncidentReview).mockReturnValueOnce(new Promise(resolve => { finishSave = resolve }) as never)
+    const panel = await openInbox()
+    typeNote(panel, 'Saved note')
+    fireEvent.click(panel.getByRole('button', { name: 'Save review' }))
+    fireEvent.click(screen.getByRole('link', { name: 'Jobs' }))
+    expect(dialog()).not.toBeInTheDocument()
+    expect(screen.getByTestId('location')).toHaveTextContent('/incidents')
+
+    await act(async () => { finishSave({ ...review, note: 'Saved note', revision: 1 }) })
+    await panel.findByText(/Review saved/)
+    fireEvent.click(screen.getByRole('link', { name: 'Jobs' }))
+    expect(dialog()).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/jobs'))
+  })
+
+  it('asks nothing after an unchanged review could not be saved', async () => {
+    vi.mocked(updateIncidentReview).mockRejectedValueOnce(new Error('service unavailable'))
+    const panel = await openInbox()
+    fireEvent.click(panel.getByRole('button', { name: 'Save review' }))
+    await panel.findByText('service unavailable')
+    fireEvent.click(screen.getByRole('link', { name: 'Jobs' }))
+    expect(dialog()).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/jobs'))
   })
 })
 

@@ -412,7 +412,8 @@ evidence disappear from the interface immediately; retained data is erased in
 bounded, restart-safe background batches, with deliveries removed before their
 window history. The security audit record is retained. This action is
 irreversible and does not delete history belonging to other jobs, even when
-they monitor the same IP address.
+they monitor the same IP address. The database file shrinks later, not at once;
+see [Free space in the database file](/operations/backup-recovery/#free-space-in-the-database-file).
 
 From **Incidents**, administrators and operators can:
 

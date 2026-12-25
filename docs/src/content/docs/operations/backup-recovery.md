@@ -98,13 +98,68 @@ A restore, and its dry run, still validate a staged copy of the backup before
 anything is replaced, so a backup that `verify --from` accepted is checked
 again when it is restored.
 
-`edgewatch verify` also reports the database's `auto_vacuum` mode. A
-database created by v0.18.31 or later has `incremental` and returns the pages
-it frees to the filesystem; an older one has `none` and keeps them in the
-file, with the rows they held, until SQLite reuses them. A backup made with
-the backup command holds no free pages, but a raw copy of `./data` holds the
-entire database file. Deleting a business unit leaves no free page with the
+## Free space in the database file
+
+When history is deleted, SQLite keeps its space inside the database file as
+free pages and uses them again for new scans. The file therefore does not
+shrink at once after you delete a job or shorten `retention`. What happens to
+the free pages depends on the database's `auto_vacuum` mode, which
+`edgewatch verify` reports:
+
+- `incremental`, in a database created by v0.18.31 or later: the daily cleanup
+  gives free pages back to the filesystem while more than 10% of the file, and
+  more than about 4 MB, is free. The rest stays in the file for the next
+  scans.
+- `none`, in an older database: the free pages stay in the file until SQLite
+  uses them again.
+
+The cleanup runs when the daemon starts and then every 24 hours. It gives
+space back in small steps with pauses, so that scans and the console keep
+working, and stops after five minutes; the next cleanup continues.
+
+SQLite searches its list of free pages for each page that it gives back, so
+the cleanup is slower the more pages are free. About 1 GB of free pages usually
+goes back within a few days. With 4 GB free, one cleanup gives back only about
+10 to 200 MB, depending on the load of the host and on where the free pages are
+in the file, so several gigabytes can take weeks or months. To shrink such a
+file, [restore a fresh backup](#get-a-compact-file-at-once) instead.
+
+Two more things delay the cleanup:
+
+- It gives space back before it deletes expired history, because the next scans
+  can use the space of that history. After you shorten `retention`, the file
+  starts to shrink one day later.
+- A running backup keeps the file at its size. The cleanup waits for the
+  backup, within its five minutes.
+
+The daemon logs `free database space returned` with the number of `bytes`, the
+`free_pages` that are left, and `deferred=true` when the next cleanup has to
+continue.
+
+A raw copy of `./data` holds the entire database file, with its free pages and
+the rows they held. Deleting a business unit leaves no free page with the
 unit's rows in either mode.
+
+### Get a compact file at once
+
+A backup made with the backup command holds no free pages, so restoring a fresh
+one gives a compact file, in either mode. Stop the service before you take this
+backup, because the restore drops everything that is stored later. The backup
+command then needs `docker compose run`, since `exec` works only while the
+service runs:
+
+```console
+docker compose stop edgewatch
+docker compose run --rm --no-deps -T edgewatch backup \
+  --config /etc/edgewatch/config.yaml \
+  --out /var/lib/edgewatch/backups/edgewatch-compact.db \
+  --output json
+```
+
+Then [restore this backup](#restore-a-backup) and start the service again. A
+restore also signs everyone out and holds back pending notifications by
+default, and it needs disk space for the backup and one more copy of it. The
+`auto_vacuum` mode stays the same.
 
 ## Scheduled backups
 

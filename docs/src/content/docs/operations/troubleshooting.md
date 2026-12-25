@@ -369,3 +369,11 @@ rollback-journal database, SQLite may leave a hot `-journal` file. The next
 daemon start rolls back that incomplete transaction before checking the daemon
 lease; it still refuses startup if the lease is live or malformed. The
 read-only `edgewatch verify` command does not recover the live database.
+
+## The database file stays large
+
+The file does not shrink at once after you delete a job or shorten
+`retention`. SQLite keeps the space inside the file and uses it again, and the
+daily cleanup gives back what is too much. See
+[Free space in the database file](/operations/backup-recovery/#free-space-in-the-database-file)
+for how long that takes, and for the way to get a compact file at once.

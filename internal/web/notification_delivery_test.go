@@ -183,7 +183,11 @@ func TestDestinationTestNamesTheFailure(t *testing.T) {
 	}
 	seen := map[string]string{}
 	for _, class := range store.DeliveryFailureClasses() {
-		got := message(&store.DeliveryFailure{Err: store.ErrDeliveryProvider, Class: class})
+		sentinel := store.ErrDeliveryProvider
+		if class == store.DeliveryClassRecipients {
+			sentinel = store.ErrDeliveryPartial
+		}
+		got := message(&store.DeliveryFailure{Err: sentinel, Class: class})
 		if class == store.DeliveryClassProvider {
 			if got != general {
 				t.Errorf("a failure without a known reason = %q", got)

@@ -378,7 +378,11 @@ every HTTP provider to a server that does not stop answering.
 Shoutrrr's SMTP service offers no way to limit what it reads. `sendMail` in
 `internal/notify/mail.go` therefore has its own session, with the settings that
 Shoutrrr reads from the URL, on a connection that has the limit.
-`TestMailMatchesShoutrrrService` compares what both send.
+`TestMailMatchesShoutrrrService` compares what both send. Shoutrrr's service
+also stops at the first recipient that the server refuses. `sendMail` goes on
+with the others, and with a new session when the server ends one. A send that
+reached some recipients is `store.ErrDeliveryPartial`: the delivery is recorded
+as sent, and the destination's health keeps the failure.
 
 `Notifier.deliverDue` claims one delivery for each free worker, and
 `deliveryTurns` in `internal/notify/turns.go` chooses it from the oldest due

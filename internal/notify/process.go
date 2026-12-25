@@ -87,6 +87,9 @@ const (
 	childExitRateLimited = 18
 	childExitServerError = 19
 	childExitRedirect    = 20
+	// childExitRecipients reports a message that reached some of its
+	// recipients, so the daemon does not send it again.
+	childExitRecipients = 21
 )
 
 var childExitCodes = map[string]int{
@@ -100,6 +103,7 @@ var childExitCodes = map[string]int{
 	store.DeliveryClassRateLimited: childExitRateLimited,
 	store.DeliveryClassServerError: childExitServerError,
 	store.DeliveryClassRedirect:    childExitRedirect,
+	store.DeliveryClassRecipients:  childExitRecipients,
 }
 
 // ChildExitError is the error of a failed send in the notification child.
@@ -141,8 +145,11 @@ func childFailure(code int) error {
 
 // failureOfClass is the redacted failure of a class.
 func failureOfClass(class string) error {
-	if class == store.DeliveryClassTimeout {
+	switch class {
+	case store.DeliveryClassTimeout:
 		return providerTimeoutFailure()
+	case store.DeliveryClassRecipients:
+		return &store.DeliveryFailure{Err: store.ErrDeliveryPartial, Class: class}
 	}
 	return &store.DeliveryFailure{Err: store.ErrDeliveryProvider, Class: class}
 }
@@ -281,6 +288,8 @@ func failureClass(err error) string {
 	switch {
 	case errors.Is(err, errProviderTimeout):
 		return store.DeliveryClassTimeout
+	case errors.Is(err, errPartialDelivery):
+		return store.DeliveryClassRecipients
 	case errors.Is(err, errMessageNotRedirected):
 		return store.DeliveryClassRedirect
 	case errors.As(err, &statusErr):

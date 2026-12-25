@@ -57,19 +57,19 @@ type limitedAnswer struct {
 	io.Closer
 }
 
-// limitedConn is a connection that fails after its server has sent more than
-// maxProviderAnswer bytes. One goroutine reads from it.
+// limitedConn is a connection that fails after its server has sent as many
+// bytes as left holds, which the connections of one delivery share. One
+// goroutine reads from them.
 type limitedConn struct {
 	net.Conn
-	received int
+	left *int
 }
 
 func (c *limitedConn) Read(p []byte) (int, error) {
-	left := maxProviderAnswer - c.received
-	if left <= 0 {
+	if *c.left <= 0 {
 		return 0, errProviderAnswerTooLong
 	}
-	n, err := c.Conn.Read(p[:min(len(p), left)])
-	c.received += n
+	n, err := c.Conn.Read(p[:min(len(p), *c.left)])
+	*c.left -= n
 	return n, err
 }

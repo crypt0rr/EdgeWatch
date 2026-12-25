@@ -610,7 +610,7 @@ func (s *Server) writeNotificationError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusGatewayTimeout, "notification_timeout", "the destination did not answer in time; the message may still arrive", nil)
 	case isUnique(err):
 		writeError(w, http.StatusConflict, "conflict", "notification name is already in use", map[string]string{"name": "notification name is already in use"})
-	case errors.Is(err, store.ErrDeliveryProvider), strings.Contains(lower, "notification delivery failed"):
+	case errors.Is(err, store.ErrDeliveryPartial), errors.Is(err, store.ErrDeliveryProvider), strings.Contains(lower, "notification delivery failed"):
 		// A managed destination test reached the provider, but the provider
 		// rejected or could not deliver the message. Report this as a bad
 		// gateway so clients can distinguish destination failures from an
@@ -641,6 +641,7 @@ var deliveryFailureReasons = map[string]string{
 	store.DeliveryClassRateLimited: "the provider accepts no more messages for now",
 	store.DeliveryClassServerError: "the provider reported a problem of its own",
 	store.DeliveryClassRedirect:    "the provider redirected the request without the message; use the final address",
+	store.DeliveryClassRecipients:  "the mail server did not accept the message for every recipient; the others received it",
 }
 
 func deliveryFailureMessage(err error) string {

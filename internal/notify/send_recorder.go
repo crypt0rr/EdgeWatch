@@ -13,6 +13,11 @@ import (
 // send the message again.
 var errMessageNotRedirected = errors.New("the provider redirected the request without the message")
 
+// errPartialDelivery reports a message that some of the recipients of one
+// destination received. It does not wrap the reason, because nothing may
+// handle this outcome as the failure of the whole send.
+var errPartialDelivery = errors.New("the message did not reach every recipient")
+
 // statusError is the error of an answer with an HTTP status outside 2xx.
 type statusError struct{ status int }
 
@@ -32,12 +37,14 @@ func (e *statusError) Error() string {
 // delivered while one of them failed.
 //
 // It also remembers that the provider has accepted the alert, so that a send
-// that times out after that is not repeated.
+// that times out after that is not repeated, and that some recipients of a
+// mail have received it, so that they do not get it again.
 type sendRecorder struct {
 	mu            sync.Mutex
 	failures      []recordedFailure
 	statusDecides bool
 	accepted      bool
+	partly        bool
 }
 
 type recordedFailure struct {
@@ -161,6 +168,14 @@ func (r *sendRecorder) accept() {
 	r.accepted = true
 }
 
+// acceptRecipient records that one of several recipients has received the
+// alert.
+func (r *sendRecorder) acceptRecipient() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.partly = true
+}
+
 // acceptOnStatus makes a 2xx status accept the alert. It is for a provider
 // that sends one request and uses nothing else of the answer.
 func (r *sendRecorder) acceptOnStatus() {
@@ -197,13 +212,16 @@ func (r *sendRecorder) forget(response *http.Response) {
 // first request that failed when the provider reported none. It joins that
 // request to the provider's error, because the request says more about the
 // class of the failure. A provider that did not finish in time after it
-// accepted the alert has delivered it.
+// accepted the alert has delivered it, and a send that failed after some
+// recipients received the alert is errPartialDelivery.
 func (r *sendRecorder) result(err error) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	switch {
 	case errors.Is(err, errProviderTimeout) && r.accepted:
 		return nil
+	case err != nil && r.partly:
+		return errPartialDelivery
 	case len(r.failures) == 0 || errors.Is(err, errProviderTimeout):
 		return err
 	}

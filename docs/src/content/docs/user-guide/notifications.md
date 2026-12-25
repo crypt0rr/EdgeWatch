@@ -13,7 +13,8 @@ credentials are never returned by the API or written to logs.
 Choose a built-in provider to enter connection details in separate fields:
 
 - **Email (SMTP):** server, sender address, recipients, and optional login.
-  Recipients can be comma-separated. The port defaults to 25; StartTLS is
+  Recipients can be comma-separated; see [Several mail
+  recipients](#several-mail-recipients). The port defaults to 25; StartTLS is
   enabled when the server advertises support.
 - **Discord webhook:** paste the HTTPS webhook URL for a Discord channel.
 - **ntfy:** enter a topic and, when needed, a server and login. A blank server
@@ -358,8 +359,8 @@ result as one that ends its answer at the limit: a generic webhook that
 answered with a 2xx status has received the alert, also when its answer does
 not end within 15 seconds, and it is not sent again. The send fails when the
 provider's answer has to be read in full, as for Matrix and Gotify. A mail
-server has received the alert when it accepted the message for the last
-recipient; what it answers after that does not count.
+server has received the alert when it accepted the message; what it answers
+after that does not count.
 
 Delivery is at least once. After a provider accepts an alert, EdgeWatch
 retries recording the delivery for up to a minute if the database is busy.
@@ -377,6 +378,23 @@ or destination secrets. Each destination shows its pending and retrying
 alerts, terminal failures, and last success or failure on its unit's
 **Notifications** page, or on the platform console for platform-owned
 destinations.
+
+### Several mail recipients
+
+An e-mail destination sends a message to each of its recipients, in order.
+When the mail server refuses one of them, for example because the mailbox was
+closed, EdgeWatch goes on with the others. When the server ends the connection,
+the recipients that follow get a new one. The alert counts as sent as soon as
+the server accepted it for one recipient, so EdgeWatch does not send it again.
+The destination then shows a last failure, "Not accepted for every recipient",
+without the address, until an alert reaches every recipient. The log of the
+mail server names the address.
+
+EdgeWatch does not try the missing recipients again, also when the server
+refused them only for now, or when the 15 seconds that all recipients of a
+destination share were over. An alert that the server accepts for nobody is
+retried as any other. Use a separate destination for a recipient that must not
+miss an alert: each destination has its own retries.
 
 ### Long alerts
 
@@ -418,6 +436,7 @@ or the status code only, and never shows or stores the provider's answer.
 | No more messages accepted for now | `rate_limited` | HTTP status 429. | Wait. EdgeWatch tries again. |
 | Problem at the provider | `server_error` | An HTTP status from 500, or a mail server that refused the message only for now. | Wait. EdgeWatch tries again. |
 | Redirected without the message | `redirect` | The provider answered with a redirect that EdgeWatch cannot follow with the message. | Enter the final address in the destination. |
+| Not accepted for every recipient | `recipients` | Some recipients of an e-mail destination did not get the alert, and the others did. The error code is `partly_delivered`. | Correct the recipients of the destination. |
 | An error code, such as `delivery_failed` | `provider`, or none | Any other failure, such as an answer that says in its text only that it is an error. | Check the log of the provider. |
 
 The API also returns an error fingerprint that identifies the kind of the last

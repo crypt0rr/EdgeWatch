@@ -974,7 +974,9 @@ refused credentials, or a rate limit. The classes are a fixed list. The
 process derives them from the kind of an error, an HTTP status, or a mail
 server's reply code, and hands over nothing else of an answer. The API returns
 the class, which it reads from the stored fingerprint, and a failed
-destination test returns a fixed text for it.
+destination test returns a fixed text for it. An alert that a mail server did
+not accept for every recipient is stored as sent, with the code
+`partly_delivered` and without an address.
 The fingerprint is the same for every destination that fails the same way, so
 it cannot confirm a guessed URL. Earlier releases derived it from the error
 text, which held a digest of the URL; such stored fingerprints are no longer

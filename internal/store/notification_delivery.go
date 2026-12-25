@@ -68,7 +68,7 @@ func eventOwner(event model.Event) string {
 
 // deliveryErrorCodes are the codes that deliveryErrorCode returns for a
 // failure.
-var deliveryErrorCodes = []string{"canceled", "timeout", "destination_locked", "destination_missing", "destination_excluded", "provider_panic", "worker_panic", "payload_invalid", "provider_timeout", "delivery_indeterminate", "delivery_failed"}
+var deliveryErrorCodes = []string{"canceled", "timeout", "destination_locked", "destination_missing", "destination_excluded", "provider_panic", "worker_panic", "payload_invalid", "provider_timeout", "delivery_indeterminate", "partly_delivered", "delivery_failed"}
 
 func deliveryErrorCode(err error) string {
 	if err == nil {
@@ -97,6 +97,8 @@ func deliveryErrorCode(err error) string {
 		return "provider_timeout"
 	case errors.Is(err, ErrDeliveryIndeterminate):
 		return "delivery_indeterminate"
+	case errors.Is(err, ErrDeliveryPartial):
+		return "partly_delivered"
 	case errors.Is(err, ErrDeliveryProvider):
 		return "delivery_failed"
 	}
@@ -124,6 +126,9 @@ const (
 	// The provider answered with a redirect that does not lead the message
 	// to another address.
 	DeliveryClassRedirect = "redirect"
+	// Some recipients of the destination did not get the alert, and others
+	// did.
+	DeliveryClassRecipients = "recipients"
 	// The send failed in another way.
 	DeliveryClassProvider = "provider"
 )
@@ -133,7 +138,7 @@ func DeliveryFailureClasses() []string {
 	return []string{
 		DeliveryClassDNS, DeliveryClassConnect, DeliveryClassTLS, DeliveryClassTimeout,
 		DeliveryClassCredentials, DeliveryClassNotFound, DeliveryClassRejected, DeliveryClassRateLimited, DeliveryClassServerError,
-		DeliveryClassRedirect, DeliveryClassProvider,
+		DeliveryClassRedirect, DeliveryClassRecipients, DeliveryClassProvider,
 	}
 }
 
@@ -218,6 +223,16 @@ func ensureDeliveryHealthTx(ctx context.Context, tx contextExecer, selector stri
 	}
 	_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO notification_delivery_health(destination_identity,updated_at) VALUES(?,?)`, identity, now.UTC().Format(time.RFC3339Nano))
 	return err
+}
+
+// recordDeliverySentTx records in the health of a destination that an alert was
+// sent, and why some of its recipients did not get it when sendErr is
+// ErrDeliveryPartial.
+func recordDeliverySentTx(ctx context.Context, tx contextExecer, selector string, sendErr error, now time.Time) error {
+	if err := recordDeliverySuccessTx(ctx, tx, selector, now); err != nil || sendErr == nil {
+		return err
+	}
+	return recordDeliveryFailureTx(ctx, tx, selector, sendErr, false, now)
 }
 
 func recordDeliverySuccessTx(ctx context.Context, tx contextExecer, selector string, now time.Time) error {

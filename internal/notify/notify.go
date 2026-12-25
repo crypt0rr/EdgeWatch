@@ -1012,7 +1012,13 @@ func (n *Notifier) deliverOne(ctx context.Context, delivery store.Delivery, dest
 		deferErr := n.releaseClaim(ctx, delivery, store.ErrDeliveryIndeterminate, notificationIndeterminateDelay)
 		return errors.Join(sendErr, deferErr)
 	}
-	return errors.Join(sendErr, n.recordResult(ctx, delivery, sendErr))
+	recordErr := n.recordResult(ctx, delivery, sendErr)
+	if errors.Is(sendErr, store.ErrDeliveryPartial) {
+		// The alert is sent. The destination's health shows that some of its
+		// recipients did not get it, and there is nothing left to retry.
+		return recordErr
+	}
+	return errors.Join(sendErr, recordErr)
 }
 
 // alertMessage formats the message of an alert. An alert that is delivered
@@ -1067,7 +1073,7 @@ func (n *Notifier) recordResult(ctx context.Context, delivery store.Delivery, se
 			return err
 		}
 		if !time.Now().Add(delay).Before(deadline) {
-			if sendErr == nil {
+			if sendErr == nil || errors.Is(sendErr, store.ErrDeliveryPartial) {
 				return fmt.Errorf("%w: %w", ErrDeliveryResultNotRecorded, err)
 			}
 			return err
@@ -1374,7 +1380,8 @@ type TestSummary struct {
 	// Tested is the number of enabled, usable destinations the test covered.
 	Tested int `json:"tested"`
 	// Failed is the number of tested destinations whose test message was not
-	// delivered, including any the test deadline stopped before sending.
+	// delivered, or not to every recipient, including any the test deadline
+	// stopped before sending.
 	Failed int `json:"failed"`
 	// Locked is the number of enabled web-managed destinations that could not
 	// be tested because their credentials cannot be decrypted.

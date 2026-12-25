@@ -22,7 +22,7 @@ func TestDeliveryErrorCodesCoverEverySentinel(t *testing.T) {
 	for _, err := range []error{
 		context.Canceled, context.DeadlineExceeded, ErrDeliveryDestinationLocked, ErrDeliveryDestinationMissing,
 		ErrDeliveryDestinationExcluded, ErrDeliveryProvider, ErrDeliveryProviderPanic, ErrDeliveryIndeterminate,
-		ErrDeliveryProviderTimeout, ErrDeliveryWorkerPanic, ErrDeliveryPayloadInvalid, errors.New("other"),
+		ErrDeliveryProviderTimeout, ErrDeliveryWorkerPanic, ErrDeliveryPayloadInvalid, ErrDeliveryPartial, errors.New("other"),
 	} {
 		code := deliveryErrorCode(err)
 		if !slices.Contains(deliveryErrorCodes, code) {
@@ -113,6 +113,87 @@ func TestFailureClassOfAnEarlierReleaseIsRead(t *testing.T) {
 		if got := health[class]; got.LastErrorClass != class || got.LastErrorFingerprint != fingerprint {
 			t.Errorf("health = %+v, want class %q", got, class)
 		}
+	}
+}
+
+// An alert that some of its recipients received is sent: it uses no attempt,
+// is not claimed again, and counts as a success. The destination's health
+// keeps the failure until an alert reaches everybody.
+func TestPartialDeliveryIsSentWithAFailure(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openTestStore(t)
+	deliver := func(result error) {
+		t.Helper()
+		if err := s.System().QueueEvent(ctx, "mail", model.Event{Type: "port-opened", Job: "edge", TenantID: DefaultTenantID, CreatedAt: time.Now().UTC()}); err != nil {
+			t.Fatal(err)
+		}
+		due, err := s.System().ClaimDueDeliveries(ctx, 1, "owner")
+		if err != nil || len(due) != 1 {
+			t.Fatalf("claim = %+v, %v", due, err)
+		}
+		if err := s.System().DeliveryResultClaim(ctx, due[0].ID, due[0].ClaimToken, result); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deliver(&DeliveryFailure{Err: ErrDeliveryPartial, Class: DeliveryClassRecipients})
+	if count := countRows(t, s.DB, `SELECT COUNT(*) FROM outbox WHERE sent_at IS NOT NULL AND attempts=0 AND deferrals=0 AND last_error='' AND claim_token='' AND terminal_at=''`); count != 1 {
+		t.Fatalf("%d rows are sent, want one", count)
+	}
+	if released, err := s.System().ReleaseDeliveryClaims(ctx); err != nil || released != 0 {
+		t.Fatalf("a restart released %d claims, %v", released, err)
+	}
+	if due, err := s.System().ClaimDueDeliveries(ctx, 1, "later"); err != nil || len(due) != 0 {
+		t.Fatalf("a partial delivery is due again: %+v, %v", due, err)
+	}
+	health, err := defaultTenant(s).ListDeliveryHealth(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := health["mail"]
+	if got.LastErrorCode != "partly_delivered" || got.LastErrorClass != DeliveryClassRecipients || got.LastSuccessAt.IsZero() || !got.LastFailureAt.Equal(got.LastSuccessAt) || got.TerminalFailures != 0 || got.Pending != 0 || got.Retrying != 0 {
+		t.Fatalf("health = %+v, want a success with a failure", got)
+	}
+	if events := countRows(t, s.DB, `SELECT COUNT(*) FROM events WHERE type='notification-delivery-terminal'`); events != 0 {
+		t.Fatalf("a partial delivery recorded %d dropped alerts", events)
+	}
+
+	deliver(nil)
+	if health, err = defaultTenant(s).ListDeliveryHealth(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := health["mail"]; got.LastErrorCode != "" || got.LastErrorClass != "" {
+		t.Fatalf("health after a full delivery = %+v", got)
+	}
+}
+
+// An alert that was in flight when its change window closed is sent, not
+// coalesced, when some of its recipients received it.
+func TestPartialDeliveryAfterAWindowClosedIsSent(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openTestStore(t)
+	ts := defaultTenant(s)
+	job := createWindowTestJob(t, ts, "window-partial", "UTC")
+	queueWindowTestEvent(t, ctx, s, "mail", job.ID, "changes-detected", "scan-partial", time.Now().UTC(), []model.Change{{Key: "partial", Kind: "port", Target: "192.0.2.10", Port: 443}}, false, 0)
+	due, err := s.System().ClaimDueDeliveries(ctx, 1, "owner")
+	if err != nil || len(due) != 1 {
+		t.Fatalf("claim = %+v, %v", due, err)
+	}
+	if err := s.System().BeginDeliveryAttempt(ctx, due[0].ID, due[0].ClaimToken); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.ExecContext(ctx, `UPDATE outbox SET coalesce_after_attempt=1 WHERE id=?`, due[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.System().DeliveryResultClaim(ctx, due[0].ID, due[0].ClaimToken, &DeliveryFailure{Err: ErrDeliveryPartial, Class: DeliveryClassRecipients}); err != nil {
+		t.Fatal(err)
+	}
+	if count := countRows(t, s.DB, `SELECT COUNT(*) FROM outbox WHERE id=? AND sent_at IS NOT NULL AND coalesced_at='' AND coalesce_after_attempt=0 AND attempt_started_at=''`, due[0].ID); count != 1 {
+		t.Fatal("the alert is not sent")
+	}
+	if health, err := ts.ListDeliveryHealth(ctx); err != nil || health["mail"].LastErrorClass != DeliveryClassRecipients {
+		t.Fatalf("health = %+v, %v", health["mail"], err)
 	}
 }
 

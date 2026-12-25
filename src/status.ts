@@ -156,6 +156,7 @@ const deliveryFailureLabels: Record<string, string> = {
   rate_limited: 'No more messages accepted for now',
   server_error: 'Problem at the provider',
   redirect: 'Redirected without the message',
+  recipients: 'Not accepted for every recipient',
 }
 
 /** Why the last delivery to a destination failed. A failure without a class that has a label is shown by its error code. */

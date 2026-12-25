@@ -73,7 +73,7 @@ func (s *providerServer) dial(ctx context.Context, network, address string) (net
 
 func newProviderServer(t *testing.T) *providerServer {
 	t.Helper()
-	hosts := []string{"target.example", "outlook.office.com"}
+	hosts := []string{"target.example", "outlook.office.com", "script.google.com", "script.googleusercontent.com", "accounts.google.com"}
 	for _, fixed := range fixedHostDestinations {
 		hosts = append(hosts, fixed...)
 	}
@@ -225,6 +225,170 @@ func TestSendRecorderFollowsEveryRequestOfASend(t *testing.T) {
 			server.set(false, inTurn(tc.answers...))
 			if err := send(tc.rawURL); (err != nil) != tc.failed || len(server.requests()) != tc.requests {
 				t.Errorf("%s, %s = %v after %d requests, want failed = %t after %d", path, tc.name, err, len(server.requests()), tc.failed, tc.requests)
+			}
+		}
+	}
+}
+
+// redirectTo answers with a redirect.
+func redirectTo(status int, address string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", address)
+		w.WriteHeader(status)
+	}
+}
+
+// receivedRequests answers with first, and then with the other handlers in
+// turn, and notes the method, address, and body of every request.
+func receivedRequests(t *testing.T, server *providerServer, answers ...http.HandlerFunc) *[]string {
+	t.Helper()
+	received := &[]string{}
+	server.set(false, func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		answer := answers[min(len(*received), len(answers)-1)]
+		*received = append(*received, r.Method+" "+r.Host+r.URL.Path+" "+string(body))
+		answer(w, r)
+	})
+	return received
+}
+
+// A redirect that the client would follow without the message is a failure,
+// whatever the page behind it answers, and that page is not requested. A
+// redirect that keeps the message leads to a delivery.
+func TestRedirectWithoutTheMessageIsAFailure(t *testing.T) {
+	server := newProviderServer(t)
+	accepted := answerWith(http.StatusOK, "<html>Sign in</html>")
+	for path, send := range childSends(t) {
+		for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodGet} {
+			for status, delivered := range map[int]bool{
+				http.StatusMovedPermanently: false, http.StatusFound: false, http.StatusSeeOther: false,
+				http.StatusTemporaryRedirect: true, http.StatusPermanentRedirect: true,
+			} {
+				name := fmt.Sprintf("%s, %s with status %d", path, method, status)
+				received := receivedRequests(t, server, redirectTo(status, "/login"), accepted)
+				err := send("generic://target.example/hook?method=" + method)
+				if delivered {
+					want := []string{method + " target.example/hook m", method + " target.example/login m"}
+					if err != nil || !slices.Equal(*received, want) {
+						t.Errorf("%s = %v after %q, want a delivery after %q", name, err, *received, want)
+					}
+					continue
+				}
+				if !errors.Is(err, errMessageNotRedirected) || failureClass(err) != store.DeliveryClassRedirect {
+					t.Errorf("%s = %v, want a redirect failure", name, err)
+				}
+				if want := []string{method + " target.example/hook m"}; !slices.Equal(*received, want) {
+					t.Errorf("%s: the server received %q, want %q", name, *received, want)
+				}
+			}
+		}
+		// The message can also get lost at a later redirect.
+		receivedRequests(t, server, redirectTo(http.StatusTemporaryRedirect, "/moved"), redirectTo(http.StatusFound, "/login"), accepted)
+		if err := send("generic://target.example/hook"); !errors.Is(err, errMessageNotRedirected) {
+			t.Errorf("%s, a second redirect = %v, want a redirect failure", path, err)
+		}
+	}
+}
+
+// A redirect that drops the message fails for every provider, also for one
+// that reads only the status.
+func TestEveryHTTPProviderReportsARedirectWithoutTheMessage(t *testing.T) {
+	server := newProviderServer(t)
+	for path, send := range childSends(t) {
+		for provider := range providerExampleURLs {
+			switch provider {
+			case "logger", "smtp": // no HTTP
+				continue
+			case "matrix": // starts with a request without a message
+				continue
+			}
+			server.set(false, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/login" {
+					answerWith(http.StatusOK, telegramSuccess)(w, r)
+					return
+				}
+				redirectTo(http.StatusFound, "/login")(w, r)
+			})
+			if err := send(providerURL(server, path, provider)); err == nil || failureClass(err) != store.DeliveryClassRedirect {
+				t.Errorf("%s: %s = %v, want a redirect failure", path, provider, err)
+			}
+			if got := server.requests(); slices.Contains(got, "/login") {
+				t.Errorf("%s: %s requested %v without a message", path, provider, got)
+			}
+		}
+	}
+}
+
+// Google runs an Apps Script web app before it redirects to the output of the
+// script, so that one redirect does not mean that the message got lost. Any
+// other redirect of a web app does.
+func TestAppsScriptOutputIsADelivery(t *testing.T) {
+	server := newProviderServer(t)
+	const webApp, output = "script.google.com/macros/s/id/exec", "https://script.googleusercontent.com/macros/echo?user_content_key=key"
+	success := answerWith(http.StatusOK, "ok")
+	for path, send := range childSends(t) {
+		for _, tc := range []struct {
+			name, rawURL string
+			answers      []http.HandlerFunc
+			class        string
+			requests     int
+		}{
+			{"output of the script", "generic://" + webApp, []http.HandlerFunc{redirectTo(http.StatusFound, output), success}, "", 2},
+			{"output that is gone", "generic://" + webApp, []http.HandlerFunc{redirectTo(http.StatusFound, output), answerWith(http.StatusInternalServerError, "")}, store.DeliveryClassServerError, 2},
+			{"sign-in page", "generic://" + webApp, []http.HandlerFunc{redirectTo(http.StatusFound, "https://accounts.google.com/ServiceLogin"), success}, store.DeliveryClassRedirect, 1},
+			{"output without TLS", "generic://" + webApp, []http.HandlerFunc{redirectTo(http.StatusFound, strings.Replace(output, "https:", "http:", 1)), success}, store.DeliveryClassRedirect, 1},
+			{"web app without TLS", "generic://" + webApp + "?disabletls=yes", []http.HandlerFunc{redirectTo(http.StatusFound, output), success}, store.DeliveryClassRedirect, 1},
+			{"other host", "generic://target.example/exec", []http.HandlerFunc{redirectTo(http.StatusFound, output), success}, store.DeliveryClassRedirect, 1},
+			// A script does not see the body of a GET.
+			{"GET", "generic://" + webApp + "?method=GET", []http.HandlerFunc{redirectTo(http.StatusFound, output), success}, store.DeliveryClassRedirect, 1},
+		} {
+			received := receivedRequests(t, server, tc.answers...)
+			err := send(tc.rawURL)
+			class := ""
+			if err != nil {
+				class = failureClass(err)
+			}
+			if class != tc.class || len(*received) != tc.requests {
+				t.Errorf("%s, %s = %v after %q, want class %q after %d requests", path, tc.name, err, *received, tc.class, tc.requests)
+			}
+		}
+	}
+}
+
+// Matrix asks how to log in before it sends anything. That request has no
+// message to lose, so a redirect of it is followed. A redirect of the login or
+// the alert itself is a failure.
+func TestMatrixLoginFollowsARedirectWithoutAMessage(t *testing.T) {
+	server := newProviderServer(t)
+	matrix := func(redirected string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			step := r.Method + " " + r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+			switch {
+			case r.URL.Path == "/moved":
+				answerWith(http.StatusOK, `{"flows":[{"type":"m.login.password"}]}`)(w, r)
+			case step == redirected:
+				redirectTo(http.StatusFound, "/moved")(w, r)
+			case step == "GET login":
+				answerWith(http.StatusOK, `{"flows":[{"type":"m.login.password"}]}`)(w, r)
+			default:
+				answerWith(http.StatusOK, `{"access_token":"token","home_server":"test","user_id":"@user:test","room_id":"!room:test","event_id":"$event"}`)(w, r)
+			}
+		}
+	}
+	for path, send := range childSends(t) {
+		for step, class := range map[string]string{
+			"": "", "GET login": "", "POST login": store.DeliveryClassRedirect, "POST m.room.message": store.DeliveryClassRedirect,
+		} {
+			server.set(false, matrix(step))
+			err := send(providerURL(server, path, "matrix"))
+			if got := server.requests(); step == "GET login" && !slices.Contains(got, "/moved") {
+				t.Errorf("%s: the redirect of the login was not followed: %q", path, got)
+			}
+			if (err != nil) != (class != "") || err != nil && failureClass(err) != class {
+				t.Errorf("%s, redirect of %q = %v after %q, want class %q", path, step, err, server.requests(), class)
 			}
 		}
 	}

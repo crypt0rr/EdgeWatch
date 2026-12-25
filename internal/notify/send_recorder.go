@@ -4,8 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"strings"
 	"sync"
 )
+
+// errMessageNotRedirected reports a redirect after which the client would not
+// send the message again.
+var errMessageNotRedirected = errors.New("the provider redirected the request without the message")
 
 // statusError is the error of an answer with an HTTP status outside 2xx.
 type statusError struct{ status int }
@@ -85,6 +91,10 @@ func (t *recordedTransport) RoundTrip(request *http.Request) (*http.Response, er
 		// The client follows the redirect in this answer, so the answer to
 		// this request is the one that counts.
 		r.forget(request.Response)
+		if dropsMessage(request) {
+			r.record(nil, errMessageNotRedirected)
+			return nil, errMessageNotRedirected
+		}
 	}
 	response, err := t.next.RoundTrip(request)
 	switch {
@@ -96,6 +106,39 @@ func (t *recordedTransport) RoundTrip(request *http.Request) (*http.Response, er
 		r.answered()
 	}
 	return response, err
+}
+
+// dropsMessage reports whether request, which follows a redirect, leaves out
+// the message that the redirected request had. Go's client follows the status
+// codes 301, 302, and 303 with a GET without a body, and only 307 and 308 with
+// the same request. The page that such a GET reaches, such as the sign-in page
+// of a proxy, says nothing about the message. Join takes the message in the
+// address of a POST without a body, so the change of the method counts too.
+func dropsMessage(request *http.Request) bool {
+	redirected := request.Response.Request
+	if redirected == nil || isAppsScriptOutput(redirected, request.URL) {
+		return false
+	}
+	return request.Method != redirected.Method || hasBody(redirected) && !hasBody(request)
+}
+
+func hasBody(request *http.Request) bool {
+	return request.Body != nil && request.Body != http.NoBody
+}
+
+// isAppsScriptOutput reports whether redirected is a POST to a Google Apps
+// Script web app and target the output of its script. Google runs the script
+// with the message first, and then redirects to a one-time address that serves
+// what the script returned:
+// https://developers.google.com/apps-script/guides/content#redirects. A web
+// app that does not run the script, because it needs a sign-in, redirects to
+// another host.
+func isAppsScriptOutput(redirected *http.Request, target *url.URL) bool {
+	isHTTPS := func(address *url.URL, host string) bool {
+		return address.Scheme == "https" && strings.EqualFold(address.Hostname(), host)
+	}
+	return redirected.Method == http.MethodPost &&
+		isHTTPS(redirected.URL, "script.google.com") && isHTTPS(target, "script.googleusercontent.com")
 }
 
 // redirectCheck records why check refused a redirect in place of the redirect

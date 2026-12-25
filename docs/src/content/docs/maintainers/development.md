@@ -347,6 +347,13 @@ recorder does not read answers, so a Telegram answer with status 200 that is
 not a success, such as a page from a proxy on the way, still counts as a
 delivery.
 
+The recorder also refuses a redirect after which Go's client would send no
+message, because the page that it leads to can answer with 200. The one
+exception, `isAppsScriptOutput`, is the redirect of a Google Apps Script web
+app, which [Google
+documents](https://developers.google.com/apps-script/guides/content#redirects)
+for the output of a script that has run.
+
 The child reports the class of a failure with its exit status, and the daemon
 learns nothing else about it. The classes are the `DeliveryClass` names in
 `internal/store/notification_delivery.go`. `failureClass` in

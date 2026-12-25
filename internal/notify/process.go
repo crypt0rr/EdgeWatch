@@ -281,6 +281,8 @@ func failureClass(err error) string {
 	switch {
 	case errors.Is(err, errProviderTimeout):
 		return store.DeliveryClassTimeout
+	case errors.Is(err, errMessageNotRedirected):
+		return store.DeliveryClassRedirect
 	case errors.As(err, &statusErr):
 		return statusClass(statusErr.status)
 	case errors.As(err, &mailReply):

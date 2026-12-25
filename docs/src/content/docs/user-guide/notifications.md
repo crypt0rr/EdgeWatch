@@ -333,7 +333,17 @@ Alerts to one destination start in the order in which they were queued.
 EdgeWatch remembers the turns until the daemon stops.
 
 A send fails when one of its requests fails: a connection that could not be
-made, or a final answer with an HTTP status outside 2xx.
+made, or a final answer with an HTTP status outside 2xx. It also fails when the
+provider answers with a redirect that does not lead the alert to the new
+address. After the statuses 301, 302, and 303, a client requests the new
+address without the message, for example the sign-in page of a proxy, so
+EdgeWatch does not follow them. Enter the final address in the destination, or
+let the server answer with 307 or 308, which keep the message. There is one
+exception: a Google Apps Script web app runs its script with the alert first,
+and then redirects from `https://script.google.com` to
+`https://script.googleusercontent.com`, where the output of the script is. That
+alert is delivered when the output can be read. A web app that asks for a
+sign-in redirects to another address, and its alerts fail.
 
 A Telegram destination with several chats sends one request for each chat, in
 order. While Telegram refuses one of them, for example because the bot was
@@ -407,7 +417,7 @@ or the status code only, and never shows or stores the provider's answer.
 | Message refused | `rejected` | Another HTTP status from 400, or a mail server that refused the sender, the recipients, or the message. | Check the settings of the destination and the log of the provider. |
 | No more messages accepted for now | `rate_limited` | HTTP status 429. | Wait. EdgeWatch tries again. |
 | Problem at the provider | `server_error` | An HTTP status from 500, or a mail server that refused the message only for now. | Wait. EdgeWatch tries again. |
-| Redirected without the message | `redirect` | The provider answered with a redirect that EdgeWatch cannot follow. | Enter the final address in the destination. |
+| Redirected without the message | `redirect` | The provider answered with a redirect that EdgeWatch cannot follow with the message. | Enter the final address in the destination. |
 | An error code, such as `delivery_failed` | `provider`, or none | Any other failure, such as an answer that says in its text only that it is an error. | Check the log of the provider. |
 
 The API also returns an error fingerprint that identifies the kind of the last

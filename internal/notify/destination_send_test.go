@@ -428,7 +428,7 @@ func TestDestinationPolicyChecksEveryHTTPRedirect(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		if r.URL.Path == "/start" {
-			http.Redirect(w, r, "http://redirect.example/finish", http.StatusFound)
+			http.Redirect(w, r, "http://redirect.example/finish", http.StatusTemporaryRedirect)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)

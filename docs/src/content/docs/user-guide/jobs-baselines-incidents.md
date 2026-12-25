@@ -36,6 +36,35 @@ scan coverage is incomplete, a port that opened on another, complete address
 is still reported, and closures wait for a complete scan. Baseline samples
 converge only when they agree on which addresses expose each port.
 
+A UDP port can be `open` on one address of a name, because it answered, and
+`open|filtered` on another, because it stayed silent. EdgeWatch compares the
+state of each address, and the name's port is `open` as soon as one address
+answers:
+
+- A silent address that starts to answer while another address already answers
+  is a critical change on that address, for example
+  `edge.example udp/161 on 2001:db8::10: open|filtered -> open`. When no address
+  answered before, it is one port change for the name.
+- A port that appears on an address without an answer is a warning on that
+  address: `not-open -> open|filtered`.
+- An address that no longer answers, while another address does, is not a
+  change. The port is still exposed on the address, and UDP answers can get
+  lost. For the same reason, an incident for a port that appeared on an address
+  stays open, with the state `open`, when the address becomes silent.
+- An incident for a silent address that started to answer recovers when the
+  address is silent again.
+
+An incident records the state of each address on which scans saw the port. When
+you accept it, the baseline takes these states. An address on which no scan saw
+the port, because it was closed, down, or without a network route, keeps the
+state that the baseline had. A later answer on a silent address is therefore
+reported. Baseline samples converge only when they also agree on which addresses
+answer.
+
+When a job needs several confirmations, each scan that sees a port on a new
+address of the name confirms that it is exposed there, with or without an
+answer. The state `open` needs that many answers in a row.
+
 A port that you accept from an incident enters the baseline with the addresses
 that the incident recorded. That includes an address that joined the DNS answer,
 so the port is not reported again when you accept that DNS change afterwards. If
@@ -60,7 +89,10 @@ across its addresses. After an upgrade, the first scans of an
 address-sensitive job can report per-address changes that built up before the
 upgrade; review them and accept the ones that are expected. A DNS target's
 baseline that is still being learned during the upgrade may need one more
-sample.
+sample. The same applies to releases before the comparison of UDP states on
+each address: the first UDP scans after the upgrade can report addresses that
+started to answer some time ago. An answer that you accepted for a name before
+that upgrade counts as `open` on each of its addresses.
 
 Schedules use five-field cron syntax in the selected IANA timezone. New jobs
 default to the deployment `timezone` from `config.yaml`, or to the browser's

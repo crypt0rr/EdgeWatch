@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"maps"
 	"net"
 	"slices"
@@ -27,7 +28,7 @@ import (
 //     (skippedChangeKeys, mayStillShow);
 //   - an open finding that the scan still sees on another address goes on as it
 //     was, and keeps the skipped address (continuedFindings,
-//     withSkippedAddresses). Only a scan that saw a finding confirms it, and
+//     changeAddresses). Only a scan that saw a finding confirms it, and
 //     only one that saw it gone ends it;
 //   - an accepted port keeps the addresses of its finding, so that the baseline
 //     knows them too. The store does that.
@@ -41,14 +42,15 @@ type skippedAddresses struct {
 	// expected holds the baseline's ports and services of the targets that have
 	// a DNS answer, by their key. Only such a target has skipped addresses.
 	expected map[string]item
-	// recorded holds the addresses that the baseline records for those ports.
-	recorded map[baselinePortIndexKey][]string
+	// recorded holds the addresses that the baseline records for those ports,
+	// and answered the ones of them on which the port is open.
+	recorded, answered map[baselinePortIndexKey][]string
 	// reached holds the targets and protocols, as a key without a port, for
 	// which the baseline records any port on an address that the scan skipped.
 	reached map[baselinePortIndexKey]bool
-	// reported tells for each port on which addresses it is open or closed
+	// reported tells for each port in which state it is on single addresses
 	// according to the tracked findings, whatever the baseline says.
-	reported map[baselinePortIndexKey]map[string]bool
+	reported map[baselinePortIndexKey]map[string]string
 }
 
 // skippedInScan returns the addresses that the scan skipped, with what the
@@ -59,18 +61,32 @@ func skippedInScan(state *model.JobState, snapshot model.Snapshot) skippedAddres
 		return skipped
 	}
 	skipped = skipped.expecting(*state.Baseline)
-	skipped.reported = map[baselinePortIndexKey]map[string]bool{}
+	skipped.reported = map[baselinePortIndexKey]map[string]string{}
 	eachTrackedChange(state, func(finding string, change model.Change) {
 		if change.Kind != "port-address" || recovering(state, finding) {
 			return
 		}
-		key := skippedPortKey(change.Target, change.Protocol, change.Port)
+		key, address := skippedPortKey(change.Target, change.Protocol, change.Port), canonicalAddress(change.Address)
 		if skipped.reported[key] == nil {
-			skipped.reported[key] = map[string]bool{}
+			skipped.reported[key] = map[string]string{}
 		}
-		skipped.reported[key][canonicalAddress(change.Address)] = isPositivePortState(change.New)
+		skipped.reported[key][address] = lastSeenOnAddress(state, finding, change)
 	})
 	return skipped
+}
+
+// lastSeenOnAddress returns the state of a port when a scan last reached the
+// address of a port-address finding. A pending change is newer than an incident
+// with the same key.
+func lastSeenOnAddress(state *model.JobState, key string, change model.Change) string {
+	if pending, waits := state.Pending[key]; waits {
+		if pending.Answered > 0 {
+			return "open"
+		}
+		return pending.Change.New
+	}
+	address := canonicalAddress(change.Address)
+	return cmp.Or(state.Incidents[key].AddressStates[address], state.SuppressedAddressStates[key][address], change.New)
 }
 
 // expecting adds what the baseline knows about the skipped addresses.
@@ -78,7 +94,8 @@ func (s skippedAddresses) expecting(baseline model.Snapshot) skippedAddresses {
 	if !s.any() {
 		return s
 	}
-	s.recorded = map[baselinePortIndexKey][]string{}
+	s.recorded, s.answered = map[baselinePortIndexKey][]string{}, map[baselinePortIndexKey][]string{}
+	states := baseline.AddressStateIndex()
 	s.reached = map[baselinePortIndexKey]bool{}
 	var units []model.Unit
 	for _, unit := range baseline.Units {
@@ -90,6 +107,11 @@ func (s skippedAddresses) expecting(baseline model.Snapshot) skippedAddresses {
 		for _, port := range unit.Ports {
 			key := skippedPortKey(unit.Target, unit.Protocol, port.Port)
 			s.recorded[key] = append(s.recorded[key], port.Evidence...)
+			for _, address := range port.Evidence {
+				if states.State(unit.Protocol, port, address) == "open" {
+					s.answered[key] = append(s.answered[key], address)
+				}
+			}
 			s.reached[name] = s.reached[name] || s.hidesAny(unit.Target, unit.Protocol, port.Evidence)
 		}
 	}
@@ -241,17 +263,26 @@ func sameAddressFamily(a, b string) bool {
 // baseline knows to be on such an address tells that a scan reached the
 // address, so the port may be there too.
 func (s skippedAddresses) hidesPort(target, protocol string, port int, known []string) bool {
+	return s.hidesPortInState(target, protocol, port, slices.Concat(known, s.recorded[skippedPortKey(target, protocol, port)]), isPositivePortState)
+}
+
+// hidesAnswer is hidesPort for a port that the baseline expects to be open. An
+// address that was silent does not make a UDP port of a name open.
+func (s skippedAddresses) hidesAnswer(target, protocol string, port int) bool {
+	return s.hidesPortInState(target, protocol, port, s.answered[skippedPortKey(target, protocol, port)], func(state string) bool { return state == "open" })
+}
+
+func (s skippedAddresses) hidesPortInState(target, protocol string, port int, named []string, wanted func(state string) bool) bool {
 	// Only a name with a DNS answer has skipped addresses. A job can have tens
 	// of thousands of other targets, so leave those out before any search.
 	if len(s.dns[target]) == 0 || len(s.byProtocol[normalizedProtocol(protocol)]) == 0 {
 		return false
 	}
 	key := skippedPortKey(target, protocol, port)
-	named := slices.Concat(known, s.recorded[key])
-	if len(named) == 0 && len(s.reported[key]) == 0 {
+	if len(named) == 0 && len(s.recorded[key]) == 0 && len(s.reported[key]) == 0 {
 		return s.reached[skippedPortKey(target, protocol, 0)]
 	}
-	return s.hidesAny(target, protocol, s.lastExposed(target, protocol, port, named))
+	return s.hidesAny(target, protocol, s.lastSeen(target, protocol, port, named, wanted))
 }
 
 // lastExposed returns the addresses that are expected to expose a port: the
@@ -259,13 +290,19 @@ func (s skippedAddresses) hidesPort(target, protocol string, port int, known []s
 // the skipped ones on which a tracked finding reports it open. A finding is no
 // reason to expect a port on an address that the scan reached.
 func (s skippedAddresses) lastExposed(target, protocol string, port int, named []string) []string {
+	return s.lastSeen(target, protocol, port, named, isPositivePortState)
+}
+
+// lastSeen is lastExposed for the addresses on which the port is expected in a
+// wanted state.
+func (s skippedAddresses) lastSeen(target, protocol string, port int, named []string, wanted func(state string) bool) []string {
 	reported := s.reported[skippedPortKey(target, protocol, port)]
 	addresses := slices.DeleteFunc(slices.Clone(named), func(address string) bool {
-		open, ok := reported[canonicalAddress(address)]
-		return ok && !open
+		state, ok := reported[canonicalAddress(address)]
+		return ok && !wanted(state)
 	})
-	for address, open := range reported {
-		if open && s.hides(target, protocol, address) {
+	for address, state := range reported {
+		if wanted(state) && s.hides(target, protocol, address) {
 			addresses = append(addresses, address)
 		}
 	}
@@ -276,7 +313,13 @@ func (s skippedAddresses) lastExposed(target, protocol string, port int, named [
 // and the scan can come only from the addresses that the scan skipped: the
 // port is missing or in a weaker state, or fingerprints are missing.
 func (s skippedAddresses) explains(before item, now string) bool {
-	return s.any() && withinExpected(before, now) && s.hidesPort(before.Target, before.Protocol, before.Port, nil)
+	if !s.any() || !withinExpected(before, now) {
+		return false
+	}
+	if before.Kind == "port" && isPositivePortState(now) {
+		return s.hidesAnswer(before.Target, before.Protocol, before.Port)
+	}
+	return s.hidesPort(before.Target, before.Protocol, before.Port, nil)
 }
 
 // withinExpected reports whether value has nothing that the baseline port or
@@ -294,24 +337,29 @@ func withinExpected(before item, value string) bool {
 }
 
 // mayStillShow reports whether an address that the scan skipped may still show
-// a tracked port or service finding. addresses are the ones that the finding
-// recorded.
+// a tracked port or service finding.
 //
 // What a finding reports as new, such as an open port or another fingerprint,
-// can only be on the addresses that it recorded. When it reports that something
-// is missing, any address that the baseline records for the port can bring that
-// back, so those count too.
-func (s skippedAddresses) mayStillShow(key string, finding model.Change, addresses []string) bool {
-	if len(addresses) > 0 && !withinExpected(s.expected[key], finding.New) {
-		return s.hidesAny(finding.Target, finding.Protocol, addresses)
+// can only be on the addresses that it recorded. When a silent UDP port started
+// to answer, that is on the addresses that answered. When a finding reports that
+// something is missing, any address that the baseline records for the port can
+// bring that back, so those count too.
+func (s skippedAddresses) mayStillShow(key string, finding trackedFinding) bool {
+	change, expected := finding.change, s.expected[key]
+	switch {
+	case len(finding.addresses) == 0 || withinExpected(expected, change.New):
+		return s.hidesPort(change.Target, change.Protocol, change.Port, finding.addresses)
+	case weakerPortState(expected.Value, change.New):
+		return s.hidesAny(change.Target, change.Protocol, finding.answered())
+	default:
+		return s.hidesAny(change.Target, change.Protocol, finding.addresses)
 	}
-	return s.hidesPort(finding.Target, finding.Protocol, finding.Port, addresses)
 }
 
-// weakerPortState reports whether state is what is left of a name's merged
-// state open when the address that answered is missing.
-func weakerPortState(state, merged string) bool {
-	return merged == "open" && state == "open|filtered"
+// weakerPortState reports whether a port that was open before still is exposed
+// in state, but no longer answers.
+func weakerPortState(state, before string) bool {
+	return before == "open" && state == "open|filtered"
 }
 
 // fingerprintsWithin reports whether a name's service value has no
@@ -329,7 +377,7 @@ func fingerprintsWithin(value, merged string) bool {
 // continues reports whether a change that the scan reports is what is left of
 // a tracked finding with the same key without the addresses that the scan
 // skipped: the port is in a weaker state, or fingerprints are missing.
-func (s skippedAddresses) continues(state *model.JobState, finding trackedFinding, change model.Change) bool {
+func (s skippedAddresses) continues(finding trackedFinding, change model.Change) bool {
 	if finding.change.Kind != change.Kind {
 		return false
 	}
@@ -338,66 +386,75 @@ func (s skippedAddresses) continues(state *model.JobState, finding trackedFindin
 		if !weakerPortState(change.New, finding.change.New) {
 			return false
 		}
+		if len(finding.addresses) > 0 {
+			return s.hidesAny(change.Target, change.Protocol, finding.answered())
+		}
 	case "service":
 		if change.New == finding.change.New || !fingerprintsWithin(change.New, finding.change.New) {
 			return false
 		}
-	case "port-address":
-		// A change on one address has the merged state of the name's port, so
-		// another address may be the one that answered. The skipped address may
-		// be that one when the baseline, or a finding for the name, has the port
-		// open there.
-		if !weakerPortState(change.New, finding.change.New) {
-			return false
-		}
-		key := portChangeKey(change.Target, change.Protocol, change.Port)
-		if s.expected[key].Value == "open" {
-			return s.hidesPort(change.Target, change.Protocol, change.Port, nil)
-		}
-		name, ok := findTracked(state, key)
-		return ok && name.change.New == "open" && s.mayStillShow(key, name.change, name.addresses)
 	default:
 		return false
 	}
-	return s.mayStillShow(change.Key, finding.change, finding.addresses)
+	return s.mayStillShow(change.Key, finding)
 }
 
-// trackedFinding is a finding that a job tracks, with the addresses that it
-// recorded.
+// trackedFinding is a finding that a job tracks, with what scans recorded
+// about its addresses.
 type trackedFinding struct {
 	change    model.Change
 	addresses []string
+	states    map[string]string
 }
 
-// findTracked returns the tracked finding with the key that a scan reported
-// last.
-func findTracked(state *model.JobState, key string) (trackedFinding, bool) {
-	if pending, ok := state.Pending[key]; ok {
-		return trackedFinding{pending.Change, pending.Addresses}, true
-	}
-	if incident, ok := state.Incidents[key]; ok {
-		return trackedFinding{incident.Change, incident.Addresses}, true
-	}
-	change, ok := state.SuppressedChanges[key]
-	return trackedFinding{change, state.SuppressedAddresses[key]}, ok
+func pendingFinding(pending model.Pending) trackedFinding {
+	return trackedFinding{pending.Change, pending.Addresses, pending.AddressStates}
 }
 
-// continuedFindings returns the open and suppressed findings that the scan
-// reports in a lesser form only because it skipped an address, by their key.
+func incidentFinding(incident model.Incident) trackedFinding {
+	return trackedFinding{incident.Change, incident.Addresses, incident.AddressStates}
+}
+
+func suppressedFinding(state *model.JobState, key string) trackedFinding {
+	return trackedFinding{state.SuppressedChanges[key], state.SuppressedAddresses[key], state.SuppressedAddressStates[key]}
+}
+
+// stateOn returns the state of the finding's port on one of its addresses when
+// a scan last reached the address.
+func (f trackedFinding) stateOn(address string) string {
+	return cmp.Or(f.states[canonicalAddress(address)], f.change.New)
+}
+
+// answered returns the addresses on which the finding's port was open.
+func (f trackedFinding) answered() []string {
+	return slices.DeleteFunc(slices.Clone(f.addresses), func(address string) bool { return f.stateOn(address) != "open" })
+}
+
+// continuedFindings returns the open and suppressed findings that go on although
+// the scan reports them in a lesser form, by their key:
+//
+//   - the lesser form comes only from an address that the scan skipped;
+//   - the finding is for one address, whose UDP port no longer answers. The port
+//     is still exposed on the address, so this is no new alert.
 //
 // A finding that waits for its confirmation is not among them. This scan did
 // not see it, so it must not confirm it, and what the scan did see must not
 // wait for the skipped address. The confirmation starts over with that.
 func continuedFindings(state *model.JobState, changes []model.Change, skipped skippedAddresses) map[string]model.Change {
-	if !skipped.any() {
-		return nil
-	}
 	continued := map[string]model.Change{}
 	for _, change := range changes {
+		finding := suppressedFinding(state, change.Key)
+		if incident, ok := state.Incidents[change.Key]; ok {
+			finding = incidentFinding(incident)
+		}
+		if change.Kind == "port-address" && weakerPortState(change.New, finding.change.New) {
+			continued[change.Key] = finding.change
+			continue
+		}
 		if _, waits := state.Pending[change.Key]; waits || recovering(state, change.Key) {
 			continue
 		}
-		if finding, ok := findTracked(state, change.Key); ok && skipped.continues(state, finding, change) {
+		if skipped.continues(finding, change) {
 			continued[change.Key] = finding.change
 		}
 	}
@@ -439,7 +496,8 @@ func skippedChangeKeys(state *model.JobState, current model.Snapshot, skipped sk
 		return hidden
 	}
 	observed := items(current)
-	mark := func(key string, change model.Change, addresses []string) {
+	mark := func(key string, finding trackedFinding) {
+		change := finding.change
 		switch change.Kind {
 		case "port-address":
 			if skipped.hides(change.Target, change.Protocol, change.Address) {
@@ -458,72 +516,90 @@ func skippedChangeKeys(state *model.JobState, current model.Snapshot, skipped sk
 			// A service is compared for the whole name only. When the scan sees
 			// less than the baseline has, no change tells so, and the service must
 			// not count as recovered.
-			partial := change.Kind == "service" && !asExpected && skipped.hidesPort(change.Target, change.Protocol, change.Port, addresses)
-			if partial || skipped.mayStillShow(key, change, addresses) {
+			partial := change.Kind == "service" && !asExpected && skipped.hidesPort(change.Target, change.Protocol, change.Port, finding.addresses)
+			if partial || skipped.mayStillShow(key, finding) {
 				hidden[key] = true
 			}
 		}
 	}
 	for key, pending := range state.Pending {
-		mark(key, pending.Change, pending.Addresses)
+		mark(key, pendingFinding(pending))
 	}
 	for key, incident := range state.Incidents {
-		mark(key, incident.Change, incident.Addresses)
+		mark(key, incidentFinding(incident))
 	}
-	for key, change := range state.SuppressedChanges {
-		mark(key, change, state.SuppressedAddresses[key])
+	for key := range state.SuppressedChanges {
+		mark(key, suppressedFinding(state, key))
 	}
 	eachKeyOnlySuppression(state, func(key string) {
 		if change, ok := portChangeFromKey(key); ok {
-			mark(key, change, nil)
+			mark(key, trackedFinding{change: change})
 		}
 	})
 	return hidden
 }
 
-// changeAddresses returns, for each port and service change of a DNS target,
-// the addresses that expose its port in the scan.
-func changeAddresses(changes []model.Change, current model.Snapshot) map[string][]string {
-	var addresses map[string][]string
+// seenAddresses are the addresses that expose the port of a finding. states has
+// the state of a port or port-address finding on each of them, unless that is
+// the state of the finding everywhere.
+type seenAddresses struct {
+	all    []string
+	states map[string]string
+}
+
+// changeAddresses returns, for each change of a DNS target that the scan
+// reports, the addresses that expose its port. An address that the scan skipped
+// stays listed when the finding already had it: the scan cannot tell whether it
+// still exposes the port, so the finding must not recover without it. A scan that
+// saw the finding gone also saw it gone there.
+func changeAddresses(state *model.JobState, changes []model.Change, current model.Snapshot, skipped skippedAddresses, continued map[string]model.Change) map[string]seenAddresses {
+	addresses := map[string]seenAddresses{}
 	var units map[string]model.Unit
+	var index model.AddressStateIndex
 	for _, change := range changes {
-		if (change.Kind != "port" && change.Kind != "service") || !isDNSComparisonTarget(change.Target) {
+		if !isDNSComparisonTarget(change.Target) {
+			continue
+		}
+		reported := change.New
+		if finding, ok := continued[change.Key]; ok {
+			reported = finding.New
+		}
+		if change.Kind == "port-address" {
+			states := map[string]string{canonicalAddress(change.Address): change.New}
+			addresses[change.Key] = seenAddresses{states: model.DifferingStates(states, reported)}
+			continue
+		}
+		if change.Kind != "port" && change.Kind != "service" {
 			continue
 		}
 		if units == nil {
-			units, addresses = unitMap(current), map[string][]string{}
+			units, index = unitMap(current), current.AddressStateIndex()
 		}
+		var seen seenAddresses
+		states := map[string]string{}
 		for _, port := range units[change.Target+"\x00"+change.Protocol].Ports {
 			if port.Port == change.Port && isPositivePortState(port.State) && len(port.Evidence) > 0 {
-				addresses[change.Key] = slices.Clone(port.Evidence)
+				seen.all = slices.Clone(port.Evidence)
+				for _, address := range port.Evidence {
+					states[canonicalAddress(address)] = index.State(change.Protocol, port, address)
+				}
 				break
 			}
 		}
-	}
-	return addresses
-}
-
-// withSkippedAddresses adds to the addresses of each reported finding the ones
-// that it already had and that the scan skipped. The scan cannot tell whether
-// they still expose the port, so the finding must not recover without them. A
-// scan that saw the finding gone also saw it gone there.
-func withSkippedAddresses(state *model.JobState, changes []model.Change, addresses map[string][]string, skipped skippedAddresses) map[string][]string {
-	if !skipped.any() {
-		return addresses
-	}
-	for _, change := range changes {
-		if recovering(state, change.Key) {
-			continue
-		}
-		for _, address := range slices.Concat(state.Pending[change.Key].Addresses, state.Incidents[change.Key].Addresses, state.SuppressedAddresses[change.Key]) {
-			if !skipped.hides(change.Target, change.Protocol, address) || slices.Contains(addresses[change.Key], address) {
-				continue
+		if skipped.any() && !recovering(state, change.Key) {
+			for _, finding := range []trackedFinding{pendingFinding(state.Pending[change.Key]), incidentFinding(state.Incidents[change.Key]), suppressedFinding(state, change.Key)} {
+				for _, address := range finding.addresses {
+					if skipped.hides(change.Target, change.Protocol, address) && !slices.Contains(seen.all, address) {
+						seen.all = append(seen.all, address)
+						states[canonicalAddress(address)] = finding.stateOn(address)
+					}
+				}
 			}
-			if addresses == nil {
-				addresses = map[string][]string{}
-			}
-			addresses[change.Key] = append(addresses[change.Key], address)
 		}
+		if change.Kind == "port" {
+			seen.states = model.DifferingStates(states, reported)
+		}
+		addresses[change.Key] = seen
 	}
 	return addresses
 }

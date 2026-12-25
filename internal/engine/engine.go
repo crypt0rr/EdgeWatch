@@ -1193,11 +1193,13 @@ func snapshotHashForDNSMode(snapshot model.Snapshot, dnsMode string) string {
 
 // addressSensitiveSnapshotHash extends the snapshot hash, which leaves out
 // port evidence, with the addresses that expose each positive port of a DNS
-// target. Address-sensitive mode compares those addresses, so samples whose
-// ports differ between a name's addresses must not converge into one
+// target, and with the state on each address when a UDP port answers on only
+// some of them. Address-sensitive mode compares those addresses, so samples
+// whose ports differ between a name's addresses must not converge into one
 // baseline. A snapshot without such evidence keeps the snapshot hash.
 func addressSensitiveSnapshotHash(snapshot model.Snapshot) string {
 	hash := snapshot.Hash()
+	states := snapshot.AddressStateIndex()
 	var exposures []string
 	for _, unit := range snapshot.Units {
 		if !isDNSComparisonTarget(unit.Target) {
@@ -1209,6 +1211,9 @@ func addressSensitiveSnapshotHash(snapshot model.Snapshot) string {
 			}
 			addresses := make([]string, 0, len(port.Evidence))
 			for address := range canonicalAddressSet(port.Evidence) {
+				if state := states.State(unit.Protocol, port, address); state != port.State {
+					address += " " + state
+				}
 				addresses = append(addresses, address)
 			}
 			sort.Strings(addresses)
@@ -1711,7 +1716,12 @@ func portAddressKey(target, protocol string, port int, address string) string {
 // merged across its DNS answer, so the port comparison cannot see a port that
 // opens on one address while another address already exposes it, or that
 // closes on one address while another keeps it open. Each such difference is
-// one port-address change.
+// one port-address change, with the states of that address.
+//
+// A silent UDP port (open|filtered) that starts to answer on one address, while
+// another address already answered, is such a change too. When no address
+// answered before, that is a port change. The reverse is no change on its own:
+// the port stays exposed on the address, and answers over UDP can get lost.
 //
 // Only a port that is positive in both snapshots, with address evidence in
 // both, is compared, and only on addresses in both DNS answers: a port that
@@ -1740,6 +1750,7 @@ func comparePortAddressesWithScopeIndexes(old, current model.Snapshot, intersect
 	compared := map[string]struct{}{}
 	var changes []model.Change
 	oldUnits := unitMap(old)
+	oldStates, states := old.AddressStateIndex(), current.AddressStateIndex()
 	for _, unit := range current.Units {
 		if !isDNSComparisonTarget(unit.Target) {
 			continue
@@ -1790,17 +1801,21 @@ func comparePortAddressesWithScopeIndexes(old, current model.Snapshot, intersect
 				}
 				key := portAddressKey(unit.Target, unit.Protocol, port.Port, address)
 				compared[key] = struct{}{}
-				if wasExposed == isExposed {
+				if !wasExposed && !isExposed {
 					continue
 				}
-				change := model.Change{Key: key, Kind: "port-address", Target: unit.Target, Protocol: unit.Protocol, Port: port.Port, Address: address}
+				change := model.Change{Key: key, Kind: "port-address", Severity: "info", Target: unit.Target, Protocol: unit.Protocol, Port: port.Port, Address: address, Old: "not-open", New: "not-open"}
+				if wasExposed {
+					change.Old = oldStates.State(unit.Protocol, oldPort, address)
+				}
 				if isExposed {
-					change.Old, change.New, change.Severity = "not-open", port.State, "critical"
-					if port.State == "open|filtered" {
+					change.New, change.Severity = states.State(unit.Protocol, port, address), "critical"
+					if change.New == "open|filtered" {
 						change.Severity = "warning"
 					}
-				} else {
-					change.Old, change.New, change.Severity = oldPort.State, "not-open", "info"
+				}
+				if wasExposed && isExposed && (oldPort.State != "open" || !weakerPortState(change.Old, change.New)) {
+					continue
 				}
 				changes = append(changes, change)
 			}
@@ -1843,6 +1858,7 @@ func learnMissingPortEvidence(baseline *model.Snapshot, current model.Snapshot, 
 		return
 	}
 	currentUnits := unitMap(current)
+	states := current.AddressStateIndex()
 	for unitIndex := range baseline.Units {
 		unit := &baseline.Units[unitIndex]
 		if !isDNSComparisonTarget(unit.Target) {
@@ -1887,6 +1903,9 @@ func learnMissingPortEvidence(baseline *model.Snapshot, current model.Snapshot, 
 			}
 			sort.Strings(evidence)
 			port.Evidence = evidence
+			if port.State == "open" {
+				port.AddressStates = states.States(unit.Protocol, observed)
+			}
 		}
 	}
 }
@@ -2109,6 +2128,7 @@ func persistentIncidentReminderMessage(count int) string {
 func mergeForScopeChange(old, candidate model.Snapshot) model.Snapshot {
 	result := cloneSnapshot(candidate)
 	oldUnits := unitMap(old)
+	oldStates := old.AddressStateIndex()
 	candidateUnits := unitMap(candidate)
 	candidateScopes := newScopeIndex(candidate)
 	candidateTargets := make(map[string]struct{}, len(candidate.Scopes))
@@ -2154,6 +2174,9 @@ func mergeForScopeChange(old, candidate model.Snapshot) model.Snapshot {
 							ports[p.Port] = current
 						}
 					} else {
+						// The hosts are those of the candidate, which do not have
+						// this port.
+						p.AddressStates = oldStates.States(protocol, p)
 						ports[p.Port] = p
 					}
 				}
@@ -2189,6 +2212,7 @@ func mergeForScopeChange(old, candidate model.Snapshot) model.Snapshot {
 			if !candidateScopes.allows(target, protocol, p.Port, true) {
 				p.Service = ""
 			}
+			p.AddressStates = oldStates.States(protocol, p)
 			clone.Ports = append(clone.Ports, p)
 		}
 		if addresses := result.DNS[target]; len(addresses) > 0 {

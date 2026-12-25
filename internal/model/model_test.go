@@ -263,18 +263,28 @@ func TestCompleteWithoutResponse(t *testing.T) {
 
 func TestSetSuppressedAddresses(t *testing.T) {
 	t.Parallel()
+	const ssh, snmp = "port|edge.example|tcp|22", "port|edge.example|udp|161"
 	var state JobState
 	// A finding without addresses leaves no entry, also in a new state.
-	state.SetSuppressedAddresses("port|edge.example|tcp|22", nil)
-	if state.SuppressedAddresses != nil {
-		t.Fatalf("addresses of an empty state = %v", state.SuppressedAddresses)
+	state.SetSuppressedAddresses(ssh, nil, nil)
+	if state.SuppressedAddresses != nil || state.SuppressedAddressStates != nil {
+		t.Fatalf("addresses of an empty state = %v with the states %v", state.SuppressedAddresses, state.SuppressedAddressStates)
 	}
-	state.SetSuppressedAddresses("port|edge.example|tcp|22", []string{"192.0.2.10", "2001:db8::10"})
-	state.SetSuppressedAddresses("port|edge.example|tcp|443", []string{"192.0.2.10"})
+	both := []string{"192.0.2.10", "2001:db8::10"}
+	states := map[string]string{"192.0.2.10": "open", "2001:db8::10": "open|filtered"}
+	state.SetSuppressedAddresses(ssh, both, nil)
+	state.SetSuppressedAddresses(snmp, both, states)
 	// A later finding without addresses replaces the entry of its own key only.
-	state.SetSuppressedAddresses("port|edge.example|tcp|22", nil)
-	want := map[string][]string{"port|edge.example|tcp|443": {"192.0.2.10"}}
-	if !reflect.DeepEqual(state.SuppressedAddresses, want) {
+	state.SetSuppressedAddresses(ssh, nil, nil)
+	if want := map[string][]string{snmp: both}; !reflect.DeepEqual(state.SuppressedAddresses, want) {
 		t.Fatalf("suppressed addresses = %v, want %v", state.SuppressedAddresses, want)
+	}
+	if want := map[string]map[string]string{snmp: states}; !reflect.DeepEqual(state.SuppressedAddressStates, want) {
+		t.Fatalf("suppressed states = %v, want %v", state.SuppressedAddressStates, want)
+	}
+	// The states go when every address has the state of the finding again.
+	state.SetSuppressedAddresses(snmp, both, nil)
+	if len(state.SuppressedAddressStates) != 0 || !reflect.DeepEqual(state.SuppressedAddresses[snmp], both) {
+		t.Fatalf("suppressed addresses = %v with the states %v", state.SuppressedAddresses, state.SuppressedAddressStates)
 	}
 }

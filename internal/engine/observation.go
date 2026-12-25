@@ -30,13 +30,11 @@ type observation struct {
 	// unobserved are findings that the scan did not observe. They keep their
 	// pending count, suppression and recovery count for a later scan.
 	unobserved map[string]bool
-	// addresses are the addresses that expose the port of each port and
-	// service change of a DNS target that the scan reports. An address that
-	// the scan skipped stays listed when the finding already had it.
-	addresses map[string][]string
-	// continued are the open and suppressed findings that the scan reports in
-	// a lesser form only because it skipped an address. They go on as they
-	// were.
+	// addresses are the addresses that expose the port of each change of a
+	// DNS target that the scan reports, as changeAddresses returns them.
+	addresses map[string]seenAddresses
+	// continued are the open and suppressed findings that go on as they were,
+	// although the scan reports them in a lesser form.
 	continued map[string]model.Change
 }
 
@@ -89,11 +87,8 @@ type missingCoverage struct {
 // and the total-loss guard never retire a finding beyond the scope change,
 // and neither does a skipped address.
 func observe(state *model.JobState, job config.Job, view scanView) observation {
-	seen := observation{
-		retired: map[string]bool{}, unobserved: map[string]bool{},
-		addresses: withSkippedAddresses(state, view.changes, changeAddresses(view.changes, view.snapshot), view.skipped),
-		continued: continuedFindings(state, view.changes, view.skipped),
-	}
+	seen := observation{retired: map[string]bool{}, unobserved: map[string]bool{}, continued: continuedFindings(state, view.changes, view.skipped)}
+	seen.addresses = changeAddresses(state, view.changes, view.snapshot, view.skipped, seen.continued)
 	if state.Baseline == nil {
 		return seen
 	}
@@ -159,7 +154,7 @@ func (o observation) retireFrom(state *model.JobState) {
 		delete(state.Incidents, key)
 		delete(state.Suppressed, key)
 		delete(state.SuppressedChanges, key)
-		delete(state.SuppressedAddresses, key)
+		state.SetSuppressedAddresses(key, nil, nil)
 	}
 }
 
@@ -453,6 +448,26 @@ func portChangeFromKey(key string) (model.Change, bool) {
 	return model.Change{Key: key, Kind: parts[0], Target: strings.Join(parts[1:len(parts)-2], "|"), Protocol: parts[len(parts)-2], Port: port}, true
 }
 
+// confirmedBy returns a pending change after one more scan, which reports change
+// for the same finding. A scan with another value starts the count over.
+//
+// A UDP port that appeared on one address of a name can answer in one scan and be
+// silent in the next. The port is exposed there in both, so each of these scans
+// confirms the state open|filtered. Only scans in a row that saw it answer
+// confirm the state open.
+func confirmedBy(pending model.Pending, change model.Change) model.Pending {
+	if pending.Change.Old == change.Old {
+		onAddress := change.Kind == "port-address"
+		switch {
+		case pending.Change.New == change.New, onAddress && weakerPortState(change.New, pending.Change.New):
+			return model.Pending{Change: change, Count: pending.Count + 1}
+		case onAddress && weakerPortState(pending.Change.New, change.New):
+			return model.Pending{Change: pending.Change, Count: pending.Count + 1, Answered: pending.Answered + 1}
+		}
+	}
+	return model.Pending{Change: change, Count: 1}
+}
+
 func applyChanges(state *model.JobState, job, scanID string, current []model.Change, required int, now time.Time) []model.Event {
 	return applyObservedChanges(state, job, scanID, current, required, now, observation{})
 }
@@ -488,7 +503,7 @@ func applyObservedChanges(state *model.JobState, job, scanID string, current []m
 			}
 			delete(state.Suppressed, key)
 			delete(state.SuppressedChanges, key)
-			delete(state.SuppressedAddresses, key)
+			state.SetSuppressedAddresses(key, nil, nil)
 			continue
 		}
 		suppressedThisScan[key] = true
@@ -503,7 +518,7 @@ func applyObservedChanges(state *model.JobState, job, scanID string, current []m
 		// cleanup here so a state written by an older server cannot leak a
 		// suppressed row or pending confirmation into the next scan.
 		if _, ok := currentMap[key]; ok {
-			state.SetSuppressedAddresses(key, seen.addresses[key])
+			state.SetSuppressedAddresses(key, seen.addresses[key].all, seen.addresses[key].states)
 		}
 		delete(currentMap, key)
 		delete(state.Pending, key)
@@ -524,24 +539,24 @@ func applyObservedChanges(state *model.JobState, job, scanID string, current []m
 		if incident, ok := state.Incidents[key]; ok && incident.Change.New == c.New {
 			incident.LastSeenAt = now
 			incident.RecoveryCount = 0
-			incident.Addresses = seen.addresses[key]
+			incident.Addresses, incident.AddressStates = seen.addresses[key].all, seen.addresses[key].states
 			state.Incidents[key] = incident
 			delete(state.Pending, key)
 			continue
 		}
-		p := state.Pending[key]
-		if p.Change.New == c.New && p.Change.Old == c.Old {
-			p.Count++
-		} else {
-			p = model.Pending{Change: c, Count: 1}
-		}
-		p.Addresses = seen.addresses[key]
-		if p.Count >= required {
-			state.Incidents[key] = model.Incident{Change: c, ScanID: scanID, OpenedAt: now, LastSeenAt: now, Addresses: seen.addresses[key]}
-			delete(state.Pending, key)
-			opened = append(opened, c)
-		} else {
+		p := confirmedBy(state.Pending[key], c)
+		p.Addresses, p.AddressStates = seen.addresses[key].all, seen.addresses[key].states
+		if p.Count < required {
 			state.Pending[key] = p
+			continue
+		}
+		state.Incidents[key] = model.Incident{Change: p.Change, ScanID: scanID, OpenedAt: now, LastSeenAt: now, Addresses: p.Addresses, AddressStates: p.AddressStates}
+		delete(state.Pending, key)
+		opened = append(opened, p.Change)
+		if p.Answered > 0 {
+			// The port answered in the last scans, and the incident does not say
+			// so. These scans count for the change that does.
+			state.Pending[key] = model.Pending{Change: c, Count: p.Answered}
 		}
 	}
 	for key, change := range expiredSuppression {
@@ -549,7 +564,7 @@ func applyObservedChanges(state *model.JobState, job, scanID string, current []m
 		if !ok || currentChange.New != change.New {
 			continue
 		}
-		state.Incidents[key] = model.Incident{Change: currentChange, ScanID: scanID, OpenedAt: now, LastSeenAt: now, Addresses: seen.addresses[key]}
+		state.Incidents[key] = model.Incident{Change: currentChange, ScanID: scanID, OpenedAt: now, LastSeenAt: now, Addresses: seen.addresses[key].all, AddressStates: seen.addresses[key].states}
 		opened = append(opened, currentChange)
 	}
 	for key := range state.Pending {

@@ -197,11 +197,10 @@ address. When the address gets a route, its open ports are reported as changes.
 
 An incident for a port or a service of a name can involve several addresses. It
 stays open while a skipped address may still show it, with the state that it
-had before the route was lost. For a UDP port that was open or silent on several
-addresses before that, EdgeWatch does not know which of them answered, so such an
-incident can also stay open after the port went silent on an address that was
-scanned. When an address loses its route for good, incidents on it stay open
-until you accept or suppress them.
+had before the route was lost. For a UDP port, the state of each address counts:
+an `open` port stays open while a skipped address may still answer, and a skipped
+address that was silent does not keep it open. When an address loses its route
+for good, incidents on it stay open until you accept or suppress them.
 
 An incident that opens while the route is missing involves only the addresses
 that were scanned, so it ends when none of them shows it any more. A service is

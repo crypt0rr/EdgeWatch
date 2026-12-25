@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"math/rand/v2"
 	"strings"
 	"testing"
 	"time"
@@ -87,11 +88,11 @@ func TestIncidentReminderCadenceEnforcesIntervalsAndBoundaries(t *testing.T) {
 	if state.LastIncidentReminderAt == nil || !state.LastIncidentReminderAt.Equal(firstReminder) {
 		t.Fatalf("last reminder time=%v, want %v", state.LastIncidentReminderAt, firstReminder)
 	}
-	if events := run("too-soon", firstReminder.Add(23*time.Hour+59*time.Minute)); hasEventType(events, "changes-reminder") {
+	if events := run("too-soon", firstReminder.Add(22*time.Hour+47*time.Minute)); hasEventType(events, "changes-reminder") {
 		t.Fatalf("daily cadence sent early reminder: %#v", events)
 	}
-	if events := run("boundary", firstReminder.Add(24*time.Hour)); len(events) != 1 || events[0].Type != "changes-reminder" {
-		t.Fatalf("reminder at exact daily boundary: %#v", events)
+	if events := run("boundary", firstReminder.Add(22*time.Hour+48*time.Minute)); len(events) != 1 || events[0].Type != "changes-reminder" {
+		t.Fatalf("reminder at the end of the daily interval: %#v", events)
 	}
 }
 
@@ -106,10 +107,10 @@ func TestIncidentReminderDueSupportsEveryCadenceAndFallsBack(t *testing.T) {
 	}{
 		{name: "first reminder", cadence: store.IncidentReminderCadenceDaily, noPrevious: true, want: true},
 		{name: "every scan", cadence: store.IncidentReminderCadenceEveryScan, elapsed: time.Minute, want: true},
-		{name: "hourly before boundary", cadence: store.IncidentReminderCadenceHourly, elapsed: time.Hour - time.Second, want: false},
-		{name: "hourly at boundary", cadence: store.IncidentReminderCadenceHourly, elapsed: time.Hour, want: true},
-		{name: "six hours before boundary", cadence: store.IncidentReminderCadenceSixHours, elapsed: 6*time.Hour - time.Second, want: false},
-		{name: "six hours at boundary", cadence: store.IncidentReminderCadenceSixHours, elapsed: 6 * time.Hour, want: true},
+		{name: "hourly before boundary", cadence: store.IncidentReminderCadenceHourly, elapsed: 57*time.Minute - time.Second, want: false},
+		{name: "hourly at boundary", cadence: store.IncidentReminderCadenceHourly, elapsed: 57 * time.Minute, want: true},
+		{name: "six hours before boundary", cadence: store.IncidentReminderCadenceSixHours, elapsed: 6*time.Hour - 18*time.Minute - time.Second, want: false},
+		{name: "six hours at boundary", cadence: store.IncidentReminderCadenceSixHours, elapsed: 6*time.Hour - 18*time.Minute, want: true},
 		{name: "unknown persisted cadence falls back", cadence: "future_value", elapsed: time.Minute, want: true},
 	}
 	for _, test := range cases {
@@ -120,6 +121,43 @@ func TestIncidentReminderDueSupportsEveryCadenceAndFallsBack(t *testing.T) {
 			}
 			if got := incidentReminderDue(previous, test.cadence, last.Add(test.elapsed)); got != test.want {
 				t.Fatalf("incidentReminderDue(%v, %q)=%t, want %t", test.elapsed, test.cadence, got, test.want)
+			}
+		})
+	}
+}
+
+// The duration of a scan varies, and with it the time between two finished
+// scans. A job whose schedule matches the cadence still sends a reminder with
+// every scan, and a job that scans more often keeps to the cadence.
+func TestIncidentReminderFollowsAScheduleWithVaryingDurations(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, cadence string
+		every         time.Duration
+		scans         int
+		// reminders is the number of scans that send one.
+		reminders int
+	}{
+		{"hourly", store.IncidentReminderCadenceHourly, time.Hour, 720, 720},
+		{"every six hours", store.IncidentReminderCadenceSixHours, 6 * time.Hour, 720, 720},
+		{"daily", store.IncidentReminderCadenceDaily, 24 * time.Hour, 365, 365},
+		{"every five minutes with an hourly cadence", store.IncidentReminderCadenceHourly, 5 * time.Minute, 720 * 12, 720},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			random := rand.New(rand.NewPCG(1, 2))
+			start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			var last *time.Time
+			reminders := 0
+			for scan := range test.scans {
+				finished := start.Add(time.Duration(scan)*test.every + time.Duration(random.Int64N(int64(time.Minute))))
+				if incidentReminderDue(last, test.cadence, finished) {
+					last = &finished
+					reminders++
+				}
+			}
+			if reminders != test.reminders {
+				t.Fatalf("%d of %d scans sent a reminder, want %d", reminders, test.scans, test.reminders)
 			}
 		})
 	}
@@ -256,7 +294,7 @@ func TestManagedReminderCadencePersistsAcrossRestartAndIsPerJob(t *testing.T) {
 		t.Fatal(err)
 	}
 	engine.Store = db
-	if got := run(recordA.ID, job, "a-after-restart-early", base.Add(23*time.Hour+2*time.Minute), 80); hasEventType(got, "changes-reminder") {
+	if got := run(recordA.ID, job, "a-after-restart-early", base.Add(22*time.Hour+49*time.Minute), 80); hasEventType(got, "changes-reminder") {
 		t.Fatalf("restart reset reminder cadence: %#v", got)
 	}
 	if got := run(recordA.ID, job, "a-after-restart-due", base.Add(24*time.Hour+2*time.Minute), 80); !hasEventType(got, "changes-reminder") {

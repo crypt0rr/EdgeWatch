@@ -222,17 +222,20 @@ enabled by default. After a fully successful scan that still confirms an open
 incident, EdgeWatch sends a grouped reminder to that job's selected
 destinations. New incidents continue to get their initial alert; suppressed
 incidents and incomplete, failed, canceled, or timed-out scans do not generate
-reminders. The first successful follow-up may send a reminder immediately;
-the selected cadence limits later reminders. Administrators can turn reminders
-off or choose one minimum cadence for the business unit: hourly (the default),
+reminders. The first successful follow-up may send a reminder immediately; the
+selected cadence limits later reminders. Administrators can turn reminders off
+or choose one minimum cadence for the business unit: hourly (the default),
 every six hours, daily, or every successful scan. EdgeWatch applies the cadence
-to each job separately. Existing saved cadence choices are retained
-during upgrades; legacy every-scan values with no reminder-setting audit
-history are treated as inherited defaults and changed to hourly. If an older
-version recorded any reminder-setting action, EdgeWatch keeps the stored
-cadence because that action may have saved an explicit every-scan choice. The
-cadence survives restarts and does not change incident detection or job
-routing.
+to each job separately. Because scans do not all take equally long, a reminder
+can come a little earlier than its cadence: up to 3 minutes for hourly, 18
+minutes for every six hours, and 72 minutes for daily. A job whose schedule
+matches the cadence then sends a reminder with every scan. Existing saved
+cadence choices are retained during upgrades; legacy every-scan values with no
+reminder-setting audit history are treated as inherited defaults and changed to
+hourly. If an older version recorded any reminder-setting action, EdgeWatch
+keeps the stored cadence because that action may have saved an explicit
+every-scan choice. The cadence survives restarts and does not change incident
+detection or job routing.
 
 ## Changing destinations
 

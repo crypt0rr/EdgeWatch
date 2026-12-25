@@ -277,6 +277,11 @@ func processSuccessWithReminderSettings(state *model.JobState, job config.Job, s
 	return events, changes, nil
 }
 
+// incidentReminderDue reports whether a scan that finished now sends a reminder.
+// A reminder is due a twentieth of its interval early. Scans of one job do not
+// all take equally long, so a job whose schedule matches the cadence would
+// otherwise miss every reminder of a scan that was a little faster than the one
+// before.
 func incidentReminderDue(last *time.Time, cadence string, now time.Time) bool {
 	if last == nil || cadence == store.IncidentReminderCadenceEveryScan {
 		return true
@@ -294,7 +299,7 @@ func incidentReminderDue(last *time.Time, cadence string, now time.Time) bool {
 		// future or corrupted database like the historical every-scan default.
 		return true
 	}
-	return !now.Before(last.Add(interval))
+	return !now.Before(last.Add(interval - interval/20))
 }
 
 // baselineSurfaceIsExplicitlyDown reports whether every effective address

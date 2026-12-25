@@ -55,7 +55,7 @@ export function PlatformShell({ displayName, permissions, onLogout }: { displayN
     }
   }, [currentLabel, location.pathname])
   return <div className="app-shell platform-shell">
-    <a className="skip-link" href="#main-content">Skip to content</a>
+    <button type="button" className="skip-link" onClick={() => mainRef.current?.focus()}>Skip to content</button>
     <aside id="primary-navigation" ref={drawerRef} role={isMobile && open ? 'dialog' : undefined} aria-label="Primary navigation" aria-modal={isMobile && open ? true : undefined} aria-hidden={isMobile ? !open : undefined} inert={isMobile ? !open : undefined} className={open ? 'sidebar open' : 'sidebar'}>
       <div className="brand"><span className="brand-mark"><Wifi size={19} /></span><span>EdgeWatch</span><button type="button" className="drawer-close" aria-label="Close navigation" onClick={() => setOpen(false)}><X size={19} /></button></div>
       <div className="unit-chip platform" title="Platform console: no unit data"><Landmark size={15} aria-hidden="true" /><span><small>Platform console</small><strong>All business units</strong></span></div>

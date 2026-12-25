@@ -61,7 +61,9 @@ schedule-offset suggestion when another active job is nearby; the administrator
 can keep concurrent times.
 
 The **Jobs** and **Perimeter** pages show the business unit's scheduled
-scan-slot demand against its effective slot capacity. The estimate is a best
+scan-slot demand against its effective slot capacity. The figure and any
+warning are always visible; **How this is estimated** opens a summary of the
+method, which this section describes in full. The estimate is a best
 estimate of a typical day. Jobs with scan history from their current scan
 settings use their 11 most recent samples, and each run of a job holds a slot
 for the mean of those samples' run durations:

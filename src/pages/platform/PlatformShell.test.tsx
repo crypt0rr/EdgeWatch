@@ -53,7 +53,11 @@ describe('platform console shell', () => {
     expect(screen.getByText('All business units')).toBeInTheDocument()
     expect(screen.getByText('Platform administrator')).toBeInTheDocument()
     expect(screen.getByLabelText('Breadcrumb: Platform / Units')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Skip to content' })).toHaveAttribute('href', '#main-content')
+    const historyLength = window.history.length
+    fireEvent.click(screen.getByRole('button', { name: 'Skip to content' }))
+    expect(document.getElementById('main-content')).toHaveFocus()
+    expect(window.location.hash).toBe('')
+    expect(window.history.length).toBe(historyLength)
     expect(document.title).toBe('Units · EdgeWatch')
     await waitFor(() => expect(screen.getByText('EdgeWatch v0.19.0')).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))

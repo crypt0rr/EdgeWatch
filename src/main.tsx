@@ -377,7 +377,7 @@ export function Shell({ displayName, role, permissions, onLogout, unit }: { disp
     }
   }, [breadcrumb, location.pathname])
   return <div className="app-shell">
-    <a className="skip-link" href="#main-content">Skip to content</a>
+    <button type="button" className="skip-link" onClick={() => mainRef.current?.focus()}>Skip to content</button>
     <aside id="primary-navigation" ref={drawerRef} role={isMobile && open ? 'dialog' : undefined} aria-label="Primary navigation" aria-modal={isMobile && open ? true : undefined} aria-hidden={isMobile ? !open : undefined} inert={isMobile ? !open : undefined} className={open ? 'sidebar open' : 'sidebar'}>
       <div className="brand"><span className="brand-mark"><Wifi size={19} /></span><span>EdgeWatch</span><button type="button" className="drawer-close" aria-label="Close navigation" onClick={() => setOpen(false)}><X size={19} /></button></div>
       {unit && <div className="unit-chip" title={`Business unit: ${unit.name}`}><Building2 size={15} aria-hidden="true" /><span><small>Business unit</small><strong>{unit.name}</strong></span></div>}

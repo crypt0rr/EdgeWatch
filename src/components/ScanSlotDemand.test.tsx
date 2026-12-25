@@ -53,6 +53,29 @@ describe('ScanSlotDemandNotice', () => {
     expect(screen.queryByText(/longer than (its|their) schedules? allows?/)).not.toBeInTheDocument()
   })
 
+  it('folds the method and keeps the figure and the warnings in view', async () => {
+    vi.mocked(scanSlotDemand).mockResolvedValue({
+      enabled_jobs: 0,
+      history_jobs: 0,
+      lower_bound_jobs: 0,
+      unestimated_jobs: 2,
+      work_limited_jobs: 2,
+      cadence_unattainable_jobs: 2,
+      slots: 1,
+      estimated_slot_seconds_per_day: 30 * 3600,
+      capacity_slot_seconds_per_day: 24 * 3600,
+      utilization_percent: 125,
+      over_capacity: true,
+    })
+    renderWithProviders(<ScanSlotDemandNotice />)
+    const method = (await screen.findByText('How this is estimated')).closest('details')!
+    expect(method).not.toHaveAttribute('open')
+    expect(method).toContainElement(screen.getByText(/Expected durations come from each job’s 11 most recent scan samples/))
+    for (const shown of [/Scheduled scan demand exceeds capacity/, /30 slot-hours\/day/, /shared by all business units/, /the scheduler skips those ticks/, /cannot fully bound/, /too costly to simulate/, /No enabled jobs contribute/]) {
+      expect(method).not.toContainElement(screen.getByText(shown))
+    }
+  })
+
   it('counts jobs left out at the work limit apart from jobs it cannot estimate', async () => {
     vi.mocked(scanSlotDemand).mockResolvedValue({
       enabled_jobs: 4,

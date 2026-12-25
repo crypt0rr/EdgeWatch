@@ -66,11 +66,13 @@ describe('notification delivery outcomes', () => {
     const panel = await openFailedAlerts()
     vi.mocked(redeliverTerminalDeliveries).mockResolvedValueOnce({ redelivered: 1 })
     fireEvent.click(within(panel).getByRole('button', { name: 'Redeliver Incident opened for edge' }))
-    await within(panel).findByText('1 alert queued for redelivery to Mattermost.')
+    await screen.findByText('1 alert queued for redelivery to Mattermost.')
+    await waitFor(() => expect(within(panel).getByRole('button', { name: 'Redeliver all' })).toBeEnabled())
     expect(redeliverTerminalDeliveries).toHaveBeenCalledWith('destination-1', [12])
 
     fireEvent.click(within(panel).getByRole('button', { name: 'Redeliver all' }))
-    await within(panel).findByText('2 alerts queued for redelivery to Mattermost.')
+    await screen.findByText('2 alerts queued for redelivery to Mattermost.')
+    expect(screen.queryByText('1 alert queued for redelivery to Mattermost.')).not.toBeInTheDocument()
     expect(redeliverTerminalDeliveries).toHaveBeenLastCalledWith('destination-1', undefined)
   })
 
@@ -78,11 +80,84 @@ describe('notification delivery outcomes', () => {
     const panel = await openFailedAlerts()
     vi.mocked(redeliverTerminalDeliveries).mockResolvedValueOnce({ redelivered: 0 })
     fireEvent.click(within(panel).getByRole('button', { name: 'Redeliver all' }))
-    await within(panel).findByText('No failed alerts were left to redeliver.')
+    await screen.findByText('No failed alerts were left to redeliver.')
+    await waitFor(() => expect(within(panel).getByRole('button', { name: 'Redeliver all' })).toBeEnabled())
 
     vi.mocked(redeliverTerminalDeliveries).mockRejectedValueOnce(new APIError('notification destination not found', 'not_found'))
     fireEvent.click(within(panel).getByRole('button', { name: 'Redeliver all' }))
     expect(await within(panel).findByRole('alert')).toHaveTextContent('notification destination not found')
+    expect(screen.queryByText('No failed alerts were left to redeliver.')).not.toBeInTheDocument()
+  })
+
+  it('keeps the result and the focus in the row after the last failed alert is queued', async () => {
+    const panel = await openFailedAlerts()
+    const all = within(panel).getByRole('button', { name: 'Redeliver all' })
+    all.focus()
+    let answer!: (value: { redelivered: number }) => void
+    vi.mocked(redeliverTerminalDeliveries).mockReturnValueOnce(new Promise(resolve => { answer = resolve }))
+    fireEvent.click(all)
+    // A browser takes the focus from a button that becomes disabled.
+    await waitFor(() => expect(all).toBeDisabled())
+    all.blur()
+    expect(document.body).toHaveFocus()
+
+    vi.mocked(listNotificationDestinations).mockResolvedValue({ ...response, destinations: [{ ...destination, terminal_failures: 0, pending: 2 }] } as never)
+    vi.mocked(listTerminalDeliveries).mockResolvedValue({ deliveries: [], next_before: null })
+    await act(async () => { answer({ redelivered: 2 }) })
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Failed alerts for Mattermost' })).not.toBeInTheDocument())
+    const result = screen.getByText('2 alerts queued for redelivery to Mattermost.')
+    expect(result).toHaveAttribute('role', 'status')
+    expect(result.closest('.notification-row')).toContainElement(screen.getByText('Mattermost'))
+    expect(result).toHaveFocus()
+  })
+
+  it('leaves the focus where the user moved it during a redelivery', async () => {
+    const panel = await openFailedAlerts()
+    let answer!: (value: { redelivered: number }) => void
+    vi.mocked(redeliverTerminalDeliveries).mockReturnValueOnce(new Promise(resolve => { answer = resolve }))
+    fireEvent.click(within(panel).getByRole('button', { name: 'Redeliver all' }))
+    const elsewhere = screen.getByRole('button', { name: /Refresh/ })
+    elsewhere.focus()
+    await act(async () => { answer({ redelivered: 2 }) })
+    await screen.findByText('2 alerts queued for redelivery to Mattermost.')
+    expect(elsewhere).toHaveFocus()
+  })
+
+  it('returns the focus to the button of a redelivery that failed', async () => {
+    const panel = await openFailedAlerts()
+    const one = within(panel).getByRole('button', { name: 'Redeliver Incident opened for edge' })
+    let refuse!: (reason: Error) => void
+    vi.mocked(redeliverTerminalDeliveries).mockReturnValueOnce(new Promise((_, reject) => { refuse = reject }))
+    fireEvent.click(one)
+    await waitFor(() => expect(one).toBeDisabled())
+    one.blur()
+    await act(async () => { refuse(new Error('unavailable')) })
+    expect(within(panel).getByRole('alert')).toHaveTextContent('unavailable')
+    expect(one).toBeEnabled()
+    expect(one).toHaveFocus()
+  })
+
+  it('leads back to the newest failed alerts from an older page that is empty', async () => {
+    const waiting = Array.from({ length: 51 }, (_, index) => ({ ...failed[0], id: 51 - index, job: `job-${51 - index}` }))
+    vi.mocked(listTerminalDeliveries).mockImplementation(async (_, before) => {
+      const rows = waiting.filter(delivery => before === undefined || delivery.id < before)
+      return { deliveries: rows.slice(0, 50), next_before: rows.length > 50 ? rows[49].id : null }
+    })
+    vi.mocked(redeliverTerminalDeliveries).mockImplementation(async (_, ids) => {
+      waiting.splice(waiting.findIndex(delivery => delivery.id === ids![0]), 1)
+      return { redelivered: 1 }
+    })
+    renderWithProviders(<Notifications />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Failed alerts' }))
+    const panel = await screen.findByRole('region', { name: 'Failed alerts for Mattermost' })
+    fireEvent.click(await within(panel).findByRole('button', { name: 'Older' }))
+    fireEvent.click(await within(panel).findByRole('button', { name: 'Redeliver Incident opened for job-1' }))
+
+    expect(await within(panel).findByText('No older alerts are left.')).toBeInTheDocument()
+    expect(within(panel).queryByText('No failed alerts are waiting for redelivery.')).not.toBeInTheDocument()
+    fireEvent.click(within(panel).getByRole('button', { name: 'Newest' }))
+    expect(await within(panel).findByText('Incident opened · job-51')).toBeInTheDocument()
+    expect(within(panel).getAllByRole('listitem')).toHaveLength(50)
   })
 
   it('reports an empty or unavailable failed alert list', async () => {
@@ -90,6 +165,7 @@ describe('notification delivery outcomes', () => {
     const empty = renderWithProviders(<Notifications />)
     fireEvent.click(await screen.findByRole('button', { name: 'Failed alerts' }))
     expect(await screen.findByText('No failed alerts are waiting for redelivery.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Newest' })).not.toBeInTheDocument()
     empty.unmount()
 
     vi.mocked(listTerminalDeliveries).mockRejectedValueOnce(new Error('unavailable'))

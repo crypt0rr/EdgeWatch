@@ -31,7 +31,7 @@ const (
 	// records. Keep the host status unknown (Naabu only reports positive
 	// ports), but use a distinct reason so the change engine can distinguish
 	// complete zero-positive coverage from a failed or partial discovery.
-	naabuFullRangeCompleteReason = "scan-complete"
+	naabuFullRangeCompleteReason = model.StatusReasonScanComplete
 	// naabuResultLimitReason marks an address whose discoveries were dropped
 	// because one invocation reported more distinct open ports than
 	// maxNaabuUniqueResults. The address stays incomplete instead of failing

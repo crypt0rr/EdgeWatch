@@ -12,6 +12,13 @@ logical targets while each resolved effective address is shown separately in
 host evidence. If a DNS target cannot be resolved, EdgeWatch still scans other
 targets it could resolve, marks the overall scan incomplete, and protects the
 unresolved target's baseline from false removals until a complete scan succeeds.
+The same applies when the name server answers for one address family only: if
+the lookup of the IPv6 addresses fails while the IPv4 addresses are found, or
+the other way around, EdgeWatch scans the addresses that it found. The scan is
+incomplete when the baseline or an open finding has an address of the missing
+family. Otherwise it is complete, so a name whose IPv6 lookup always fails can
+still get a baseline. A baseline that is learned during such a failure lacks the
+missing addresses, and a later scan reports them as new.
 By default, in **Address-sensitive** mode, DNS answer membership, each resolved
 host's reachability, and the resolved addresses that expose each port are part
 of the monitored baseline. A port that opens on one address while another

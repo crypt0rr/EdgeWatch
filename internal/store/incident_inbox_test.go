@@ -1355,6 +1355,11 @@ func TestIncidentObservationUncertaintyRequiresExplicitCoverageEvidence(t *testi
 		{name: "incomplete scan", status: "incomplete", comparison: model.ScanComparisonNotCompared, snapshot: base, wantStatus: IncidentObservationIncomplete, wantReason: IncidentReasonLatestScanIncomplete},
 		{name: "not compared", status: "success", comparison: model.ScanComparisonNotCompared, snapshot: base, wantStatus: IncidentObservationIncomplete, wantReason: IncidentReasonLatestScanNotCompared},
 		{name: "target resolution failure", status: "success", comparison: model.ScanComparisonCompared, snapshot: model.Snapshot{Scopes: base.Scopes, TargetFailures: []model.TargetCoverageFailure{{Target: "edge.example", Reason: "lookup-failed"}}}, wantStatus: IncidentObservationIncomplete, wantReason: IncidentReasonTargetResolutionFailed},
+		{name: "one address family that the job never had was not resolved", status: "success", comparison: model.ScanComparisonCompared, snapshot: func() model.Snapshot {
+			value := base
+			value.TargetFailures = []model.TargetCoverageFailure{{Target: "edge.example", Reason: model.TargetFailurePartialLookup}}
+			return value
+		}(), wantStatus: IncidentObservationUnknown, wantReason: IncidentReasonLatestScanDoesNotEstablishRecovery},
 		{name: "explicit host down", status: "success", comparison: model.ScanComparisonCompared, snapshot: func() model.Snapshot { value := down; value.HostStates = downs; return value }(), wantStatus: IncidentObservationIncomplete, wantReason: IncidentReasonTargetHostDown},
 		{name: "administrative rejection is reachability uncertainty", status: "success", comparison: model.ScanComparisonCompared, snapshot: uncertainReachability("admin-prohibited"), wantStatus: IncidentObservationIncomplete, wantReason: IncidentReasonTargetObservationIncomplete},
 		{name: "host unreachable response is not host down", status: "success", comparison: model.ScanComparisonCompared, snapshot: uncertainReachability("host-unreach"), wantStatus: IncidentObservationIncomplete, wantReason: IncidentReasonTargetObservationIncomplete},

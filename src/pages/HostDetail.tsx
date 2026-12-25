@@ -9,7 +9,7 @@ import { useIsMobile } from '../components/navigation'
 import type { RdapResult } from '../types'
 import type { HostObservation, PortObservation, ProtocolObservation } from '../generated/api-types'
 import { formatDate, formatDateTime } from '../format'
-import { hostStatusLabel, statusReasonLabel } from '../status'
+import { completedWithoutResponseLabel, hostStatusLabel, statusReasonLabel } from '../status'
 import { jobListReturnToFromState } from '../job-list-state'
 
 function HostIdentity({ host }: { host: HostObservation }) {
@@ -101,7 +101,7 @@ function ProtocolCard({ protocol }: { protocol: ProtocolObservation }) {
   const evidenceLabel = `${protocol.protocol.toUpperCase()} positive port evidence`
   const discovered = protocol.discovered_ports ?? []
   const unconfirmed = protocol.unconfirmed_ports ?? []
-  const completedFullRange = protocol.status === 'unknown' && protocol.status_reason === 'scan-complete'
+  const completed = completedWithoutResponseLabel(protocol)
   return <div className="protocol-card">
     <div className="protocol-heading">
       <div>
@@ -110,13 +110,13 @@ function ProtocolCard({ protocol }: { protocol: ProtocolObservation }) {
       </div>
       <span className="pill blue">{protocol.service_detection ? 'Service detection' : 'Port scan'}</span>
     </div>
-    {protocol.status && protocol.status !== 'up' && !completedFullRange && <div className="evidence-section warning" role="status">
+    {protocol.status && protocol.status !== 'up' && !completed && <div className="evidence-section warning" role="status">
       <strong>{protocol.protocol.toUpperCase()} scan coverage: {protocol.status}</strong>
       {protocol.status_reason && <span> · {statusReasonLabel(protocol.status_reason)}</span>}
     </div>}
-    {completedFullRange && <div className="evidence-section" role="status">
+    {completed && <div className="evidence-section" role="status">
       <strong>{protocol.protocol.toUpperCase()} scan coverage: complete</strong>
-      <span> · full-range scan completed with no positive ports</span>
+      <span> · {completed}</span>
     </div>}
     {protocol.discovery_engine && <div className="scanner-provenance">
       <strong>{protocol.discovery_engine === 'naabu' ? 'Naabu discovery → Nmap confirmation' : protocol.discovery_engine}</strong>

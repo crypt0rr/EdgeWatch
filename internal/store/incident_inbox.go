@@ -573,6 +573,11 @@ func incidentCoverageUncertainty(incident model.Incident, snapshot model.Snapsho
 	target := normalizedIncidentTarget(change.Target)
 	address := normalizedIncidentTarget(change.Address)
 	for _, failure := range snapshot.TargetFailures {
+		if failure.Reason == model.TargetFailurePartialLookup {
+			// The scan covered the target: nothing was known of the
+			// address family whose lookup failed.
+			continue
+		}
 		failedTarget := normalizedIncidentTarget(failure.Target)
 		if failedTarget != "" && (failedTarget == target || failedTarget == address) {
 			return IncidentReasonTargetResolutionFailed

@@ -393,6 +393,15 @@ A scan can have the status `success` and still contain such a host: it
 [skipped](/user-guide/scanning/#addresses-without-a-network-route) that address
 of a DNS name. Clients should not read zero open ports on it as closed ports.
 
+The `status_reason` `no-link-response` with the `status` `unknown` means that
+the address, on a network of the EdgeWatch host, did not answer the request for
+its link address in a UDP or SYN scan. Like `scan-complete`, it is complete
+coverage without open ports.
+
+In `target_failures`, the reason `partial-lookup` names a DNS target whose
+lookup failed for one address family that the job had no address of. The scan
+is complete for the target. Every other reason makes the scan incomplete.
+
 An incident has the optional `addresses`: the resolved addresses that exposed
 the port of a `port` or `service` finding of a DNS name when a scan last
 reported it.

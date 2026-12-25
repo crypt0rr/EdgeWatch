@@ -99,7 +99,10 @@ policy with `-skip-host-discovery` for every scan type and profile. Naabu
 therefore probes only the addresses EdgeWatch gives it. Only Nmap runs host
 discovery, in the Nmap-only TCP and UDP scans of a job with
 `assume_alive: false`; Naabu discovery and its Nmap confirmation (`-Pn`) run
-without it. Connect discovery is the least
+without it. Whatever the setting, every scan of an address on a network of the
+EdgeWatch host starts with a request for its link address (ARP or IPv6 neighbor
+discovery), which the kernel or, in a UDP or SYN scan, Nmap sends before the
+first probe. Connect discovery is the least
 privileged default; SYN discovery additionally requires the explicitly opted-in
 `NET_ADMIN` and `NET_RAW` container capabilities.
 

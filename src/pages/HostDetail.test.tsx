@@ -393,6 +393,19 @@ describe('host detail', () => {
     expect(container.textContent).not.toContain('TCP scan coverage: unknown')
   })
 
+  it('explains a complete scan of an address that did not answer on the local network', async () => {
+    const tcpProtocol = host.protocols?.[0]
+    if (!tcpProtocol) throw new Error('test host is missing TCP evidence')
+    const silent = { status: 'unknown', status_reason: 'no-link-response' }
+    const silentHost: HostObservation = { ...host, ...silent, protocols: [{ ...tcpProtocol, ...silent, ports: [], discovered_ports: [], unconfirmed_ports: [] }] }
+    vi.mocked(baselineHost).mockResolvedValue({ ...detail, host: silentHost })
+    await renderRoute('/jobs/job-1/baseline/hosts/198.51.100.10', '/jobs/:id/baseline/hosts/:address')
+    expect(container.textContent).toContain('TCP scan coverage: complete')
+    expect(container.textContent).toContain('no positive ports, because nothing answered at this address on the local network')
+    expect(container.textContent).toContain('no answer at this address on the local network')
+    expect(container.textContent).not.toContain('TCP scan coverage: unknown')
+  })
+
   it('renders a not-found state when host evidence is unavailable', async () => {
     vi.mocked(baselineHost).mockRejectedValue(Object.assign(new Error('missing'), { code: 'not_found' }))
     await renderRoute('/jobs/job-1/baseline/hosts/198.51.100.10', '/jobs/:id/baseline/hosts/:address')

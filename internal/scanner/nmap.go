@@ -218,7 +218,7 @@ func New(path string) *Nmap {
 	if path == "" {
 		path = "nmap"
 	}
-	return &Nmap{Path: path, NaabuPath: "/usr/local/bin/naabu", Resolver: net.DefaultResolver}
+	return &Nmap{Path: path, NaabuPath: "/usr/local/bin/naabu", Resolver: newTargetResolver()}
 }
 
 // NewWithNaabu is the production constructor used by the daemon and the
@@ -766,7 +766,11 @@ func (n *Nmap) resolveTargets(ctx context.Context, job config.Job, groupNetworks
 			if ctx.Err() != nil {
 				return nil, nil, ctx.Err()
 			}
-			failures = append(failures, targetResolutionFailure{target: strings.ToLower(raw), reason: "lookup-failed", err: err})
+			failure := targetResolutionFailure{target: strings.ToLower(raw), reason: "lookup-failed", err: err}
+			if len(ips) > 0 {
+				failure.reason = model.TargetFailurePartialLookup
+			}
+			failures = append(failures, failure)
 			if len(ips) == 0 {
 				continue
 			}
@@ -902,7 +906,17 @@ type invocationProgress struct {
 // observations for the host explorer. The two representations intentionally
 // have separate lifecycles: descriptive host evidence never affects hashes.
 func (n *Nmap) scanProtocolBatchDetailedProgress(ctx context.Context, targets []resolvedTarget, protocol string, pc config.Protocol, timing string, assumeAlive bool, report func(int64, int64), statusReports ...func(invocationProgress)) (protocolScanResult, error) {
-	return n.scanProtocolBatchDetailedProgressWithTemplate(ctx, targets, protocol, pc, timing, assumeAlive, !assumeAlive, pc.NmapArgs, report, statusReports...)
+	return n.scanProtocolBatchDetailedProgressWithTemplate(ctx, targets, protocol, pc, timing, assumeAlive, reportsDownHosts(protocol, pc, assumeAlive), pc.NmapArgs, report, statusReports...)
+}
+
+// reportsDownHosts reports whether Nmap must list the hosts that it finds down.
+// It looks for them when the job does not assume that targets are alive. It
+// also does so for a UDP or SYN scan of an address on a network of this host:
+// even with -Pn, Nmap needs the link address first and leaves out an address
+// that does not answer the request for it. The confirmation of Naabu's
+// discoveries never lists them, because Naabu has just seen those addresses.
+func reportsDownHosts(protocol string, pc config.Protocol, assumeAlive bool) bool {
+	return !assumeAlive || protocol == "udp" || pc.Mode != "connect"
 }
 
 func (n *Nmap) scanProtocolBatchDetailedProgressWithTemplate(ctx context.Context, targets []resolvedTarget, protocol string, pc config.Protocol, timing string, assumeAlive, includeDownHosts bool, template []string, report func(int64, int64), statusReports ...func(invocationProgress)) (protocolScanResult, error) {
@@ -1041,6 +1055,13 @@ func (n *Nmap) scanProtocolBatchDetailedProgressWithTemplate(ctx context.Context
 				if hostOK {
 					recordNmapDiscoveryState(&host, assumeAlive)
 				}
+				if hostOK && !ok && !lost[address] && assumeAlive && includeDownHosts && strings.EqualFold(strings.TrimSpace(host.StatusReason), "no-response") {
+					// With -Pn, Nmap calls a host down only when it did not
+					// answer the request for its link address. No port is open
+					// there, as in a connect scan of the same address.
+					markNoLinkResponse(&host)
+					all[address] = model.Unit{Target: address, Protocol: protocol, Addresses: []string{address}}
+				}
 				if lost[address] {
 					markNoRoute(&host)
 				}
@@ -1141,7 +1162,7 @@ func nmapArgs(family int, protocol string, pc config.Protocol, timing string, as
 }
 
 func nmapArgsWithTemplate(family int, protocol string, pc config.Protocol, timing string, assumeAlive bool, addresses, template []string) []string {
-	return nmapArgsWithTemplateAndDiscovery(family, protocol, pc, timing, assumeAlive, addresses, template, !assumeAlive)
+	return nmapArgsWithTemplateAndDiscovery(family, protocol, pc, timing, assumeAlive, addresses, template, reportsDownHosts(protocol, pc, assumeAlive))
 }
 
 func nmapArgsWithTemplateAndDiscovery(family int, protocol string, pc config.Protocol, timing string, assumeAlive bool, addresses, template []string, includeDownHosts bool) []string {
@@ -1156,7 +1177,8 @@ func nmapArgsWithTemplateAndDiscovery(family int, protocol string, pc config.Pro
 		args = append(args, "-oX", "-", "-p", pc.Ports, timingArg(timing), "--reason", "--stats-every", "1s")
 		if assumeAlive {
 			args = append(args, "-Pn")
-		} else if includeDownHosts {
+		}
+		if includeDownHosts {
 			// Nmap only includes explicitly down hosts in XML at verbosity 1+.
 			// Without this, the parser cannot distinguish discovery-down from an
 			// omitted (incomplete) address.
@@ -3916,6 +3938,15 @@ func unreachableHostObservationWithPortCount(address, protocol string, pc config
 	}
 }
 
+// markNoLinkResponse records that the address did not answer the request for
+// its link address, which completes its scan without an open port.
+func markNoLinkResponse(host *model.HostObservation) {
+	host.Status, host.StatusReason = "unknown", model.StatusReasonNoLinkResponse
+	for index := range host.Protocols {
+		host.Protocols[index].Status, host.Protocols[index].StatusReason = host.Status, host.StatusReason
+	}
+}
+
 // recordNmapDiscoveryState marks only explicit Nmap host-discovery answers.
 // Omitted XML, timeout evidence, and -Pn scans cannot distinguish a reachable
 // host from a silent one, so they must not become monitored up/down state.
@@ -4293,9 +4324,9 @@ func isIncompleteHostStatus(status string) bool {
 // mergeProtocolStatus keeps every incomplete fragment sticky, including
 // unknown/no-response. Unlike the address summary, a later positive result for
 // the same protocol cannot prove that an earlier fragment covered its scope.
-// The completed Naabu full-range marker is the one exception: unknown with
-// scan-complete means the entire scope was examined and no positive port was
-// emitted, so later fragments may replace it with authoritative evidence.
+// An observation that is complete without a response is the one exception: the
+// entire scope was examined and no positive port was found, so later fragments
+// may replace it with authoritative evidence.
 func mergeProtocolStatus(currentStatus, currentReason, additionStatus, additionReason string) (string, string) {
 	currentStatus = strings.ToLower(strings.TrimSpace(currentStatus))
 	additionStatus = strings.ToLower(strings.TrimSpace(additionStatus))
@@ -4317,7 +4348,7 @@ func mergeProtocolStatus(currentStatus, currentReason, additionStatus, additionR
 			additionReason = "incomplete"
 		}
 		return additionStatus, additionReason
-	case currentStatus == "unknown" && strings.EqualFold(currentReason, naabuFullRangeCompleteReason):
+	case model.CompleteWithoutResponse(currentStatus, currentReason):
 		if additionStatus != "" {
 			return additionStatus, additionReason
 		}
@@ -4330,7 +4361,7 @@ func mergeProtocolStatus(currentStatus, currentReason, additionStatus, additionR
 }
 
 func isIncompleteProtocolStatus(status, reason string) bool {
-	if strings.EqualFold(strings.TrimSpace(status), "unknown") && strings.EqualFold(strings.TrimSpace(reason), naabuFullRangeCompleteReason) {
+	if model.CompleteWithoutResponse(status, reason) {
 		return false
 	}
 	return isIncompleteHostStatus(status) || strings.EqualFold(strings.TrimSpace(status), "unknown")

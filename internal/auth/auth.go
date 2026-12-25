@@ -499,6 +499,13 @@ func (m *Manager) IsTrustedProxy(request *http.Request) bool {
 	return ipInNetworks(peer, m.forwardingPolicy().trusted)
 }
 
+// TrustedForwardedHTTPS reports whether the request comes directly from a
+// configured proxy that says the browser used HTTPS. The protocol headers of
+// any other peer are ignored.
+func (m *Manager) TrustedForwardedHTTPS(request *http.Request) bool {
+	return m.IsTrustedProxy(request) && forwardedRequestIsHTTPS(request)
+}
+
 // SessionCookieSecure reports whether a request should use the Secure session
 // cookie name. Forwarded protocol headers affect this decision only when the
 // request came directly from a configured proxy. On a listener that is not
@@ -509,8 +516,7 @@ func (m *Manager) SessionCookieSecure(request *http.Request) bool {
 			return true
 		}
 	}
-	trustedForwardedTLS := m != nil && m.IsTrustedProxy(request) && forwardedRequestIsHTTPS(request)
-	return SessionCookieSecure(request, trustedForwardedTLS)
+	return SessionCookieSecure(request, m.TrustedForwardedHTTPS(request))
 }
 
 // SessionCookieSecure reports whether a request is secure based on its TLS

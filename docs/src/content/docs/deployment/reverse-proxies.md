@@ -38,9 +38,10 @@ expires both cookie names. The example trusts a local proxy and its sanitized
 actually connect to EdgeWatch when the proxy runs elsewhere. If a
 TLS-terminating proxy rewrites the upstream `Host` to a loopback address, list
 the proxy address or network in `web.trusted_proxies` so EdgeWatch can trust its
-`X-Forwarded-Proto: https` (or RFC 7239 `Forwarded: ...;proto=https`) signal
-and use the prefixed session cookie. Trust only proxies you control, and
-configure them to sanitize forwarding headers.
+`X-Forwarded-Proto: https` (or RFC 7239 `Forwarded: ...;proto=https`) signal,
+use the prefixed session cookie, and accept the
+[origin of the browser](#the-origin-of-the-browser). Trust only proxies you
+control, and configure them to sanitize forwarding headers.
 
 After changing the bind-mounted configuration, recreate the container:
 
@@ -61,6 +62,38 @@ Both requests should return a successful response. If the direct request works
 but the request with the proxy `Host` returns `421`, correct
 `web.allowed_hosts`. This setting approves the public name, not a new network
 bind address.
+
+These two requests only read. Check a request that changes state too, through
+the proxy, with the address that users open, including its port:
+
+```console
+curl -i -H 'Origin: https://edgewatch.example.ts.net:8443' \
+  -H 'Content-Type: application/json' --data 'check' \
+  https://edgewatch.example.ts.net:8443/api/v1/auth/login
+```
+
+`400` with the code `invalid_json` is the right answer: EdgeWatch accepted the
+origin and refused the body, which is no sign-in and costs no attempt. `403`
+with the code `origin` means that nobody can sign in through the proxy yet; see
+the next section.
+
+## The origin of the browser
+
+Sign-in, the first-run setup, the platform setup, and account activation change
+state before a session exists. EdgeWatch checks the `Origin` header that the
+browser sends with these requests, and accepts it when one of these is true:
+
+- It has exactly the host and port of the `Host` header that EdgeWatch receives.
+  Let the proxy forward the browser's `Host` unchanged.
+- It is an HTTPS origin whose name is in `web.allowed_hosts`, and the request
+  comes directly from a proxy in `web.trusted_proxies` that reports HTTPS with
+  `X-Forwarded-Proto: https` or `Forwarded: ...;proto=https`. The port of the
+  origin does not matter then, and `Host` can be any name that EdgeWatch accepts,
+  so the proxy may drop the port or send a loopback `Host`.
+
+EdgeWatch answers `403` with the code `origin` to every other origin. The second
+rule covers every port of a listed name, so list only names whose HTTPS services
+you control. Changes in a session need its CSRF token instead.
 
 ## A proxy in another container
 
@@ -239,13 +272,20 @@ A minimal nginx location:
 location / {
     proxy_pass http://127.0.0.1:8080;
     proxy_http_version 1.1;
-    proxy_set_header Host $host;
+    proxy_set_header Host $http_host;
     proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_buffering off;
     proxy_read_timeout 120s;
 }
 ```
+
+`$http_host` is the `Host` of the browser with its port. `$host` drops the port,
+so [sign-in](#the-origin-of-the-browser) on another port than 443 then depends on
+`web.trusted_proxies`. For HTTP/3 requests `$http_host` is empty, and nginx sends
+the address in `proxy_pass` instead. If your nginx serves HTTP/3, use
+`proxy_set_header Host $host$is_request_port$request_port;`, which gives the name
+and the port for every HTTP version and needs nginx 1.29.3 or later.
 
 Overwriting `X-Forwarded-For` with `$remote_addr` keeps a client-supplied header
 from reaching EdgeWatch. Tailscale Serve and Caddy stream responses without

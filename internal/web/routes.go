@@ -308,7 +308,7 @@ func isMutation(method string) bool {
 // session that must enrol TOTP first to its own account's routes.
 func (s *Server) serveRoute(w http.ResponseWriter, r *http.Request, route *apiRoute) {
 	if route != nil && route.Access == routeUnauthenticated {
-		if route.Mutates && !validateBrowserOrigin(r) {
+		if route.Mutates && !s.validateBrowserOrigin(r) {
 			writeError(w, http.StatusForbidden, "origin", "request origin is not allowed", nil)
 			return
 		}

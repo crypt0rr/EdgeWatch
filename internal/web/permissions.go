@@ -18,7 +18,7 @@ const (
 	// routeUnauthenticated routes are served by serveRoute before the
 	// session gate. They have no Permission, which the session gate would
 	// refuse. Their state-changing requests are protected by
-	// validateBrowserOrigin.
+	// Server.validateBrowserOrigin.
 	routeUnauthenticated
 	// routePublic routes are served by Server.publicAPI under
 	// publicAPIBase, without a session or a permission, and may only return

@@ -368,6 +368,22 @@ expires both cookie names. Keep the HTTPS hostname scoped to the intended
 EdgeWatch host and trust only proxies that sanitize the forwarded scheme and
 host headers.
 
+The requests that change state without a session are the first-run setup, the
+platform setup, sign-in, and account activation. They have no CSRF token, so
+EdgeWatch checks the browser's `Origin` header instead. It accepts the origin
+with exactly the host and port of the received `Host`. Otherwise it accepts only
+an HTTPS origin whose host name is in `web.allowed_hosts`, and only when the
+directly connected peer is in `web.trusted_proxies` and reports HTTPS in
+`X-Forwarded-Proto` or `Forwarded`, because such a proxy may drop the port from
+`Host` or send its own upstream address. Every other origin gets `403 origin`:
+a foreign name, `null`, a plain HTTP origin that is not the received `Host`, a
+peer that is not trusted, and a trusted proxy that does not report HTTPS. A
+request without an `Origin` header, which browsers always send here, is allowed
+for command-line clients. The second rule ignores the port, so a page on another
+port of a listed name can send these requests, but cannot read the answer. List
+only names whose HTTPS services you control. Every change in a session still
+needs its CSRF token, whatever the origin.
+
 The daemon also reports the deployment's own health to the platform
 destinations that platform administrators select for deployment alerts: a
 scanner or notification sandbox that lost confinement since the last alert,

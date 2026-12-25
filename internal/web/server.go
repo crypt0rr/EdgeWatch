@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -524,25 +525,31 @@ func validateListenAddress(address string) error {
 // validateBrowserOrigin protects the unauthenticated state-changing entry
 // points (setup, login, and activation) when the loopback service is exposed
 // through a tunnel or reverse proxy. Browsers omit Origin for ordinary CLI
-// clients, so absence remains allowed; a supplied origin must be an exact
-// same-origin HTTPS/HTTP request for the Host the server received.
-func validateBrowserOrigin(r *http.Request) bool {
-	origin := strings.TrimSpace(r.Header.Get("Origin"))
-	if origin == "" {
+// clients, so absence remains allowed. A supplied origin must be one of:
+//
+//   - The origin of the Host the server received, with the same port.
+//   - An HTTPS origin whose name is in web.allowed_hosts, on any port, when the
+//     directly connected peer is a trusted proxy that reports HTTPS. Such a
+//     proxy may drop the port from Host, or send its own upstream address, so
+//     Host does not always tell which origin the browser used.
+func (s *Server) validateBrowserOrigin(r *http.Request) bool {
+	raw := strings.TrimSpace(r.Header.Get("Origin"))
+	if raw == "" {
 		return true
 	}
-	if strings.EqualFold(origin, "null") {
-		return false
-	}
-	parsed, err := url.Parse(origin)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+	// "null", the origin of a sandboxed page, has no scheme and no host.
+	origin, err := url.Parse(raw)
+	if err != nil || (origin.Scheme != "http" && origin.Scheme != "https") || origin.Host == "" || origin.User != nil || origin.Path != "" || origin.RawQuery != "" || origin.Fragment != "" {
 		return false
 	}
 	host := strings.TrimSpace(r.Host)
 	if host == "" && r.URL != nil {
 		host = strings.TrimSpace(r.URL.Host)
 	}
-	return host != "" && strings.EqualFold(parsed.Host, host)
+	if host != "" && strings.EqualFold(origin.Host, host) {
+		return true
+	}
+	return origin.Scheme == "https" && s.allowedHostName(requestHostName(origin.Host)) && s.Auth.TrustedForwardedHTTPS(r)
 }
 
 func securityHeaders(next http.Handler) http.Handler {
@@ -594,12 +601,18 @@ func (s *Server) validateRequestHost(r *http.Request) bool {
 	if configured := requestHostName(s.App.Config.Web.Listen); configured != "" && !s.App.Config.Web.RemoteListener() && strings.EqualFold(host, configured) {
 		return true
 	}
-	for _, allowed := range s.App.Config.Web.AllowedHosts {
-		if strings.EqualFold(host, requestHostName(allowed)) {
-			return true
-		}
+	return s.allowedHostName(host)
+}
+
+// allowedHostName reports whether the host name, as requestHostName returns it,
+// is in web.allowed_hosts.
+func (s *Server) allowedHostName(host string) bool {
+	if s == nil || s.App == nil || s.App.Config == nil || host == "" {
+		return false
 	}
-	return false
+	return slices.ContainsFunc(s.App.Config.Web.AllowedHosts, func(allowed string) bool {
+		return strings.EqualFold(host, requestHostName(allowed))
+	})
 }
 
 // sessionCookieSecure keeps direct loopback administration usable over the

@@ -233,6 +233,24 @@ then recreate the container after editing configuration. Follow
 [Reverse proxies](/deployment/reverse-proxies/) for the two-request diagnostic,
 forwarded HTTPS handling, and trusted client attribution.
 
+## Sign-in answers that the request origin is not allowed
+
+Sign-in, setup, or an account link fails with `request origin is not allowed`, a
+`403` with the code `origin`, while the pages themselves load. The proxy sends
+EdgeWatch another `Host` than the one that the browser uses. Do one of these:
+
+- Forward the browser's `Host` with its port. In nginx, that is
+  `proxy_set_header Host $http_host;`. `$host` drops the port, and without a
+  `Host` line nginx sends the address of EdgeWatch. HTTP/3 needs
+  [another line](/deployment/reverse-proxies/#live-updates).
+- List the address of the proxy in `web.trusted_proxies` and the public name in
+  `web.allowed_hosts`, and let the proxy send `X-Forwarded-Proto: https`.
+  EdgeWatch then accepts HTTPS pages with that name on any port.
+
+Open the console by the listed name, over HTTPS.
+[The origin of the browser](/deployment/reverse-proxies/#the-origin-of-the-browser)
+has the full rules and a check with `curl`.
+
 ## A proxy in another container cannot reach the console
 
 A `502 Bad Gateway` from a proxy in another container means that the proxy gets

@@ -118,6 +118,11 @@ Jobs are configured in the console, which enforces these limits:
   `X-Forwarded-Proto: https` or `Forwarded: ...;proto=https` when it forwards a
   loopback `Host`; otherwise EdgeWatch keeps the direct-loopback HTTP behavior.
   On a listener that is not loopback, only loopback peers get that behavior.
+- Sign-in, setup, and account activation accept a browser only from the origin
+  that the received `Host` header names, with its port. When a trusted proxy
+  reports HTTPS as above, they also accept an HTTPS origin whose name is in
+  `web.allowed_hosts`, on any port, also when the proxy rewrites `Host`. See
+  [The origin of the browser](/deployment/reverse-proxies/#the-origin-of-the-browser).
 - If a tunnel or reverse proxy is not listed in `web.trusted_proxies`, every
   client may appear as the same loopback peer. After five failed login or TOTP
   attempts within five minutes, all logins through that shared peer receive a

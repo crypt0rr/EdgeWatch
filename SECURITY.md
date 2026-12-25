@@ -1100,7 +1100,7 @@ oversized values become empty markers. It does not rewrite scan history,
 runtime snapshots, or baselines. Schema 75 adds separate projections for scan
 unit results and compact coverage status. Coverage omits port inventories and
 service evidence; the immutable full snapshot remains unchanged. Startup
-backfills one scan per restartable transaction, leaving malformed legacy
+backfills small batches in restartable transactions, leaving malformed legacy
 snapshots untouched and marking their projections empty. An older release must
 not open the upgraded database; rollback requires the complete pre-upgrade
 backup.

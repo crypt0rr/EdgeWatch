@@ -1031,9 +1031,12 @@ func alertMessage(event model.Event, now time.Time, limit int) string {
 // messageLimits are the message sizes in UTF-8 bytes above which a provider
 // refuses a message. Shoutrrr sends nothing to Telegram or Zulip then. Discord
 // and Telegram count the title as well; Shoutrrr adds it to a Telegram message
-// after its own check of the 4096 characters.
+// after its own check of the 4096 characters. By default, an ntfy server makes
+// an attachment of a message above 4096 bytes, and refuses it when it has no
+// storage for attachments. Older versions do that at 4096 bytes already.
 var messageLimits = map[string]int{
 	"discord":  discordMessageLimit - len(notificationTitle),
+	"ntfy":     4095,
 	"telegram": 4096 - len(notificationTitle+"\n"),
 	"zulip":    10000,
 }

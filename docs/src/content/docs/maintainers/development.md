@@ -371,7 +371,9 @@ Shoutrrr refuses a message above 4,096 bytes for Telegram and above 10,000
 bytes for Zulip before it sends anything, and Discord refuses a message above
 6,000 characters. `messageLimits` in `internal/notify/notify.go` holds these
 limits, less the title that Discord and Telegram count too, and
-`engine.FormatEventWithin` shortens an alert to them.
+`engine.FormatEventWithin` shortens an alert to them. The limit for ntfy is one
+byte below the default `message-size-limit` of its server, because older
+versions treat a message of exactly that size as too long.
 
 EdgeWatch does not use the message splitting of Shoutrrr's Discord service,
 which overwrites lines that it has not sent yet. `discordEmbeds` in

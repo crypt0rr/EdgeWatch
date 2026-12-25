@@ -348,22 +348,6 @@ provider's answer has to be read in full, as for Matrix and Gotify. A mail
 server has received the alert when it accepted the message for the last
 recipient; what it answers after that does not count.
 
-Discord, Telegram, and Zulip refuse long messages. An alert with too many
-changes for them keeps its headline with the total, its job, and its scan,
-lists the changes that fit with critical changes first, and ends with a line
-such as `and 214 more changes (see the console)`. For the rest, open the scan
-that the alert names or the job's incidents. A Discord message has room for
-5,991 bytes, a Telegram message for 4,086, and a Zulip message for 10,000.
-
-Discord shows an alert as one block, and continues an alert of more than 4,096
-bytes in another block of the same message. The `splitLines` and `json`
-settings of a Discord URL have no effect.
-
-EdgeWatch does not shorten alerts for other destinations, and their own limits
-apply. An alert with more than 64 KiB of detail, which is several hundred
-changes, lists no changes at any destination: its headline gives the total and
-says `(details truncated)`.
-
 Delivery is at least once. After a provider accepts an alert, EdgeWatch
 retries recording the delivery for up to a minute if the database is busy.
 If it still cannot record it, the daemon logs `notification sent but its
@@ -384,6 +368,28 @@ identifies the kind of the last failure, such as a name that did not resolve,
 a refused connection, a certificate that is not trusted, or a provider that
 did not answer in time. It is the same for every destination that fails the
 same way and is derived from nothing that identifies the destination.
+
+### Long alerts
+
+Discord, Telegram, and Zulip refuse long messages, and ntfy makes an attachment
+of a long message, or refuses it when the server has no storage for
+attachments. An alert with too many changes for them keeps its headline with
+the total, its job, and its scan, lists the changes that fit with critical
+changes first, and ends with a line such as `and 214 more changes (see the
+console)`. For the rest, open the scan that the alert names or the job's
+incidents. A Discord message has room for 5,991 bytes, a Telegram message for
+4,086, an ntfy message for 4,095, and a Zulip message for 10,000. The size for
+ntfy fits the default `message-size-limit` of its server, and also applies to a
+server with a higher one.
+
+Discord shows an alert as one block, and continues an alert of more than 4,096
+bytes in another block of the same message. The `splitLines` and `json`
+settings of a Discord URL have no effect.
+
+EdgeWatch does not shorten alerts for other destinations, and their own limits
+apply. An alert with more than 64 KiB of detail, which is several hundred
+changes, lists no changes at any destination: its headline gives the total and
+says `(details truncated)`.
 
 ### Failed alerts
 

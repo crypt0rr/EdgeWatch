@@ -319,6 +319,15 @@ for 30 minutes, at most eight times, without using an attempt. An alert that
 is delivered more than ten minutes after it was raised names the time it was
 raised.
 
+EdgeWatch sends at most four alerts at the same time. When more are due,
+business units and the platform take turns, and so do the destinations of each
+of them: the one with the fewest sends in progress goes first, then the one
+whose last turn is longest ago. Alerts to a slow destination and alerts to
+other destinations are therefore sent side by side. An alert that becomes due
+while others are being sent joins the next turn, usually within a second.
+Alerts to one destination start in the order in which they were queued.
+EdgeWatch remembers the turns until the daemon stops.
+
 A send fails when one of its requests fails: a connection that could not be
 made, or a final answer with an HTTP status outside 2xx. A Telegram
 destination with several chats sends one request for each chat, in order.

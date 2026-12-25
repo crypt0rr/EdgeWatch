@@ -40,7 +40,7 @@ func TestDrainWithinLetsInFlightSendsFinishAfterDispatchWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	events := make([]model.Event, notificationBatchSize)
+	events := make([]model.Event, 4*notificationWorkers)
 	for i := range events {
 		events[i] = model.Event{Type: "window", Job: "job", ScanID: fmt.Sprintf("scan-%d", i), CreatedAt: time.Now().UTC()}
 	}

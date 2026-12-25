@@ -87,7 +87,7 @@ func TestAlertAfterAReplacementIsNeverSentToTheReplacedURL(t *testing.T) {
 	if err := db.System().QueueEvent(ctx, managedKey(created.ID, replaced.Revision), model.Event{Type: "port-opened", Job: "after-replacement", TenantID: store.DefaultTenantID, CreatedAt: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
-	claimed, err := db.System().ClaimDueDeliveriesExcluding(ctx, notificationBatchSize, "claim", nil)
+	claimed, err := db.System().ClaimDueDeliveries(ctx, 2, "claim")
 	if err != nil || len(claimed) != 1 || claimed[0].Destination != managedKey(created.ID, replaced.Revision) {
 		t.Fatalf("claimed deliveries = %+v, %v", claimed, err)
 	}
@@ -127,7 +127,7 @@ func TestAlertAfterAReplacementIsNeverSentToTheReplacedURL(t *testing.T) {
 	}
 }
 
-func TestDrainRefreshesManagedDestinationsOnceForABatch(t *testing.T) {
+func TestDrainReadsAllDestinationsOnceForAPass(t *testing.T) {
 	ctx := context.Background()
 	notifier, db, _, _ := twoTenantNotifier(t)
 	sent := recordSends(t)
@@ -136,7 +136,7 @@ func TestDrainRefreshesManagedDestinationsOnceForABatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := range 3 {
-		if err := db.System().QueueEvent(ctx, managedKey(created.ID, created.Revision), model.Event{Type: "port-opened", Job: "batch", ScanID: fmt.Sprintf("scan-%d", i), TenantID: store.DefaultTenantID, CreatedAt: time.Now().UTC()}); err != nil {
+		if err := db.System().QueueEvent(ctx, managedKey(created.ID, created.Revision), model.Event{Type: "port-opened", Job: "burst", ScanID: fmt.Sprintf("scan-%d", i), TenantID: store.DefaultTenantID, CreatedAt: time.Now().UTC()}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -145,7 +145,7 @@ func TestDrainRefreshesManagedDestinationsOnceForABatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := notifier.reloads.Load() - before; got != 1 {
-		t.Fatalf("destination reloads for one delivery batch = %d, want one", got)
+		t.Fatalf("destination reloads for one delivery pass = %d, want one", got)
 	}
 	if got := sent(); len(got) != 3 {
 		t.Fatalf("sent %d notifications, want all 3", len(got))
@@ -270,7 +270,7 @@ func TestDeliveryNewerThanItsDestinationIsNotSent(t *testing.T) {
 	if _, err := db.DB.ExecContext(ctx, `UPDATE outbox SET destination=?`, newer); err != nil {
 		t.Fatal(err)
 	}
-	claimed, err := db.System().ClaimDueDeliveriesExcluding(ctx, notificationBatchSize, "claim", nil)
+	claimed, err := db.System().ClaimDueDeliveries(ctx, 2, "claim")
 	if err != nil || len(claimed) != 1 {
 		t.Fatalf("claimed deliveries = %+v, %v", claimed, err)
 	}

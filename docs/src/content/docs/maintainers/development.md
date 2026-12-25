@@ -361,6 +361,12 @@ Shoutrrr's SMTP service offers no way to limit what it reads. `sendMail` in
 Shoutrrr reads from the URL, on a connection that has the limit.
 `TestMailMatchesShoutrrrService` compares what both send.
 
+`Notifier.deliverDue` claims one delivery for each free worker, and
+`deliveryTurns` in `internal/notify/turns.go` chooses it from the oldest due
+deliveries of every destination, which a pass reads about once per second.
+Claim a delivery only when a worker can send it, so that an alert that is
+queued during a pass can take the next turn.
+
 Shoutrrr refuses a message above 4,096 bytes for Telegram and above 10,000
 bytes for Zulip before it sends anything, and Discord refuses a message above
 6,000 characters. `messageLimits` in `internal/notify/notify.go` holds these

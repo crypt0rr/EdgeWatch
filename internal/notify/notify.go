@@ -50,11 +50,13 @@ var ErrNotificationProviderTimeout = store.ErrDeliveryProviderTimeout
 var ErrDeliveryResultNotRecorded = errors.New("notification was sent but its delivery could not be recorded")
 
 const (
-	notificationWorkers   = 4
-	notificationBatchSize = 16
+	notificationWorkers = 4
 	// A pass is deliberately bounded so a provider outage cannot monopolize
 	// the daemon worker. The next wake/tick drains any remaining due rows.
-	notificationMaxBatches = 4
+	notificationPassLimit = 64
+	// notificationDuePerDestination is how many due deliveries of one
+	// destination a pass reads at a time.
+	notificationDuePerDestination = 16
 	// Shoutrrr sends are bounded by the provider's 15-second timeout. If the
 	// caller is canceled first, wait briefly for a definitive result before
 	// treating the delivery as indeterminate and deferring it.
@@ -68,6 +70,10 @@ const (
 	// the time it was raised, as after a provider outage or a redelivery.
 	lateAlertAge = 10 * time.Minute
 )
+
+// notificationPollInterval is how long a pass chooses from the due deliveries
+// that it has read, before it looks for new ones. Tests shorten it.
+var notificationPollInterval = time.Second
 
 // Kept as variables so deterministic provider-timeout tests can use a short
 // bound without waiting for the production timeout. The provider timeout
@@ -163,6 +169,8 @@ type Notifier struct {
 	// policy is the address policy of the destinations that units own; see
 	// SetTargetExclusions.
 	policy atomic.Pointer[destinationPolicy]
+	// turns chooses the next delivery of a pass. It is guarded by drainMu.
+	turns deliveryTurns
 }
 
 func New(s *store.Store, urls []string) (*Notifier, error) {
@@ -690,9 +698,9 @@ func (n *Notifier) Drain(ctx context.Context) error {
 // at most window. The window bounds only dispatch: a send that has already
 // started keeps running under ctx and its own provider timeout, so a slow but
 // healthy provider is neither cut off nor charged an indeterminate deferral
-// when the window closes. Claimed deliveries that were not dispatched are
-// released without consuming a retry budget. Cancelling ctx, for example at
-// shutdown, still ends in-flight sends as Drain does.
+// when the window closes. Deliveries that did not get a worker stay in the
+// outbox for the next pass. Cancelling ctx, for example at shutdown, still
+// ends in-flight sends as Drain does.
 func (n *Notifier) DrainWithin(ctx context.Context, window time.Duration) error {
 	dispatchCtx, cancel := context.WithTimeout(ctx, window)
 	defer cancel()
@@ -711,8 +719,6 @@ func (n *Notifier) drain(sendCtx, dispatchCtx context.Context) error {
 	}
 	destinations := n.destinationSnapshot()
 	lockedDestinations := n.lockedDestinationKeys()
-	pausedDestinations := n.pausedDestinationKeys()
-	excludedDestinations := append(append([]string{}, lockedDestinations...), pausedDestinations...)
 	if n.Store != nil {
 		if err := n.Store.System().WakeLockedDeliveries(dispatchCtx, destinationSnapshotKeys(destinations)); err != nil {
 			return err
@@ -721,30 +727,10 @@ func (n *Notifier) drain(sendCtx, dispatchCtx context.Context) error {
 			return err
 		}
 	}
-	var all []error
-	for batch := 0; batch < notificationMaxBatches; batch++ {
-		if dispatchCtx.Err() != nil {
-			break
-		}
-		// A bounded pass drains several batches so a burst of events does not
-		// wait for multiple 30-second worker ticks. The batch and pass limits
-		// keep provider latency from starving scans and schedule reconciliation.
-		if _, err := n.Store.System().RecoverExpiredDeliveryClaims(dispatchCtx); err != nil {
-			return errors.Join(append(all, err)...)
-		}
-		deliveries, err := n.Store.System().ClaimDueDeliveriesExcluding(dispatchCtx, notificationBatchSize, uuid.NewString(), excludedDestinations)
-		if err != nil {
-			return errors.Join(append(all, err)...)
-		}
-		if len(deliveries) == 0 {
-			break
-		}
-		all = append(all, n.deliverBatch(sendCtx, dispatchCtx, deliveries, destinations)...)
-		if dispatchCtx.Err() != nil {
-			break
-		}
+	if _, err := n.Store.System().RecoverExpiredDeliveryClaims(dispatchCtx); err != nil {
+		return err
 	}
-	return errors.Join(all...)
+	return n.deliverDue(sendCtx, dispatchCtx, destinations)
 }
 
 func destinationSnapshotKeys(destinations map[string]string) []string {
@@ -756,61 +742,122 @@ func destinationSnapshotKeys(destinations map[string]string) []string {
 	return keys
 }
 
-// deliverBatch hands deliveries to the workers until dispatchCtx ends and
-// runs each send under sendCtx. Deliveries that were not handed to a worker
-// are released without consuming a retry budget.
-func (n *Notifier) deliverBatch(sendCtx, dispatchCtx context.Context, deliveries []store.Delivery, destinations map[string]string) []error {
-	workers := notificationWorkers
-	if len(deliveries) < workers {
-		workers = len(deliveries)
+// deliverDue claims one due delivery for each free worker until none is left,
+// or until the pass has claimed its limit or dispatchCtx ends, and waits for
+// the sends that have started. A delivery is claimed only when a worker can
+// send it, so one that is queued during the pass does not wait behind others
+// that the pass has claimed before it. Callers hold drainMu.
+func (n *Notifier) deliverDue(sendCtx, dispatchCtx context.Context, destinations map[string]string) error {
+	type sendResult struct {
+		delivery store.DueDelivery
+		err      error
 	}
-	if workers == 0 {
-		return nil
-	}
-	jobs := make(chan store.Delivery)
-	results := make(chan error, len(deliveries))
-	var wg sync.WaitGroup
-	for i := 0; i < workers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for delivery := range jobs {
+	finished := make(chan sendResult, notificationWorkers)
+	poll := time.NewTicker(notificationPollInterval)
+	defer poll.Stop()
+	pass := &deliveryPass{notifier: n, tried: map[int64]bool{}}
+	dispatchEnded := dispatchCtx.Done()
+	var all []error
+	sending, claimed, dispatching := 0, 0, true
+	for {
+		for dispatching && sending < notificationWorkers {
+			if claimed == notificationPassLimit || dispatchCtx.Err() != nil {
+				dispatching = false
+				break
+			}
+			// The window ends only what the pass starts. A claim that is being
+			// made when it closes is still sent.
+			delivery, due, err := pass.claim(sendCtx, dispatchCtx)
+			if err != nil {
+				// A pass that is canceled while it looks for a delivery has
+				// not failed. It reports what its sends report.
+				if sendCtx.Err() == nil {
+					all = append(all, err)
+				}
+				dispatching = false
+				break
+			}
+			if delivery == nil {
+				break
+			}
+			claimed++
+			sending++
+			n.turns.start(due)
+			go func() {
 				// A panic in notifier/store glue is just as capable of leaking a
 				// claim as a provider panic. Convert it into a redacted terminal
-				// delivery result so one bad row cannot kill the worker goroutine.
-				results <- n.deliverOneSafe(sendCtx, delivery, destinations)
-			}
-		}()
-	}
-	var unsent []store.Delivery
-	for _, delivery := range deliveries {
-		if dispatchCtx.Err() != nil {
-			unsent = append(unsent, delivery)
-			continue
+				// delivery result so one bad row cannot kill the daemon.
+				finished <- sendResult{delivery: due, err: n.deliverOneSafe(sendCtx, *delivery, destinations)}
+			}()
+		}
+		if sending == 0 {
+			return errors.Join(all...)
 		}
 		select {
-		case jobs <- delivery:
-		case <-dispatchCtx.Done():
-			unsent = append(unsent, delivery)
+		case result := <-finished:
+			sending--
+			n.turns.finish(result.delivery)
+			if result.err != nil && !errors.Is(result.err, store.ErrDeliveryClaimLost) {
+				all = append(all, result.err)
+			}
+		case <-poll.C:
+			// A worker may be free, and an alert may have been queued.
+		case <-dispatchEnded:
+			dispatching, dispatchEnded = false, nil
 		}
 	}
-	close(jobs)
-	wg.Wait()
-	close(results)
-	var all []error
-	for err := range results {
-		if err != nil && !errors.Is(err, store.ErrDeliveryClaimLost) {
-			all = append(all, err)
+}
+
+// deliveryPass chooses the deliveries of one pass.
+type deliveryPass struct {
+	notifier *Notifier
+	due      []store.DueDelivery
+	readAt   time.Time
+	// tried holds every delivery that the pass has tried to claim. A pass
+	// tries each once: one that a worker returned unsent, such as an alert of
+	// a destination that has just been paused, waits for a later pass.
+	tried map[int64]bool
+}
+
+// claim claims the delivery whose turn it is, and returns nil when there is
+// none that this pass can claim, or when dispatchCtx ends while it looks.
+func (p *deliveryPass) claim(ctx, dispatchCtx context.Context) (*store.Delivery, store.DueDelivery, error) {
+	system := p.notifier.Store.System()
+	for fresh := false; dispatchCtx.Err() == nil; {
+		// Destinations can be paused, enabled, or locked during a pass.
+		excluded := append(p.notifier.lockedDestinationKeys(), p.notifier.pausedDestinationKeys()...)
+		skipped := make(map[string]bool, len(excluded))
+		for _, destination := range excluded {
+			skipped[destination] = true
+		}
+		if !fresh && time.Since(p.readAt) >= notificationPollInterval {
+			due, err := system.OldestDueDeliveries(ctx, notificationDuePerDestination, excluded)
+			if err != nil {
+				return nil, store.DueDelivery{}, err
+			}
+			p.due, p.readAt, fresh = due, time.Now(), true
+		}
+		index := p.notifier.turns.next(p.due, func(delivery store.DueDelivery) bool {
+			return p.tried[delivery.ID] || skipped[delivery.Destination]
+		})
+		if index < 0 {
+			if fresh {
+				return nil, store.DueDelivery{}, nil
+			}
+			p.readAt = time.Time{}
+			continue
+		}
+		due := p.due[index]
+		p.tried[due.ID] = true
+		delivery, claimed, err := system.ClaimDelivery(ctx, due.ID, uuid.NewString())
+		if err != nil {
+			return nil, store.DueDelivery{}, err
+		}
+		if claimed {
+			return &delivery, due, nil
 		}
 	}
-	for _, delivery := range unsent {
-		// Dispatch ended before this delivery reached a worker. Return the
-		// claim without consuming either the provider-attempt or deferral budget.
-		if err := n.releaseClaimWithoutBudget(sendCtx, delivery, 0); err != nil && !errors.Is(err, store.ErrDeliveryClaimLost) {
-			all = append(all, err)
-		}
-	}
-	return all
+	return nil, store.DueDelivery{}, nil
 }
 
 func (n *Notifier) deliverOneSafe(ctx context.Context, delivery store.Delivery, destinations map[string]string) (err error) {
@@ -867,11 +914,11 @@ func (n *Notifier) deliverOne(ctx context.Context, delivery store.Delivery, dest
 		}
 		destinations = n.destinationSnapshot()
 	}
-	// A pass claims its batch at once, so a delivery may wait for a worker
-	// while its destination is replaced or deleted, or its tenant disabled.
-	// Check the claim after the reload above: a replacement or deletion that
-	// committed before the check discarded the delivery, so it is not sent,
-	// and a tenant that is no longer active holds it.
+	// The destination may have been replaced or deleted, or its tenant
+	// disabled, since the delivery was claimed. Check the claim after the
+	// reload above: a replacement or deletion that committed before the check
+	// discarded the delivery, so it is not sent, and a tenant that is no
+	// longer active holds it.
 	if err := n.Store.System().CheckDeliveryClaim(ctx, delivery.ID, delivery.ClaimToken); err != nil {
 		switch {
 		case errors.Is(err, store.ErrDeliveryHeld):

@@ -131,9 +131,34 @@ func TestDeliveryClaimsHoldADisabledTenant(t *testing.T) {
 		return deferrals
 	}
 
+	due := func(excluded ...string) map[string]string {
+		t.Helper()
+		listed, err := system.OldestDueDeliveries(ctx, 1, excluded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]string{}
+		for _, delivery := range listed {
+			out[delivery.Destination] = delivery.TenantID
+		}
+		return out
+	}
+
 	setTenantState(t, f.store, secondTenantID, TenantStateDisabled)
-	if got, want := claimed(system.ClaimDueDeliveriesExcluding(ctx, 10, "owner-1", []string{"claim-a"})), map[string]string{"claim-platform": ""}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("claims excluding tenant A's destination = %v, want %v", got, want)
+	if got, want := due(), map[string]string{"claim-a": DefaultTenantID, "claim-platform": ""}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("due deliveries with tenant B disabled = %v, want %v", got, want)
+	}
+	if got, want := due("claim-a"), map[string]string{"claim-platform": ""}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("due deliveries excluding tenant A's destination = %v, want %v", got, want)
+	}
+	if delivery, ok, err := system.ClaimDelivery(ctx, outboxID(t, f.store, "claim-b"), "owner-1"); err != nil || ok {
+		t.Fatalf("claim of a held delivery = %+v, %t, %v", delivery, ok, err)
+	}
+	if delivery, ok, err := system.ClaimDelivery(ctx, outboxID(t, f.store, "claim-platform"), "owner-1"); err != nil || !ok || delivery.ClaimToken != "owner-1" || delivery.Event.Message != "platform" {
+		t.Fatalf("claim of the platform's delivery = %+v, %t, %v", delivery, ok, err)
+	}
+	if delivery, ok, err := system.ClaimDelivery(ctx, outboxID(t, f.store, "claim-platform"), "owner-2"); err != nil || ok {
+		t.Fatalf("second claim of the platform's delivery = %+v, %t, %v", delivery, ok, err)
 	}
 	if got, want := claimed(f.store.System().ClaimDueDeliveries(ctx, 10, "owner-2")), map[string]string{"claim-a": DefaultTenantID}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("claims with tenant B disabled = %v, want %v", got, want)

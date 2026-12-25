@@ -158,7 +158,7 @@ func TestNotifierContextConstructorsRejectNilAndCanceledContexts(t *testing.T) {
 	}
 }
 
-func TestDrainProcessesMultipleBoundedBatches(t *testing.T) {
+func TestDrainDeliversABurstInOnePass(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -182,7 +182,7 @@ func TestDrainProcessesMultipleBoundedBatches(t *testing.T) {
 	}
 	events := make([]model.Event, 40)
 	for i := range events {
-		events[i] = model.Event{Type: "batch", Job: "job", ScanID: fmt.Sprintf("scan-%d", i), Message: fmt.Sprintf("event-%d", i), CreatedAt: time.Now().UTC()}
+		events[i] = model.Event{Type: "burst", Job: "job", ScanID: fmt.Sprintf("scan-%d", i), Message: fmt.Sprintf("event-%d", i), CreatedAt: time.Now().UTC()}
 	}
 	if err := notifier.Queue(context.Background(), events); err != nil {
 		t.Fatal(err)
@@ -195,7 +195,7 @@ func TestDrainProcessesMultipleBoundedBatches(t *testing.T) {
 	}
 	due, err := db.System().DueDeliveries(context.Background(), 100)
 	if err != nil || len(due) != 0 {
-		t.Fatalf("deliveries remain after bounded multi-batch drain: %#v %v", due, err)
+		t.Fatalf("deliveries remain after the pass: %#v %v", due, err)
 	}
 }
 
@@ -578,42 +578,46 @@ func TestLockedDestinationDoesNotStarveHealthyDelivery(t *testing.T) {
 	}
 }
 
-func TestCanceledBatchReleasesUnsentClaims(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
+// A pass that is canceled ends its sends, and leaves the deliveries that did
+// not get a worker unclaimed.
+func TestCanceledPassLeavesTheOtherDeliveriesUnclaimed(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	db, err := store.Open(storetest.FreshPath(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	notifier, err := New(db, nil)
+	notifier, err := New(db, []string{"generic://127.0.0.1:9/hook?disabletls=yes"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < notificationBatchSize; i++ {
-		if err := db.System().QueueEvent(ctx, "destination", model.Event{Type: "cancel", Job: "job", ScanID: fmt.Sprintf("scan-%d", i), CreatedAt: time.Now().UTC()}); err != nil {
-			t.Fatal(err)
+	events := make([]model.Event, 2*notificationWorkers)
+	for i := range events {
+		events[i] = model.Event{Type: "cancel", Job: "job", ScanID: fmt.Sprintf("scan-%d", i), CreatedAt: time.Now().UTC()}
+	}
+	if err := notifier.Queue(ctx, events); err != nil {
+		t.Fatal(err)
+	}
+	var sending atomic.Int32
+	previous := notificationProviderSend
+	t.Cleanup(func() { notificationProviderSend = previous })
+	notificationProviderSend = func(context.Context, string, string) error {
+		if sending.Add(1) == notificationWorkers {
+			cancel()
 		}
+		<-ctx.Done()
+		return ErrNotificationSendIndeterminate
 	}
-	deliveries, err := db.System().ClaimDueDeliveries(ctx, notificationBatchSize, "owner")
-	if err != nil || len(deliveries) != notificationBatchSize {
-		t.Fatalf("claimed deliveries = %d, error = %v", len(deliveries), err)
+	if err := notifier.Drain(ctx); !errors.Is(err, ErrNotificationSendIndeterminate) {
+		t.Fatalf("canceled pass = %v, want its unknown sends", err)
 	}
-	canceled, cancel := context.WithCancel(ctx)
-	cancel()
-	_ = notifier.deliverBatch(canceled, canceled, deliveries, nil)
-	var liveClaims, attempts, deferrals int
-	if err := db.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM outbox WHERE claim_token<>''`).Scan(&liveClaims); err != nil {
+	var started, untouched, claimed int
+	if err := db.DB.QueryRow(`SELECT COALESCE(SUM(deferrals=1),0),COALESCE(SUM(deferrals=0 AND attempts=0 AND last_error=''),0),COALESCE(SUM(claim_token<>''),0) FROM outbox WHERE sent_at IS NULL`).Scan(&started, &untouched, &claimed); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.DB.QueryRowContext(ctx, `SELECT COALESCE(SUM(attempts),0) FROM outbox`).Scan(&attempts); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.DB.QueryRowContext(ctx, `SELECT COALESCE(SUM(deferrals),0) FROM outbox`).Scan(&deferrals); err != nil {
-		t.Fatal(err)
-	}
-	if liveClaims != 0 || attempts != 0 || deferrals != 0 {
-		t.Fatalf("canceled batch left claims/budgets: claims=%d attempts=%d deferrals=%d", liveClaims, attempts, deferrals)
+	if started != notificationWorkers || untouched != notificationWorkers || claimed != 0 {
+		t.Fatalf("after a canceled pass %d deliveries were deferred, %d untouched, and %d still claimed; want %d, %d, and none", started, untouched, claimed, notificationWorkers, notificationWorkers)
 	}
 }
 

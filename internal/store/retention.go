@@ -353,11 +353,11 @@ func maintenanceError(ctx, maintenanceCtx context.Context, stats *searchMaintena
 // Each batch lists the oldest expired scans that are not protected, deletes
 // their host rows in transactions of at most options.childBatchSize rows, and
 // then deletes the scans in further transactions, of a few scans when each
-// takes long, which check their scans again. A scan's host rows, and the
-// search rows that their trigger deletes, would otherwise cascade from the
-// scan's deletion, so a batch of broad scans held the writer for every host
-// they had. An interrupted batch leaves expired scans without host rows,
-// which the next pass deletes.
+// takes long. Every transaction checks its scans again. A scan's host rows,
+// and the search rows that their trigger deletes, would otherwise cascade
+// from the scan's deletion, so a batch of broad scans held the writer for
+// every host they had. An interrupted batch leaves expired scans without host
+// rows, which the next pass deletes.
 func (ss *SystemStore) deleteScanRetentionBatches(ctx context.Context, cutoff string, options retentionOptions) (int64, error) {
 	if _, err := ss.store.DB.ExecContext(ctx, "CREATE TEMP TABLE IF NOT EXISTS "+retentionProtectedScans+" (scan_id TEXT PRIMARY KEY); DELETE FROM "+retentionProtectedScans); err != nil {
 		return 0, fmt.Errorf("prepare retention protection: %w", err)
@@ -406,16 +406,19 @@ func (ss *SystemStore) deleteScanRetentionBatches(ctx context.Context, cutoff st
 		if count, err := listed.RowsAffected(); err != nil || count == 0 {
 			return total, err
 		}
-		if _, err := ss.retentionBatches(ctx, options, "scan_hosts", options.childBatchSize, `DELETE FROM scan_hosts WHERE rowid IN (SELECT host.rowid FROM `+retentionExpiredScans+` AS expired JOIN scan_hosts AS host ON host.scan_id=expired.scan_id LIMIT ?)`); err != nil {
+		// Every transaction checks its scans again. A scan that a user
+		// approved as the baseline since it was listed keeps its rows, or
+		// those that are left when some of its host rows were already gone;
+		// its stored result is complete either way. A tenant whose deletion
+		// began meanwhile keeps its scans for the purge.
+		if _, err := ss.retentionBatches(ctx, options, "scan_hosts", options.childBatchSize, retentionScanHostsSQL, cutoff); err != nil {
 			return total, err
 		}
 		// The scans' host rows are gone, so these transactions delete at most
-		// parentBatchSize scans and their backfill checkpoints. They check
-		// each scan again, so a tenant whose deletion began meanwhile keeps
-		// its scans for the purge.
+		// parentBatchSize scans and their backfill checkpoints.
 		deleted, err := ss.retentionBatches(ctx, options, "scans", options.parentBatchSize, retentionScansSQL, cutoff)
 		total += deleted
-		if err != nil || deleted == 0 {
+		if err != nil {
 			return total, err
 		}
 	}
@@ -471,17 +474,26 @@ const retentionExpiredCycleSQL = `candidate.finished_at <> '' AND candidate.fini
 
 // retentionExpiredScanSQL is the predicate of an expired scan that retention
 // deletes, on the alias candidate; its argument is the cutoff. The scan is
-// older than the cutoff, not protected, and not of a tenant that the purge
-// owns.
+// older than the cutoff, not protected, not its job's baseline now, and not
+// of a tenant that the purge owns. The protected scans are listed once for
+// each pass, and a user can approve another scan while the pass runs, so the
+// current baseline is read for each scan.
 const retentionExpiredScanSQL = `candidate.finished_at < ?
 		AND NOT EXISTS (SELECT 1 FROM ` + retentionProtectedScans + ` AS protected WHERE protected.scan_id = candidate.id)
+		AND NOT EXISTS (SELECT 1 FROM job_runtime_meta AS live WHERE live.job_id = candidate.job_id AND live.baseline_scan_id = candidate.id)
 		AND NOT EXISTS (SELECT 1 FROM tenants WHERE tenants.id = candidate.tenant_id AND tenants.state IN ` + purgedTenantStates + `)`
 
-// retentionScansSQL deletes the listed scans; its arguments are the cutoff
-// and the number of scans. The CROSS JOIN keeps the list in front, so a
-// transaction reads the listed scans only.
-const retentionScansSQL = `DELETE FROM scans WHERE rowid IN (SELECT candidate.rowid FROM ` + retentionExpiredScans + ` AS expired
+// retentionScanHostsSQL and retentionScansSQL delete the host rows of the
+// listed scans, and then the scans. Their arguments are the cutoff and the
+// number of rows. The CROSS JOINs keep the list in front, so a transaction
+// reads the listed scans only.
+const (
+	retentionScanHostsSQL = `DELETE FROM scan_hosts WHERE rowid IN (SELECT host.rowid FROM ` + retentionExpiredScans + ` AS expired
+		CROSS JOIN scans AS candidate ON candidate.id = expired.scan_id CROSS JOIN scan_hosts AS host ON host.scan_id = candidate.id
+		WHERE ` + retentionExpiredScanSQL + ` LIMIT ?)`
+	retentionScansSQL = `DELETE FROM scans WHERE rowid IN (SELECT candidate.rowid FROM ` + retentionExpiredScans + ` AS expired
 		CROSS JOIN scans AS candidate ON candidate.id = expired.scan_id WHERE ` + retentionExpiredScanSQL + ` LIMIT ?)`
+)
 
 // retentionNewestJobScanSQL protects the newest successful scan of each
 // job. A job's scans all belong to the job's tenant, which neither can

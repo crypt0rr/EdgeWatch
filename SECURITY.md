@@ -1350,7 +1350,9 @@ special-use addresses; disable RDAP where only a proxy reaches the internet.
 Retention pruning deliberately keeps the security audit log indefinitely.
 Only completed scans, historical events, sent or terminally failed outbox
 deliveries, and superseded job revisions are eligible for automatic removal;
-active baselines, current revisions, and pending deliveries are protected.
+active baselines, current revisions, and pending deliveries are protected. A
+scan that is approved as the baseline while a pass runs is protected from then
+on, with the host rows that the pass has not deleted yet.
 Each retention transaction deletes at most 500 rows of one kind, and fewer
 when they take long to delete. The host rows and search entries of expired
 scans, and the units and discovery checkpoints of expired scan cycles, are

@@ -119,6 +119,87 @@ func TestRetentionBoundsTheHostRowsOfEachTransaction(t *testing.T) {
 	}
 }
 
+// An expired scan that a user approves as the baseline while a retention pass
+// runs stays, whichever transaction the approval falls between: it was not
+// in the list of protected scans that the pass began with. The other expired
+// scans are deleted.
+func TestRetentionKeepsAScanApprovedDuringThePass(t *testing.T) {
+	t.Parallel()
+	const expired, hostsPerScan = 4, 5
+	for _, check := range []struct {
+		name          string
+		parents       int
+		approved      int
+		remainingRows int
+	}{
+		// The first transaction deletes host rows of the oldest scan.
+		{"before its host rows are deleted", expired, expired - 1, hostsPerScan},
+		{"after some of its host rows are deleted", expired, 0, hostsPerScan - 2},
+		{"as the only scan of its batch", 1, 0, hostsPerScan - 2},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			s := openTestStore(t)
+			tenant := defaultTenant(s)
+			job, err := tenant.CreateJob(ctx, testJob("approved-during-retention"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().UTC()
+			scans := make([]model.Scan, expired+1)
+			for i := range scans {
+				finished := now.Add(time.Duration(i-72) * time.Hour)
+				if i == expired {
+					// The job's newest successful scan is always kept.
+					finished = now
+				}
+				scan := fixtureScan(fmt.Sprintf("scan-%d", i), job.ID, job.Job.Name, finished, fixtureHosts(0, hostsPerScan))
+				scan.JobRevision, scan.ConfigHash = job.Revision, job.Job.SecurityHash()
+				if err := s.System().SaveScan(ctx, scan); err != nil {
+					t.Fatal(err)
+				}
+				scans[i] = scan
+			}
+			approved := scans[check.approved]
+			done := false
+			stats, err := s.System().pruneWithStats(ctx, now.Add(-time.Hour), retentionOptions{parentBatchSize: check.parents, childBatchSize: 2, afterBatch: func(ctx context.Context, table string) error {
+				if done {
+					return nil
+				}
+				done = true
+				if table != "scan_hosts" {
+					return fmt.Errorf("the first transaction deleted from %s", table)
+				}
+				_, err := tenant.ApproveRuntimeWithExpectationAndAudit(ctx, job.ID, job.Job.Name, approved, nil, AuditEntry{Action: "baseline.approved", Detail: job.ID}, BaselineExpectation{})
+				return err
+			}})
+			if err != nil || !done {
+				t.Fatalf("pass = %v, approved %v", err, done)
+			}
+			if stats.Scans != expired-1 {
+				t.Errorf("pass deleted %d scans, want %d", stats.Scans, expired-1)
+			}
+			if state, err := tenant.RuntimeState(ctx, job.ID); err != nil || state.BaselineScanID != approved.ID {
+				t.Fatalf("baseline scan = %q, %v; want %s", state.BaselineScanID, err, approved.ID)
+			}
+			stored, err := tenant.GetScan(ctx, approved.ID)
+			if err != nil || len(stored.Snapshot.Hosts) != hostsPerScan {
+				t.Fatalf("approved scan has a stored result of %d hosts, %v; want %d", len(stored.Snapshot.Hosts), err, hostsPerScan)
+			}
+			if rows := countRows(t, s.DB, `SELECT COUNT(*) FROM scan_hosts WHERE scan_id=?`, approved.ID); rows != check.remainingRows {
+				t.Errorf("approved scan has %d host rows, want %d", rows, check.remainingRows)
+			}
+			if left := countRows(t, s.DB, `SELECT COUNT(*) FROM scans`); left != 2 {
+				t.Errorf("%d scans are left, want the approved and the newest one", left)
+			}
+			if latest := countRows(t, s.DB, `SELECT COUNT(*) FROM latest_scan_hosts WHERE scan_id=?`, scans[expired].ID); latest != hostsPerScan {
+				t.Errorf("%d latest hosts show the newest scan, want %d", latest, hostsPerScan)
+			}
+		})
+	}
+}
+
 // completedCycleUnit creates the cycle, completes its only unit with a
 // checkpoint, and returns the cycle with the unit's sequence. The cycle is
 // left running.

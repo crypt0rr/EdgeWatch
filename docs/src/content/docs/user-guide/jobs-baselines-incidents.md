@@ -365,6 +365,14 @@ is present when the address returns, it opens as a new per-address incident.
 An address that leaves the DNS answer also retires its per-address findings
 without a recovery.
 
+When you accept that a host is down, the baseline no longer expects its ports.
+The same decision accepts the open incidents for the services of these ports,
+because no scan can end them any more, and the event lists them. When the host
+returns, its ports and services are reported as new changes. A port of a DNS name
+stays in the baseline while another address may still expose it, and so do the
+incidents for its service. That includes an address whose DNS change you did not
+accept yet.
+
 Host states exist only in jobs with **Assume targets are alive** turned off.
 After you accept a DNS change, the next complete scan that finds a new address
 up adds that state to the baseline, and a later outage of the address is
@@ -473,7 +481,8 @@ From **Incidents**, administrators and operators can:
   a change on one address of a DNS target updates which addresses the
   baseline expects to expose the port. Accepting a closure also recomputes
   the port's expected service from the remaining addresses and accepts a
-  reported service change that matches it.
+  reported service change that matches it. Accepting that a host is down also
+  accepts the reported service changes of the ports that only this host has.
 - **Suppress 1 scan** to defer the alert for the next successful scan. If the
   change remains, it is reported again afterward.
 

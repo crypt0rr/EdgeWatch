@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"slices"
 	"sort"
@@ -75,6 +76,10 @@ func (ts *TenantStore) AcceptIncidentWithExpectedOutboxAndAudit(ctx context.Cont
 				accepted[index].Key = acceptedKeys[index]
 			}
 		}
+		var expectedServices map[string]bool
+		if change.Kind == "host" && change.New == "down" {
+			expectedServices = baselineServiceKeys(state.Baseline)
+		}
 		hostIndex, joined := buildAcceptedHostAddressIndex(state.Baseline), joinedAddresses(state)
 		addedPorts := make(map[string]bool, len(accepted))
 		for index, acceptedChange := range accepted {
@@ -100,6 +105,10 @@ func (ts *TenantStore) AcceptIncidentWithExpectedOutboxAndAudit(ctx context.Cont
 			accepted = append(accepted, resolved)
 			acceptedKeys = append(acceptedKeys, serviceKey)
 		}
+		for _, resolved := range resolveServicesOfRemovedPorts(state, expectedServices) {
+			accepted = append(accepted, resolved)
+			acceptedKeys = append(acceptedKeys, resolved.Key)
+		}
 		// The accepted comparison state is now a deliberate runtime overlay on
 		// the immutable source scan. Host explorer endpoints use this marker to
 		// avoid serving the source scan's stale expected ports or services.
@@ -109,11 +118,7 @@ func (ts *TenantStore) AcceptIncidentWithExpectedOutboxAndAudit(ctx context.Cont
 			if acceptedKey == "" {
 				acceptedKey = acceptedKeys[index]
 			}
-			delete(state.Incidents, acceptedKey)
-			delete(state.Pending, acceptedKey)
-			delete(state.Suppressed, acceptedKey)
-			delete(state.SuppressedChanges, acceptedKey)
-			state.SetSuppressedAddresses(acceptedKey, nil, nil)
+			forgetFinding(state, acceptedKey)
 			if acceptedChange.Kind != "service" && acceptedChange.Kind != "port" {
 				continue
 			}
@@ -251,6 +256,54 @@ func serviceIncidentResolvedByPortAddress(state *model.JobState, change model.Ch
 		return key, incident, true
 	}
 	return "", model.Incident{}, false
+}
+
+// resolveServicesOfRemovedPorts ends the service findings of the ports that a
+// decision took out of the baseline, given the service keys that the baseline
+// had before. It returns the changes of the incidents that were open. While the
+// host of such a port is down, no scan can end these findings, and an incident
+// for a service without its port cannot be accepted.
+func resolveServicesOfRemovedPorts(state *model.JobState, expected map[string]bool) []model.Change {
+	if len(expected) == 0 {
+		return nil
+	}
+	remaining := baselineServiceKeys(state.Baseline)
+	var resolved []model.Change
+	for _, key := range slices.Sorted(maps.Keys(expected)) {
+		if remaining[key] {
+			continue
+		}
+		if incident, open := state.Incidents[key]; open {
+			change := incident.Change
+			change.Key = key
+			resolved = append(resolved, change)
+		}
+		forgetFinding(state, key)
+		delete(state.FingerprintCandidates, key)
+		delete(state.ServiceDecisionRequired, key)
+	}
+	return resolved
+}
+
+// forgetFinding removes everything that a job tracks about a finding.
+func forgetFinding(state *model.JobState, key string) {
+	delete(state.Incidents, key)
+	delete(state.Pending, key)
+	delete(state.Suppressed, key)
+	delete(state.SuppressedChanges, key)
+	state.SetSuppressedAddresses(key, nil, nil)
+}
+
+// baselineServiceKeys returns the key of the service finding of each port that
+// the baseline expects.
+func baselineServiceKeys(snapshot *model.Snapshot) map[string]bool {
+	keys := map[string]bool{}
+	for _, unit := range snapshot.Units {
+		for _, port := range unit.Ports {
+			keys[fingerprintCandidateKey(model.Change{Target: unit.Target, Protocol: unit.Protocol, Port: port.Port})] = true
+		}
+	}
+	return keys
 }
 
 func baselineHasPort(snapshot *model.Snapshot, change model.Change) bool {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -624,5 +625,135 @@ func TestAcceptServiceOnMissingPortWithoutPortIncidentIsRejected(t *testing.T) {
 	}
 	if len(state.Incidents) != 2 || len(state.Baseline.Units[0].Ports) != 1 {
 		t.Fatalf("rejected acceptance changed runtime state = %#v", state)
+	}
+}
+
+// Accepting that a host is down takes its ports out of the baseline, so the
+// same decision ends the findings for the services of those ports.
+func TestAcceptHostDownIncidentResolvesServicesOfRemovedPorts(t *testing.T) {
+	t.Parallel()
+	const down, live, name = "192.0.2.44", "192.0.2.45", "www.example"
+	service := func(target string, port int) model.Change {
+		change := model.Change{Kind: "service", Severity: "warning", Target: target, Protocol: "tcp", Port: port, Old: "nginx", New: "caddy"}
+		change.Key = fingerprintCandidateKey(change)
+		return change
+	}
+	host := model.Change{Key: "host|" + down, Kind: "host", Target: down, Old: "up", New: "down", Severity: "warning"}
+	opened := model.Change{Key: "port|" + down + "|tcp|8080", Kind: "port", Severity: "critical", Target: down, Protocol: "tcp", Port: 8080, Old: "not-open", New: "open"}
+	removed22, removed443, onDown := service(down, 22), service(down, 443), service(name, 8443)
+	pending, suppressed := service(down, 25), service(down, 80)
+	onBoth, other := service(name, 443), service(live, 443)
+
+	ctx := context.Background()
+	s := openTestStore(t)
+	record, err := defaultTenant(s).CreateJob(ctx, testJob("accept-host-down-services"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.System().UpdateRuntime(ctx, record.ID, func(state *model.JobState) ([]model.Event, error) {
+		ports := func(addresses []string, ports ...int) (states []model.PortState) {
+			for _, port := range ports {
+				states = append(states, model.PortState{Port: port, State: "open", Service: "nginx", Evidence: addresses})
+			}
+			return states
+		}
+		state.Baseline = &model.Snapshot{
+			DNS: map[string][]string{name: {down, live}},
+			Units: []model.Unit{
+				{Target: down, Protocol: "tcp", Addresses: []string{down}, Ports: ports([]string{down}, 22, 25, 80, 443)},
+				{Target: live, Protocol: "tcp", Addresses: []string{live}, Ports: ports([]string{live}, 443)},
+				{Target: name, Protocol: "tcp", Addresses: []string{down, live}, Ports: append(ports([]string{down, live}, 443), ports([]string{down}, 8443)...)},
+			},
+			HostStates: []model.HostState{{Address: down, State: "up"}, {Address: live, State: "up"}},
+		}
+		for _, change := range []model.Change{removed443, removed22, onDown, onBoth, other, opened, host} {
+			state.Incidents[change.Key] = model.Incident{Change: change, ScanID: "scan-2"}
+		}
+		state.Pending[pending.Key] = model.Pending{Change: pending, Count: 1}
+		state.Suppressed[suppressed.Key], state.SuppressedChanges[suppressed.Key] = 1, suppressed
+		state.SetSuppressedAddresses(suppressed.Key, []string{down}, nil)
+		state.FingerprintCandidates[removed22.Key] = model.ValueCount{Value: "caddy", Count: 1}
+		state.ServiceDecisionRequired = map[string]bool{pending.Key: true, removed443.Key: true, onBoth.Key: true}
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	events, err := defaultTenant(s).AcceptIncidentWithExpectedOutboxAndAudit(ctx, record.ID, record.Job.Name, host.Key, &IncidentExpectation{Change: host}, nil, AuditEntry{Action: "incident.accepted", Detail: host.Key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []model.Change{host, removed22, removed443, onDown}; len(events) != 1 || !slices.Equal(events[0].Changes, want) || events[0].Message != "4 related incidents accepted into baseline" {
+		t.Fatalf("accept events = %#v, want changes %#v", events, want)
+	}
+	state, err := defaultTenant(s).RuntimeState(ctx, record.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The port of a service that another address still exposes stays in the
+	// baseline, and an incident for an unexpected port can still be accepted.
+	if got, want := slices.Sorted(maps.Keys(state.Incidents)), []string{opened.Key, other.Key, onBoth.Key}; !slices.Equal(got, want) {
+		t.Fatalf("open incidents = %q, want %q", got, want)
+	}
+	if len(state.Pending) != 0 || len(state.Suppressed) != 0 || len(state.SuppressedChanges) != 0 || len(state.SuppressedAddresses) != 0 || len(state.FingerprintCandidates) != 0 {
+		t.Fatalf("findings of removed ports are left in %#v", state)
+	}
+	if len(state.ServiceDecisionRequired) != 1 || !state.ServiceDecisionRequired[onBoth.Key] {
+		t.Fatalf("service decisions = %v", state.ServiceDecisionRequired)
+	}
+	if _, err := defaultTenant(s).AcceptIncidentWithAudit(ctx, record.ID, record.Job.Name, onBoth.Key, AuditEntry{Action: "incident.accepted", Detail: onBoth.Key}); err != nil {
+		t.Fatalf("accept the service that is still exposed: %v", err)
+	}
+}
+
+// An address that an accepted DNS change removed can come back. While the job
+// tracks that change, the port is expected there, so accepting that the other
+// address is down does not end the findings for its service.
+func TestAcceptedDownHostKeepsServicesOfAReturnedAddress(t *testing.T) {
+	t.Parallel()
+	const down, live, name = "192.0.2.44", "192.0.2.45", "www.example"
+	ctx := context.Background()
+	host := model.Change{Key: "host|" + down, Kind: "host", Target: down, Old: "up", New: "down"}
+	back := model.Change{Key: "dns|" + name + "|" + live, Kind: "dns-added", Target: name, New: live}
+	service := model.Change{Kind: "service", Target: name, Protocol: "tcp", Port: 443, Old: "nginx", New: "caddy"}
+	service.Key = fingerprintCandidateKey(service)
+	s := openTestStore(t)
+	for index, test := range []struct {
+		name  string
+		track func(*model.JobState)
+		ports int
+	}{
+		{"an open incident", func(state *model.JobState) { state.Incidents[back.Key] = model.Incident{Change: back} }, 1},
+		{"a pending change", func(state *model.JobState) { state.Pending[back.Key] = model.Pending{Change: back, Count: 1} }, 1},
+		{"a suppressed incident", func(state *model.JobState) {
+			state.Suppressed[back.Key], state.SuppressedChanges[back.Key] = 1, back
+		}, 1},
+		{"no such change", func(*model.JobState) {}, 0},
+	} {
+		record, err := defaultTenant(s).CreateJob(ctx, testJob(fmt.Sprintf("returned-address-%d", index)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.System().UpdateRuntime(ctx, record.ID, func(state *model.JobState) ([]model.Event, error) {
+			state.Baseline = &model.Snapshot{
+				DNS:        map[string][]string{name: {down}},
+				Units:      []model.Unit{{Target: name, Protocol: "tcp", Addresses: []string{down, live}, Ports: []model.PortState{{Port: 443, State: "open", Service: "nginx", Evidence: []string{down, live}}}}},
+				HostStates: []model.HostState{{Address: down, State: "up"}},
+			}
+			state.Incidents[host.Key], state.Incidents[service.Key] = model.Incident{Change: host}, model.Incident{Change: service}
+			test.track(state)
+			return nil, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := defaultTenant(s).AcceptIncidentWithAudit(ctx, record.ID, record.Job.Name, host.Key, AuditEntry{Action: "incident.accepted", Detail: host.Key}); err != nil {
+			t.Fatal(err)
+		}
+		state, err := defaultTenant(s).RuntimeState(ctx, record.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, open := state.Incidents[service.Key]; open != (test.ports == 1) || len(state.Baseline.Units[0].Ports) != test.ports {
+			t.Errorf("%s: the service incident is open: %t, and the baseline has %#v", test.name, open, state.Baseline.Units[0].Ports)
+		}
 	}
 }

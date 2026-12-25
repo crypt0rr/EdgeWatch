@@ -118,6 +118,7 @@ func (ss *SystemStore) RunLegacyPurgeMaintenance(ctx context.Context) (LegacyPur
 }
 
 func (ss *SystemStore) runLegacyPurgeMaintenance(ctx context.Context, options tenantPurgeOptions) (LegacyPurgeMaintenanceResult, error) {
+	options.pacer = &ss.store.maintenance
 	var result LegacyPurgeMaintenanceResult
 	var position int64
 	var deleting int
@@ -134,25 +135,30 @@ func (ss *SystemStore) runLegacyPurgeMaintenance(ctx context.Context, options te
 		return result, nil
 	}
 	db := ss.store.DB
-	started, err := execCount(ctx, db, `UPDATE fts_backfill_state SET initialized=1,updated_at=? WHERE table_name=? AND complete=0 AND initialized=0`, sqliteTimestamp(time.Now()), legacyPurgeMaintenanceState)
-	if err != nil {
+	if err := options.pacer.write(ctx, func() error {
+		started, err := execCount(ctx, db, `UPDATE fts_backfill_state SET initialized=1,updated_at=? WHERE table_name=? AND complete=0 AND initialized=0`, sqliteTimestamp(time.Now()), legacyPurgeMaintenanceState)
+		result.Started = started == 1
+		return err
+	}); err != nil {
 		return result, err
 	}
-	result.Started = started == 1
 	finished, busy, err := runSearchMaintenance(ctx, db, recordLegacyPurgeMaintenancePhase, options, &result.Phase)
 	result.CheckpointBusy = busy
 	if err != nil || !finished {
 		return result, err
 	}
-	completed, err := completeLegacyPurgeMaintenance(ctx, db)
-	if err != nil {
-		return result, err
-	}
-	if !completed {
-		return result, errLegacyPurgeMaintenanceGone
-	}
-	result.Phase, result.Complete = tenantPurgePhaseComplete, true
-	return result, nil
+	err = options.pacer.write(ctx, func() error {
+		completed, err := completeLegacyPurgeMaintenance(ctx, db)
+		if err != nil {
+			return err
+		}
+		if !completed {
+			return errLegacyPurgeMaintenanceGone
+		}
+		result.Phase, result.Complete = tenantPurgePhaseComplete, true
+		return nil
+	})
+	return result, err
 }
 
 // errLegacyPurgeMaintenanceGone reports that the cleanup was no longer

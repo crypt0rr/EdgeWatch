@@ -221,17 +221,13 @@ func TestLatestHostProjectionRebuildExcludesPendingJobPurges(t *testing.T) {
 	if jobID != survivor.ID || scanID != "surviving-host-history" {
 		t.Fatalf("latest host after rebuild = %s/%s; want surviving scan %s", jobID, scanID, survivor.ID)
 	}
-	deleteSQL, insertSQL, args := latestScanHostRepairQueries([]latestScanHostKey{{tenantID: tenant.scope.id, address: address}})
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, deleteSQL, args...); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.ExecContext(ctx, insertSQL, args...); err != nil {
-		t.Fatal(err)
+	if repaired, err := repairLatestScanHostsTx(ctx, tx, []latestScanHostKey{{tenantID: tenant.scope.id, address: address}}, time.Now(), latestHostRepairTime); err != nil || repaired != 1 {
+		t.Fatalf("key repair = %d, %v; want 1", repaired, err)
 	}
 	if err := tx.QueryRowContext(ctx, `SELECT job_id,scan_id FROM latest_scan_hosts WHERE tenant_id=? AND address=?`, tenant.scope.id, address).Scan(&jobID, &scanID); err != nil {
 		t.Fatal(err)

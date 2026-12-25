@@ -45,6 +45,9 @@ const (
 
 type jobHistoryPurgeOptions struct {
 	batchSize int
+	// repairTime ends a transaction that repairs latest hosts; zero is
+	// latestHostRepairTime.
+	repairTime time.Duration
 	// afterBatch runs after each committed transaction. Tests use it to pause
 	// between batches and prove unrelated writers can make progress.
 	afterBatch func(ctx context.Context, tenantID, jobID, phase string) error
@@ -66,30 +69,34 @@ type jobHistoryPurgeStep struct {
 // marker hides it from application reads and prevents new work; the final
 // phase removes the tombstone after every potentially large child relation is
 // already empty.
+//
+// A step does not order the rows it selects. It deletes all of them in the
+// end, and an order would make each batch read and sort every row that is
+// left.
 var jobHistoryPurgeSteps = []jobHistoryPurgeStep{
-	{jobPurgePhaseCycleCheckpoints, "scan_cycle_discovery_checkpoints", `SELECT rowid FROM scan_cycle_discovery_checkpoints WHERE cycle_id IN (SELECT id FROM scan_cycles WHERE job_id=?2) ORDER BY rowid`},
-	{jobPurgePhaseCycleUnits, "scan_cycle_units", `SELECT rowid FROM scan_cycle_units WHERE cycle_id IN (SELECT id FROM scan_cycles WHERE job_id=?2) ORDER BY rowid`},
-	{jobPurgePhaseCycles, "scan_cycles", `SELECT rowid FROM scan_cycles WHERE job_id=?2 ORDER BY rowid`},
-	{jobPurgePhasePublicHosts, "public_dashboard_hosts", `SELECT rowid FROM public_dashboard_hosts WHERE job_id=?2 ORDER BY rowid`},
-	{jobPurgePhaseBaselineHosts, "baseline_hosts", `SELECT rowid FROM baseline_hosts WHERE job_id=?2 ORDER BY rowid`},
-	{jobPurgePhaseIncidents, "runtime_incidents", `SELECT rowid FROM runtime_incidents WHERE job_id=?2 ORDER BY rowid`},
-	{jobPurgePhaseIncidentReviewHistory, "incident_review_history", `SELECT rowid FROM incident_review_history WHERE job_id=?2 ORDER BY rowid`},
-	{jobPurgePhaseIncidentReviews, "incident_reviews", `SELECT rowid FROM incident_reviews WHERE job_id=?2 ORDER BY rowid`},
-	{jobPurgePhaseRuntime, "job_runtime", `SELECT rowid FROM job_runtime WHERE job_id=?2 ORDER BY rowid`},
-	{jobPurgePhaseRuntimeMeta, "job_runtime_meta", `SELECT rowid FROM job_runtime_meta WHERE job_id=?2 ORDER BY rowid`},
-	{jobPurgePhaseSilence, "job_silence_state", `SELECT rowid FROM job_silence_state WHERE job_id=?2 ORDER BY rowid`},
-	{jobPurgePhaseRevisions, "job_revisions", `SELECT rowid FROM job_revisions WHERE job_id=?2 ORDER BY rowid`},
+	{jobPurgePhaseCycleCheckpoints, "scan_cycle_discovery_checkpoints", `SELECT rowid FROM scan_cycle_discovery_checkpoints WHERE cycle_id IN (SELECT id FROM scan_cycles WHERE job_id=?2)`},
+	{jobPurgePhaseCycleUnits, "scan_cycle_units", `SELECT rowid FROM scan_cycle_units WHERE cycle_id IN (SELECT id FROM scan_cycles WHERE job_id=?2)`},
+	{jobPurgePhaseCycles, "scan_cycles", `SELECT rowid FROM scan_cycles WHERE job_id=?2`},
+	{jobPurgePhasePublicHosts, "public_dashboard_hosts", `SELECT rowid FROM public_dashboard_hosts WHERE job_id=?2`},
+	{jobPurgePhaseBaselineHosts, "baseline_hosts", `SELECT rowid FROM baseline_hosts WHERE job_id=?2`},
+	{jobPurgePhaseIncidents, "runtime_incidents", `SELECT rowid FROM runtime_incidents WHERE job_id=?2`},
+	{jobPurgePhaseIncidentReviewHistory, "incident_review_history", `SELECT rowid FROM incident_review_history WHERE job_id=?2`},
+	{jobPurgePhaseIncidentReviews, "incident_reviews", `SELECT rowid FROM incident_reviews WHERE job_id=?2`},
+	{jobPurgePhaseRuntime, "job_runtime", `SELECT rowid FROM job_runtime WHERE job_id=?2`},
+	{jobPurgePhaseRuntimeMeta, "job_runtime_meta", `SELECT rowid FROM job_runtime_meta WHERE job_id=?2`},
+	{jobPurgePhaseSilence, "job_silence_state", `SELECT rowid FROM job_silence_state WHERE job_id=?2`},
+	{jobPurgePhaseRevisions, "job_revisions", `SELECT rowid FROM job_revisions WHERE job_id=?2`},
 	// The unary plus keeps SQLite from choosing the tenant's index for the
 	// job's scans: both scans_tenant_history and scans_job_id_history hold
 	// the tenant and the job, but only the job's index reads the job's scans
 	// alone.
-	{jobPurgePhaseScanBackfill, "legacy_scan_host_backfill", `SELECT rowid FROM legacy_scan_host_backfill WHERE scan_id IN (SELECT id FROM scans WHERE +tenant_id=?1 AND job_id=?2) ORDER BY rowid`},
-	{jobPurgePhaseScanHosts, "scan_hosts", `SELECT h.rowid FROM scan_hosts AS h JOIN scans AS s ON s.id=h.scan_id WHERE +s.tenant_id=?1 AND s.job_id=?2 ORDER BY h.rowid`},
-	{jobPurgePhaseScans, "scans", `SELECT rowid FROM scans WHERE +tenant_id=?1 AND job_id=?2 ORDER BY rowid`},
-	{jobPurgePhaseEvents, "events", `SELECT rowid FROM events WHERE tenant_id=?1 AND job_id=?2 ORDER BY rowid`},
-	{jobPurgePhaseOutbox, "outbox", `SELECT rowid FROM outbox WHERE tenant_id=?1 AND json_valid(CAST(payload_json AS TEXT)) AND json_extract(CAST(payload_json AS TEXT),'$.job_id')=?2 ORDER BY rowid`},
-	{jobPurgePhaseQuarantine, "restore_quarantined_deliveries", `SELECT rowid FROM restore_quarantined_deliveries WHERE tenant_id=?1 AND json_valid(CAST(payload_json AS TEXT)) AND json_extract(CAST(payload_json AS TEXT),'$.job_id')=?2 ORDER BY rowid`},
-	{jobPurgePhaseLeases, "job_leases", `SELECT rowid FROM job_leases WHERE job=?2 ORDER BY rowid`},
+	{jobPurgePhaseScanBackfill, "legacy_scan_host_backfill", `SELECT rowid FROM legacy_scan_host_backfill WHERE scan_id IN (SELECT id FROM scans WHERE +tenant_id=?1 AND job_id=?2)`},
+	{jobPurgePhaseScanHosts, "scan_hosts", `SELECT h.rowid FROM scan_hosts AS h JOIN scans AS s ON s.id=h.scan_id WHERE +s.tenant_id=?1 AND s.job_id=?2`},
+	{jobPurgePhaseScans, "scans", `SELECT rowid FROM scans WHERE +tenant_id=?1 AND job_id=?2`},
+	{jobPurgePhaseEvents, "events", `SELECT rowid FROM events WHERE tenant_id=?1 AND job_id=?2`},
+	{jobPurgePhaseOutbox, "outbox", `SELECT rowid FROM outbox WHERE tenant_id=?1 AND json_valid(CAST(payload_json AS TEXT)) AND json_extract(CAST(payload_json AS TEXT),'$.job_id')=?2`},
+	{jobPurgePhaseQuarantine, "restore_quarantined_deliveries", `SELECT rowid FROM restore_quarantined_deliveries WHERE tenant_id=?1 AND json_valid(CAST(payload_json AS TEXT)) AND json_extract(CAST(payload_json AS TEXT),'$.job_id')=?2`},
+	{jobPurgePhaseLeases, "job_leases", `SELECT rowid FROM job_leases WHERE job=?2`},
 	// These bounded selectors use schema 69's structured event and window
 	// metadata rather than decoding tenant payload blobs to find a small page.
 	// Unary + keeps the schema 71 all-row tenant index for tenant erasure only.
@@ -106,9 +113,9 @@ func startJobHistoryPurgeTx(ctx context.Context, tx *sql.Tx, tenantID, jobID str
 }
 
 // PurgeDeletedJobHistories completes pending permanent job deletions. Each
-// child-table batch and its checkpoint is committed separately, so large
-// retained histories do not monopolize SQLite's single writer and a restart
-// resumes at the last committed phase.
+// child-table batch and its checkpoint is committed separately, with pauses
+// for other writers, so large retained histories do not monopolize SQLite's
+// single writer and a restart resumes at the last committed phase.
 func (ss *SystemStore) PurgeDeletedJobHistories(ctx context.Context) (int64, error) {
 	return ss.purgeDeletedJobHistories(ctx, jobHistoryPurgeOptions{batchSize: jobHistoryPurgeBatchSize})
 }
@@ -119,6 +126,9 @@ func (ss *SystemStore) purgeDeletedJobHistories(ctx context.Context, options job
 	}
 	if options.batchSize < 1 {
 		options.batchSize = jobHistoryPurgeBatchSize
+	}
+	if options.repairTime == 0 {
+		options.repairTime = latestHostRepairTime
 	}
 	var purged int64
 	for {
@@ -153,66 +163,71 @@ WHERE t.state IN (?,?) AND p.phase<>'complete' ORDER BY p.created_at,p.tenant_id
 
 func (ss *SystemStore) purgeJobHistory(ctx context.Context, record jobHistoryPurgeRecord, options jobHistoryPurgeOptions) (int64, error) {
 	var erasedTotal int64
+	sizer := newBatchSizer(record.phase, options.batchSize)
+	// latestAfter is the last address that the latest-host phase has read.
+	latestAfter := ""
 	for {
 		if err := ctx.Err(); err != nil {
 			return erasedTotal, err
 		}
-		if record.phase == jobPurgePhaseLatestHosts {
-			erased, nextPhase, err := ss.purgeJobLatestHostsBatch(ctx, record, options.batchSize)
-			if err != nil {
-				return erasedTotal, err
-			}
-			erasedTotal += erased
-			record.phase = nextPhase
-			if options.afterBatch != nil {
-				if err := options.afterBatch(ctx, record.tenantID, record.jobID, jobPurgePhaseLatestHosts); err != nil {
-					return erasedTotal, err
-				}
-			}
-			continue
-		}
-		if record.phase == jobPurgePhaseRepairHosts {
-			erased, nextPhase, err := ss.repairJobLatestHostsBatch(ctx, record, options.batchSize)
-			if err != nil {
-				return erasedTotal, err
-			}
-			erasedTotal += erased
-			record.phase = nextPhase
-			if options.afterBatch != nil {
-				if err := options.afterBatch(ctx, record.tenantID, record.jobID, jobPurgePhaseRepairHosts); err != nil {
-					return erasedTotal, err
-				}
-			}
-			continue
-		}
 		if record.phase == jobPurgePhaseDeleteJob {
-			finished, err := ss.finishJobHistoryPurge(ctx, record)
-			if err != nil {
+			var finished bool
+			err := ss.store.maintenance.write(ctx, func() (err error) {
+				finished, err = ss.finishJobHistoryPurge(ctx, record)
+				return err
+			})
+			if finished {
+				erasedTotal++
+			}
+			if err != nil || finished {
 				return erasedTotal, err
 			}
-			if !finished {
-				record.phase = jobPurgePhaseWindowOutboxJob
-				continue
+			record.phase = jobPurgePhaseWindowOutboxJob
+			sizer = newBatchSizer(record.phase, options.batchSize)
+			continue
+		}
+		var batch jobPurgeBatch
+		err := ss.store.maintenance.turn(ctx, func() (_ time.Duration, err error) {
+			switch record.phase {
+			case jobPurgePhaseLatestHosts:
+				batch, latestAfter, err = ss.purgeJobLatestHostsBatch(ctx, record, latestAfter, sizer.size)
+			case jobPurgePhaseRepairHosts:
+				batch, err = ss.repairJobLatestHostsBatch(ctx, record, options.batchSize, options.repairTime)
+			default:
+				stepIndex := jobHistoryPurgeStepIndex(record.phase)
+				if stepIndex < 0 {
+					return 0, fmt.Errorf("unknown job history purge phase %q", record.phase)
+				}
+				batch, err = ss.purgeJobTableBatch(ctx, record, jobHistoryPurgeSteps[stepIndex], sizer.size)
 			}
-			return erasedTotal + 1, nil
-		}
-		stepIndex := jobHistoryPurgeStepIndex(record.phase)
-		if stepIndex < 0 {
-			return erasedTotal, fmt.Errorf("unknown job history purge phase %q", record.phase)
-		}
-		step := jobHistoryPurgeSteps[stepIndex]
-		batch, nextPhase, err := ss.purgeJobTableBatch(ctx, record, step, options.batchSize)
+			return batch.held, err
+		})
+		erasedTotal += batch.rows
 		if err != nil {
 			return erasedTotal, err
 		}
-		erasedTotal += batch
-		record.phase = nextPhase
+		phase := record.phase
+		record.phase = batch.next
+		if record.phase == phase {
+			sizer.committed(batch.held)
+		} else {
+			sizer = newBatchSizer(record.phase, options.batchSize)
+		}
 		if options.afterBatch != nil {
-			if err := options.afterBatch(ctx, record.tenantID, record.jobID, step.phase); err != nil {
+			if err := options.afterBatch(ctx, record.tenantID, record.jobID, phase); err != nil {
 				return erasedTotal, err
 			}
 		}
 	}
+}
+
+// jobPurgeBatch reports a committed transaction of a purge: how many rows it
+// erased or repaired, the phase that follows, and how long it held the write
+// lock.
+type jobPurgeBatch struct {
+	rows int64
+	next string
+	held time.Duration
 }
 
 func jobHistoryPurgeStepIndex(phase string) int {
@@ -224,19 +239,20 @@ func jobHistoryPurgeStepIndex(phase string) int {
 	return -1
 }
 
-func (ss *SystemStore) purgeJobTableBatch(ctx context.Context, record jobHistoryPurgeRecord, step jobHistoryPurgeStep, batchSize int) (int64, string, error) {
-	tx, err := ss.store.DB.BeginTx(ctx, nil)
+func (ss *SystemStore) purgeJobTableBatch(ctx context.Context, record jobHistoryPurgeRecord, step jobHistoryPurgeStep, batchSize int) (jobPurgeBatch, error) {
+	tx, err := beginWriteTx(ctx, ss.store.DB)
 	if err != nil {
-		return 0, record.phase, err
+		return jobPurgeBatch{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	started := time.Now()
 	result, err := tx.ExecContext(ctx, `DELETE FROM `+step.table+` WHERE rowid IN (`+step.rowids+` LIMIT ?3)`, record.tenantID, record.jobID, batchSize)
 	if err != nil {
-		return 0, record.phase, err
+		return jobPurgeBatch{}, err
 	}
 	count, err := result.RowsAffected()
 	if err != nil {
-		return 0, record.phase, err
+		return jobPurgeBatch{}, err
 	}
 	next := step.phase
 	if count < int64(batchSize) {
@@ -247,98 +263,116 @@ func (ss *SystemStore) purgeJobTableBatch(ctx context.Context, record jobHistory
 		}
 	}
 	if err := updateJobHistoryPurgePhase(ctx, tx, record, next); err != nil {
-		return 0, record.phase, err
+		return jobPurgeBatch{}, err
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, record.phase, err
+		return jobPurgeBatch{}, err
 	}
-	return count, next, nil
+	return jobPurgeBatch{rows: count, next: next, held: time.Since(started)}, nil
 }
 
-func (ss *SystemStore) purgeJobLatestHostsBatch(ctx context.Context, record jobHistoryPurgeRecord, batchSize int) (int64, string, error) {
-	tx, err := ss.store.DB.BeginTx(ctx, nil)
+// purgeJobLatestHostsBatch deletes the next rows of the latest-host
+// projection that show the job's scans, after the given address, and keeps
+// their addresses for the repair. No index leads to a job's rows, so it finds
+// them by reading the tenant's rows in address order, before it takes the
+// write lock and never twice in a pass; a job whose history is being purged
+// gets no new rows meanwhile. It returns the last address of the batch.
+func (ss *SystemStore) purgeJobLatestHostsBatch(ctx context.Context, record jobHistoryPurgeRecord, after string, batchSize int) (jobPurgeBatch, string, error) {
+	addresses, err := purgeAddresses(ctx, ss.store.reader(), `SELECT address FROM latest_scan_hosts WHERE tenant_id=? AND job_id=? AND address>? ORDER BY address LIMIT ?`, record.tenantID, record.jobID, after, batchSize)
 	if err != nil {
-		return 0, record.phase, err
+		return jobPurgeBatch{}, after, err
+	}
+	tx, err := beginWriteTx(ctx, ss.store.DB)
+	if err != nil {
+		return jobPurgeBatch{}, after, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO job_history_purge_host_keys(tenant_id,job_id,address)
-SELECT tenant_id,job_id,address FROM latest_scan_hosts WHERE tenant_id=? AND job_id=? ORDER BY address LIMIT ?`, record.tenantID, record.jobID, batchSize); err != nil {
-		return 0, record.phase, err
-	}
-	result, err := tx.ExecContext(ctx, `DELETE FROM latest_scan_hosts WHERE rowid IN (
-SELECT rowid FROM latest_scan_hosts WHERE tenant_id=? AND job_id=? ORDER BY address LIMIT ?)`, record.tenantID, record.jobID, batchSize)
-	if err != nil {
-		return 0, record.phase, err
-	}
-	count, err := result.RowsAffected()
-	if err != nil {
-		return 0, record.phase, err
+	started := time.Now()
+	for _, address := range addresses {
+		for _, statement := range []string{
+			`INSERT OR IGNORE INTO job_history_purge_host_keys(tenant_id,job_id,address) VALUES(?,?,?)`,
+			`DELETE FROM latest_scan_hosts WHERE tenant_id=? AND job_id=? AND address=?`,
+		} {
+			if _, err := tx.ExecContext(ctx, statement, record.tenantID, record.jobID, address); err != nil {
+				return jobPurgeBatch{}, after, err
+			}
+		}
 	}
 	next := jobPurgePhaseLatestHosts
-	if count < int64(batchSize) {
+	if len(addresses) < batchSize {
 		next = jobPurgePhaseRepairHosts
 	}
 	if err := updateJobHistoryPurgePhase(ctx, tx, record, next); err != nil {
-		return 0, record.phase, err
+		return jobPurgeBatch{}, after, err
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, record.phase, err
+		return jobPurgeBatch{}, after, err
 	}
-	return count, next, nil
+	if len(addresses) > 0 {
+		after = addresses[len(addresses)-1]
+	}
+	return jobPurgeBatch{rows: int64(len(addresses)), next: next, held: time.Since(started)}, after, nil
 }
 
-func (ss *SystemStore) repairJobLatestHostsBatch(ctx context.Context, record jobHistoryPurgeRecord, batchSize int) (int64, string, error) {
-	tx, err := ss.store.DB.BeginTx(ctx, nil)
+// repairJobLatestHostsBatch gives the next addresses that the job observed
+// last their newest retained observation. The transaction ends after limit,
+// so an address whose observation takes long to find delays the others, not
+// the other writers.
+func (ss *SystemStore) repairJobLatestHostsBatch(ctx context.Context, record jobHistoryPurgeRecord, batchSize int, limit time.Duration) (jobPurgeBatch, error) {
+	tx, err := beginWriteTx(ctx, ss.store.DB)
 	if err != nil {
-		return 0, record.phase, err
+		return jobPurgeBatch{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	rows, err := tx.QueryContext(ctx, `SELECT tenant_id,address FROM job_history_purge_host_keys WHERE tenant_id=? AND job_id=? ORDER BY address LIMIT ?`, record.tenantID, record.jobID, batchSize)
+	started := time.Now()
+	addresses, err := purgeAddresses(ctx, tx, `SELECT address FROM job_history_purge_host_keys WHERE tenant_id=? AND job_id=? ORDER BY address LIMIT ?`, record.tenantID, record.jobID, batchSize)
 	if err != nil {
-		return 0, record.phase, err
+		return jobPurgeBatch{}, err
 	}
-	keys := make([]latestScanHostKey, 0, batchSize)
-	addresses := make([]string, 0, batchSize)
-	readRowsErr := func() error {
-		defer rows.Close()
-		for rows.Next() {
-			var key latestScanHostKey
-			if err := rows.Scan(&key.tenantID, &key.address); err != nil {
-				return err
-			}
-			keys = append(keys, key)
-			addresses = append(addresses, key.address)
-		}
-		return rows.Err()
-	}()
-	if readRowsErr != nil {
-		return 0, record.phase, readRowsErr
+	keys := make([]latestScanHostKey, len(addresses))
+	for i, address := range addresses {
+		keys[i] = latestScanHostKey{tenantID: record.tenantID, address: address}
 	}
-	if len(keys) > 0 {
-		deleteSQL, insertSQL, args := latestScanHostRepairQueries(keys)
-		if _, err := tx.ExecContext(ctx, deleteSQL, args...); err != nil {
-			return 0, record.phase, err
-		}
-		if _, err := tx.ExecContext(ctx, insertSQL, args...); err != nil {
-			return 0, record.phase, err
-		}
-		for _, address := range addresses {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM job_history_purge_host_keys WHERE tenant_id=? AND job_id=? AND address=?`, record.tenantID, record.jobID, address); err != nil {
-				return 0, record.phase, err
-			}
+	repaired, err := repairLatestScanHostsTx(ctx, tx, keys, started, limit)
+	if err != nil {
+		return jobPurgeBatch{}, err
+	}
+	for _, key := range keys[:repaired] {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM job_history_purge_host_keys WHERE tenant_id=? AND job_id=? AND address=?`, record.tenantID, record.jobID, key.address); err != nil {
+			return jobPurgeBatch{}, err
 		}
 	}
 	next := jobPurgePhaseRepairHosts
-	if len(keys) < batchSize {
+	if repaired == len(keys) && len(keys) < batchSize {
 		next = jobPurgePhaseDeleteJob
 	}
 	if err := updateJobHistoryPurgePhase(ctx, tx, record, next); err != nil {
-		return 0, record.phase, err
+		return jobPurgeBatch{}, err
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, record.phase, err
+		return jobPurgeBatch{}, err
 	}
-	return int64(len(keys)), next, nil
+	return jobPurgeBatch{rows: int64(repaired), next: next, held: time.Since(started)}, nil
+}
+
+// purgeAddresses reads the addresses that a statement selects.
+func purgeAddresses(ctx context.Context, queryer interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, statement string, args ...any) ([]string, error) {
+	rows, err := queryer.QueryContext(ctx, statement, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var addresses []string
+	for rows.Next() {
+		var address string
+		if err := rows.Scan(&address); err != nil {
+			return nil, err
+		}
+		addresses = append(addresses, address)
+	}
+	return addresses, rows.Err()
 }
 
 func updateJobHistoryPurgePhase(ctx context.Context, tx *sql.Tx, record jobHistoryPurgeRecord, phase string) error {

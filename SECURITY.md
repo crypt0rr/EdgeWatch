@@ -1351,9 +1351,12 @@ Retention pruning deliberately keeps the security audit log indefinitely.
 Only completed scans, historical events, sent or terminally failed outbox
 deliveries, and superseded job revisions are eligible for automatic removal;
 active baselines, current revisions, and pending deliveries are protected.
-Each retention transaction deletes at most 500 rows of one kind: the host rows
-and search entries of expired scans, and the units and discovery checkpoints of
-expired scan cycles, are deleted in their own transactions before the scans
-and cycles, so other writers are not held behind a broad scan's history.
+Each retention transaction deletes at most 500 rows of one kind, and fewer
+when they take long to delete. The host rows and search entries of expired
+scans, and the units and discovery checkpoints of expired scan cycles, are
+deleted in their own transactions before the scans and cycles, so other
+writers are not held behind a broad scan's history. The pass and the erasure
+of deleted jobs and units take turns, one transaction at a time, and all of
+them pause together after a short while, so that other processes can write.
 The pass also empties the saved progress of resumable scan cycles that expired
 or were discarded, which never resume.

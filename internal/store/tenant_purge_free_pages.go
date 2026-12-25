@@ -87,7 +87,7 @@ func overwriteFreePages(ctx context.Context, db *sql.DB, record recordMaintenanc
 		next = tenantPurgePhaseCheckpoint
 	}
 	if *phase != next {
-		if err := record(ctx, db, next); err != nil {
+		if err := options.pacer.write(ctx, func() error { return record(ctx, db, next) }); err != nil {
 			return err
 		}
 		*phase = next
@@ -96,12 +96,15 @@ func overwriteFreePages(ctx context.Context, db *sql.DB, record recordMaintenanc
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		step, err := overwriteFreePagesStep(ctx, db, record)
-		if err != nil {
+		var step freePagesStep
+		if err := options.pacer.write(ctx, func() (err error) {
+			step, err = overwriteFreePagesStep(ctx, db, record)
+			if err == nil && step == freePagesFinished {
+				*phase = tenantPurgePhaseCheckpoint
+			}
+			return err
+		}); err != nil {
 			return fmt.Errorf("overwrite free pages: %w", err)
-		}
-		if step == freePagesFinished {
-			*phase = tenantPurgePhaseCheckpoint
 		}
 		if err := options.freePagesStepped(ctx, step); err != nil {
 			return err

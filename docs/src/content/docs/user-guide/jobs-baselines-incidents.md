@@ -408,12 +408,18 @@ Archiving stops a job while keeping its results and incidents available. An
 administrator can permanently delete an archived job by typing its exact name;
 this also removes that job's scan results, incidents, saved scan progress,
 change-window history, and notification delivery records. The job and its
-evidence disappear from the interface immediately; retained data is erased in
-bounded, restart-safe background batches, with deliveries removed before their
-window history. The security audit record is retained. This action is
-irreversible and does not delete history belonging to other jobs, even when
-they monitor the same IP address. The database file shrinks later, not at once;
-see [Free space in the database file](/operations/backup-recovery/#free-space-in-the-database-file).
+evidence disappear from the interface immediately. The retained data is
+erased in the background, in short steps with pauses between them, so scans,
+the console, and host commands keep working; a restart continues where the
+erasure stopped. Deliveries are removed before their window history. The
+security audit record is retained. This action is irreversible and does not
+delete history belonging to other jobs, even when they monitor the same IP
+address. The database file shrinks later, not at once; see
+[Free space in the database file](/operations/backup-recovery/#free-space-in-the-database-file).
+
+An address that the deleted job saw last shows the newest result of the
+unit's other jobs on the **Hosts** page once the erasure has reached it. Until
+then the page leaves the address out.
 
 From **Incidents**, administrators and operators can:
 

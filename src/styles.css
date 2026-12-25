@@ -604,6 +604,36 @@
   }
 }
 
+/* The results of other jobs for the address of the row above. */
+.host-other-jobs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  min-width: 0;
+  padding: 0 8px 14px;
+  color: #9bb2ca;
+  font-size: 12px;
+}
+.host-other-jobs ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.host-other-jobs li {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.host-other-jobs a {
+  color: #8fc8ff;
+}
+.host-other-jobs small {
+  font-size: 12px;
+}
+
 /* Keep large custom port expressions readable without letting them widen
    cards, rows, or protocol headings. Exact scopes remain available in the
    expandable details element on job and host detail pages. */

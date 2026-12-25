@@ -357,6 +357,18 @@ var scanTenantLeakCases = map[string]tenantLeakCase{
 			}
 		}
 	}},
+	"ListHostJobCoverage": {run: func(t *testing.T, f tenantFixture) {
+		ctx := context.Background()
+		// Both tenants scanned the same address, and each reads only its own
+		// job and scan for it.
+		address := fixtureHost(0).Address
+		for scope, want := range map[TenantScope][2]string{f.a: {f.jobA, f.scanA}, f.b: {f.jobB, f.scanB}} {
+			coverage, err := f.store.Tenant(scope).ListHostJobCoverage(ctx, []string{address})
+			if err != nil || len(coverage) != 1 || len(coverage[address]) != 1 || coverage[address][0].JobID != want[0] || coverage[address][0].ScanID != want[1] {
+				t.Errorf("tenant %s: job coverage of %s = %+v, %v; want job %s with scan %s", scope.ID(), address, coverage, err, want[0], want[1])
+			}
+		}
+	}},
 	"ListJobScans": {run: func(t *testing.T, f tenantFixture) {
 		ctx := context.Background()
 		for _, check := range []struct {

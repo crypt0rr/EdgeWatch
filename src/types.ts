@@ -64,6 +64,12 @@ export type HostSummary = {
 }
 export type GlobalHostSummary = HostSummary & {
   job_id?: string; job: string; scan_id: string; scanned_at: string; data_quality: string; archived?: boolean
+  /** The newest of the other jobs that cover the address now; `other_jobs_total` counts all of them. */
+  other_jobs?: HostJobSummary[]; other_jobs_total?: number
+}
+export type HostJobSummary = {
+  job_id: string; job: string; scan_id: string; scanned_at: string
+  protocols: { protocol: string; open_ports: number; open_filtered_ports: number }[]
 }
 export type GlobalHostsResponse = { hosts: GlobalHostSummary[]; pagination: Pagination }
 export type BaselineHostsResponse = {

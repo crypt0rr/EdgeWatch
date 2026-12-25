@@ -173,6 +173,7 @@ func processSuccessWithReminderSettings(state *model.JobState, job config.Job, s
 		return events, nil, nil
 	}
 	scopeChanged := state.BaselineConfigHash != scan.ConfigHash
+	skipped := skippedInScan(state, scan.Snapshot)
 	// A complete scan that suddenly reports no positive ports across a
 	// previously non-empty baseline is usually a degraded discovery result
 	// (for example, a transient firewall or scanner-capability problem). Do
@@ -181,7 +182,7 @@ func processSuccessWithReminderSettings(state *model.JobState, job config.Job, s
 	// proceed. An explicit security-scope change is exempt because it already
 	// requires a deliberate rebaseline and may legitimately narrow the scope to
 	// zero positive ports.
-	if baselineSurfaceIsExplicitlyDownForJob(*state.Baseline, scan.Snapshot, job) {
+	if baselineSurfaceIsExplicitlyDown(state, scan.Snapshot, job, skipped) {
 		// When completed Nmap host discovery accounts for every address that
 		// supplied the old positive ports, the absence is a host-state change,
 		// not an ambiguous scan-wide port loss. Let Diff report the host
@@ -192,7 +193,7 @@ func processSuccessWithReminderSettings(state *model.JobState, job config.Job, s
 		// zero-positive-port guard waits for confirmation of the port loss. It
 		// does not confirm individual ports as closed.
 		hostChanges := filterDNSAggregateChanges(*state.Baseline, scan.Snapshot, hostStateChanges(*state.Baseline, scan.Snapshot, scopeChanged), job)
-		seen := observe(state, job, scanView{snapshot: scan.Snapshot, changes: hostChanges, scopeChanged: scopeChanged, hostsOnly: true})
+		seen := observe(state, job, scanView{snapshot: scan.Snapshot, skipped: skipped, changes: hostChanges, scopeChanged: scopeChanged, hostsOnly: true})
 		if len(hostChanges) > 0 {
 			events := append(event, applyObservedChanges(state, job.Name, scan.ID, hostChanges, job.Change.Confirmations, now, seen)...)
 			return events, hostChanges, nil
@@ -213,7 +214,7 @@ func processSuccessWithReminderSettings(state *model.JobState, job config.Job, s
 		// scan because the old baseline already has a fingerprint.
 		learningServices = learnMissingFingerprintsWithIndex(state, scan.Snapshot, job.Baseline.Samples, baselineIndex)
 	}
-	changes := withoutRepeatedClosures(state, scan.Snapshot, diffForJobWithScopeLookups(*state.Baseline, scan.Snapshot, scopeChanged, job, indexedScopes))
+	changes := withoutRepeatedClosures(state, scan.Snapshot, skipped, diffForJobWithScopeLookups(*state.Baseline, scan.Snapshot, scopeChanged, job, indexedScopes, skipped))
 	if scopeChanged {
 		// Do not run the stateful fingerprint learner while a scope candidate is
 		// converging: that would mutate the active baseline before the candidate
@@ -240,9 +241,9 @@ func processSuccessWithReminderSettings(state *model.JobState, job config.Job, s
 	}
 	// Decide what the scan observed before port evidence is learned into the
 	// baseline below; the per-address comparison uses the baseline's evidence.
-	seen := observe(state, job, scanView{snapshot: scan.Snapshot, changes: changes, scopeChanged: scopeChanged})
+	seen := observe(state, job, scanView{snapshot: scan.Snapshot, skipped: skipped, changes: changes, scopeChanged: scopeChanged})
 	if !scopeChanged && job.DNSComparisonMode != config.DNSComparisonAggregate {
-		learnMissingPortEvidence(state.Baseline, scan.Snapshot, completedDownAddressesByProtocolForJob(*state.Baseline, scan.Snapshot, job))
+		learnMissingPortEvidence(state.Baseline, scan.Snapshot, completedDownAddressesByProtocolForJob(*state.Baseline, scan.Snapshot, job), skipped)
 	}
 	previous := make(map[string]model.Incident, len(state.Incidents))
 	sendRemindersNow := remindersEnabled && incidentReminderDue(state.LastIncidentReminderAt, reminderSettings.Cadence, now)
@@ -257,7 +258,7 @@ func processSuccessWithReminderSettings(state *model.JobState, job config.Job, s
 		for _, change := range changes {
 			old, wasOpen := previous[change.Key]
 			current, stillOpen := state.Incidents[change.Key]
-			if wasOpen && stillOpen && old.Change.New == change.New && current.Change.New == change.New && current.LastSeenAt.Equal(now) {
+			if wasOpen && stillOpen && old.Change.New == current.Change.New && current.LastSeenAt.Equal(now) {
 				reminded = append(reminded, current.Change)
 			}
 		}
@@ -297,27 +298,32 @@ func incidentReminderDue(last *time.Time, cadence string, now time.Time) bool {
 
 // baselineSurfaceIsExplicitlyDown reports whether every effective address
 // contributing a positive baseline port was explicitly discovered down in
-// the current complete scan, or skipped because it has no route. It
-// intentionally returns false for legacy or aggregated evidence whose
-// contributing addresses cannot be determined.
-func baselineSurfaceIsExplicitlyDown(baseline, current model.Snapshot) bool {
-	return baselineSurfaceIsExplicitlyDownForJob(baseline, current, config.Job{})
-}
-
-func baselineSurfaceIsExplicitlyDownForJob(baseline, current model.Snapshot, job config.Job) bool {
+// the current complete scan, or skipped because it has no route. When the
+// scan skipped addresses, it leaves out the ports, and the addresses of a
+// port, whose closure a tracked finding already reports. It intentionally
+// returns false for legacy or aggregated evidence whose contributing
+// addresses cannot be determined.
+func baselineSurfaceIsExplicitlyDown(state *model.JobState, current model.Snapshot, job config.Job, skipped skippedAddresses) bool {
+	baseline := *state.Baseline
 	downByProtocol := completedDownAddressesByProtocolForJob(baseline, current, job)
-	skipped := skippedInSnapshot(current)
 	if len(downByProtocol) == 0 && !skipped.any() {
 		return false
 	}
 	positivePorts := 0
 	for _, unit := range baseline.Units {
 		for _, port := range unit.Ports {
-			if !isPositivePortState(port.State) {
+			if !isPositivePortState(port.State) || skipped.any() && closureTracked(state, portChangeKey(unit.Target, unit.Protocol, port.Port)) {
+				continue
+			}
+			addresses := skipped.lastExposed(unit.Target, unit.Protocol, port.Port, port.Evidence)
+			if len(addresses) == 0 && len(port.Evidence) > 0 {
 				continue
 			}
 			positivePorts++
-			addresses := port.Evidence
+			// An aggregate job reports a port only when no address exposes it.
+			if job.DNSComparisonMode == config.DNSComparisonAggregate && skipped.hidesPort(unit.Target, unit.Protocol, port.Port, nil) {
+				continue
+			}
 			if len(addresses) == 0 {
 				addresses = unit.Addresses
 			}
@@ -375,11 +381,12 @@ func processIncompleteSuccess(state *model.JobState, job config.Job, scan model.
 		clearTotalLossCandidate(state)
 		baselineIndex := newBaselineIndex(*state.Baseline)
 		scopeChanged := state.BaselineConfigHash != scan.ConfigHash
+		skipped := skippedInScan(state, scan.Snapshot)
 		var indexedScopes *scopeLookups
 		if scopeChanged {
 			indexedScopes = &scopeLookups{old: baselineIndex.scopes, current: newScopeIndex(scan.Snapshot)}
 		}
-		changes = withoutRepeatedClosures(state, scan.Snapshot, diffForJobWithScopeLookups(*state.Baseline, scan.Snapshot, scopeChanged, job, indexedScopes))
+		changes = withoutRepeatedClosures(state, scan.Snapshot, skipped, diffForJobWithScopeLookups(*state.Baseline, scan.Snapshot, scopeChanged, job, indexedScopes, skipped))
 		filtered := changes[:0]
 		deferredLearning := make(map[string]struct{})
 		for _, change := range changes {
@@ -409,7 +416,7 @@ func processIncompleteSuccess(state *model.JobState, job config.Job, scan model.
 		// Unlike a complete scan, an incomplete one retires nothing that it
 		// could not compare; such a finding waits for a complete scan.
 		seen := observe(state, job, scanView{
-			snapshot: scan.Snapshot, changes: changes, scopeChanged: state.BaselineConfigHash != scan.ConfigHash,
+			snapshot: scan.Snapshot, skipped: skipped, changes: changes, scopeChanged: state.BaselineConfigHash != scan.ConfigHash,
 			incomplete: &missingCoverage{protocols: protectedTargetProtocols, targets: protectedTargets}, deferred: deferredLearning,
 		})
 		events = append(events, applyObservedChanges(state, job.Name, scan.ID, changes, job.Change.Confirmations, scan.FinishedAt, seen)...)
@@ -1613,10 +1620,10 @@ func diffWithDownAddresses(old, new model.Snapshot, intersectionOnly bool, downB
 		lookups := newScopeLookups(old, new)
 		indexes = &lookups
 	}
-	return diffWithDownAddressesAndScopes(old, new, intersectionOnly, downByProtocol, indexes)
+	return diffWithDownAddressesAndScopes(old, new, intersectionOnly, downByProtocol, indexes, skippedInSnapshot(new).expecting(old))
 }
 
-func diffWithDownAddressesAndScopes(old, new model.Snapshot, intersectionOnly bool, downByProtocol map[string]map[string]struct{}, scopeIndexes *scopeLookups) []model.Change {
+func diffWithDownAddressesAndScopes(old, new model.Snapshot, intersectionOnly bool, downByProtocol map[string]map[string]struct{}, scopeIndexes *scopeLookups, skipped skippedAddresses) []model.Change {
 	a, b := items(old), items(new)
 	newPositivePorts := make(map[string]struct{})
 	for _, unit := range new.Units {
@@ -1633,7 +1640,6 @@ func diffWithDownAddressesAndScopes(old, new model.Snapshot, intersectionOnly bo
 	for k := range b {
 		keys[k] = true
 	}
-	skipped := skippedInSnapshot(new)
 	var out []model.Change
 	for key := range keys {
 		x, xok := a[key]
@@ -1657,7 +1663,7 @@ func diffWithDownAddressesAndScopes(old, new model.Snapshot, intersectionOnly bo
 		if xok && yok && x.Value == y.Value {
 			continue
 		}
-		if xok && skipped.explains(old, x, y.Value) {
+		if xok && skipped.explains(x, y.Value) {
 			continue
 		}
 		c := model.Change{Key: key, Kind: probe.Kind, Severity: probe.Severity, Target: probe.Target, Protocol: probe.Protocol, Port: probe.Port}
@@ -1689,7 +1695,7 @@ func diffWithDownAddressesAndScopes(old, new model.Snapshot, intersectionOnly bo
 		}
 		out = append(out, c)
 	}
-	_, portAddresses := comparePortAddressesWithScopeIndexes(old, new, intersectionOnly, downByProtocol, scopeIndexes)
+	_, portAddresses := comparePortAddressesWithScopeIndexes(old, new, intersectionOnly, downByProtocol, scopeIndexes, skipped)
 	out = append(out, portAddresses...)
 	out = append(out, hostStateChanges(old, new, intersectionOnly)...)
 	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
@@ -1715,24 +1721,24 @@ func portAddressKey(target, protocol string, port int, address string) string {
 // whose host discovery completed down is that host's state change.
 //
 // An address that the scan skipped is not compared. A port that the scan sees
-// on no address, while a skipped address exposed it before, is not known to be
-// closed as a whole; it is compared on the addresses that the scan reached.
+// on no address, while a skipped address exposed it when a scan last reached
+// that address, is not known to be closed as a whole; it is compared on the
+// addresses that the scan reached.
 //
 // It returns the key of every comparison it made, whether or not the address
 // changed, together with the changes.
-func comparePortAddresses(old, current model.Snapshot, intersectionOnly bool, downByProtocol map[string]map[string]struct{}) (map[string]struct{}, []model.Change) {
+func comparePortAddresses(old, current model.Snapshot, intersectionOnly bool, downByProtocol map[string]map[string]struct{}, skipped skippedAddresses) (map[string]struct{}, []model.Change) {
 	var indexes *scopeLookups
 	if intersectionOnly {
 		lookups := newScopeLookups(old, current)
 		indexes = &lookups
 	}
-	return comparePortAddressesWithScopeIndexes(old, current, intersectionOnly, downByProtocol, indexes)
+	return comparePortAddressesWithScopeIndexes(old, current, intersectionOnly, downByProtocol, indexes, skipped)
 }
 
-func comparePortAddressesWithScopeIndexes(old, current model.Snapshot, intersectionOnly bool, downByProtocol map[string]map[string]struct{}, scopeIndexes *scopeLookups) (map[string]struct{}, []model.Change) {
+func comparePortAddressesWithScopeIndexes(old, current model.Snapshot, intersectionOnly bool, downByProtocol map[string]map[string]struct{}, scopeIndexes *scopeLookups, skipped skippedAddresses) (map[string]struct{}, []model.Change) {
 	compared := map[string]struct{}{}
 	var changes []model.Change
-	skipped := skippedInSnapshot(current)
 	oldUnits := unitMap(old)
 	for _, unit := range current.Units {
 		if !isDNSComparisonTarget(unit.Target) {
@@ -1805,7 +1811,7 @@ func comparePortAddressesWithScopeIndexes(old, current model.Snapshot, intersect
 
 // unseenPorts returns, in the state "not-open", the positive ports of a
 // baseline unit that the scan sees on no address, although an address that it
-// skipped exposed them before.
+// skipped may still expose them.
 func unseenPorts(expected, observed model.Unit, skipped skippedAddresses) []model.PortState {
 	positive := make(map[int]struct{}, len(observed.Ports))
 	for _, port := range observed.Ports {
@@ -1815,7 +1821,7 @@ func unseenPorts(expected, observed model.Unit, skipped skippedAddresses) []mode
 	}
 	var unseen []model.PortState
 	for _, port := range expected.Ports {
-		if _, ok := positive[port.Port]; ok || !isPositivePortState(port.State) || !skipped.hidesAny(expected.Target, expected.Protocol, port.Evidence) {
+		if _, ok := positive[port.Port]; ok || !isPositivePortState(port.State) || !skipped.hidesPort(expected.Target, expected.Protocol, port.Port, nil) {
 			continue
 		}
 		unseen = append(unseen, model.PortState{Port: port.Port, State: "not-open"})
@@ -1832,12 +1838,11 @@ func unseenPorts(expected, observed model.Unit, skipped skippedAddresses) []mode
 // scans can compare them. A unit with an address whose host discovery
 // completed down is left for a later scan, and so is a port that an address
 // which the scan skipped may expose too.
-func learnMissingPortEvidence(baseline *model.Snapshot, current model.Snapshot, downByProtocol map[string]map[string]struct{}) {
+func learnMissingPortEvidence(baseline *model.Snapshot, current model.Snapshot, downByProtocol map[string]map[string]struct{}, skipped skippedAddresses) {
 	if baseline == nil {
 		return
 	}
 	currentUnits := unitMap(current)
-	skipped := skippedInSnapshot(current)
 	for unitIndex := range baseline.Units {
 		unit := &baseline.Units[unitIndex]
 		if !isDNSComparisonTarget(unit.Target) {
@@ -1866,7 +1871,7 @@ func learnMissingPortEvidence(baseline *model.Snapshot, current model.Snapshot, 
 		for portIndex := range unit.Ports {
 			port := &unit.Ports[portIndex]
 			observed, ok := currentPorts[port.Port]
-			if len(port.Evidence) != 0 || !isPositivePortState(port.State) || !ok || !isPositivePortState(observed.State) || skipped.hidesPort(*baseline, unit.Target, unit.Protocol, port.Port, nil) {
+			if len(port.Evidence) != 0 || !isPositivePortState(port.State) || !ok || !isPositivePortState(observed.State) || skipped.hidesPort(unit.Target, unit.Protocol, port.Port, nil) {
 				continue
 			}
 			var evidence []string
@@ -2312,12 +2317,12 @@ func diffForJob(old, current model.Snapshot, intersectionOnly bool, job config.J
 		lookups := newScopeLookups(old, current)
 		indexes = &lookups
 	}
-	return diffForJobWithScopeLookups(old, current, intersectionOnly, job, indexes)
+	return diffForJobWithScopeLookups(old, current, intersectionOnly, job, indexes, skippedInSnapshot(current).expecting(old))
 }
 
-func diffForJobWithScopeLookups(old, current model.Snapshot, intersectionOnly bool, job config.Job, indexes *scopeLookups) []model.Change {
+func diffForJobWithScopeLookups(old, current model.Snapshot, intersectionOnly bool, job config.Job, indexes *scopeLookups, skipped skippedAddresses) []model.Change {
 	downByProtocol := completedDownAddressesByProtocolForJob(old, current, job)
-	return filterDNSAggregateChanges(old, current, diffWithDownAddressesAndScopes(old, current, intersectionOnly, downByProtocol, indexes), job)
+	return filterDNSAggregateChanges(old, current, diffWithDownAddressesAndScopes(old, current, intersectionOnly, downByProtocol, indexes, skipped), job)
 }
 
 func scopeAllowsProtocol(snapshot model.Snapshot, target, protocol string) bool {

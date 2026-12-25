@@ -109,6 +109,7 @@ func (ts *TenantStore) AcceptIncidentWithExpectedOutboxAndAudit(ctx context.Cont
 			delete(state.Pending, acceptedKey)
 			delete(state.Suppressed, acceptedKey)
 			delete(state.SuppressedChanges, acceptedKey)
+			delete(state.SuppressedAddresses, acceptedKey)
 			if acceptedChange.Kind != "service" && acceptedChange.Kind != "port" {
 				continue
 			}
@@ -295,6 +296,7 @@ func (ts *TenantStore) SuppressIncidentWithExpectedOutboxAndAudit(ctx context.Co
 			change.Key = key
 		}
 		state.SuppressedChanges[key] = change
+		state.SetSuppressedAddresses(key, incident.Addresses)
 		delete(state.Incidents, key)
 		delete(state.Pending, key)
 		return []model.Event{{Type: "incident-suppressed", Job: jobName, ScanID: incident.ScanID, Message: "Incident suppressed for the next scan", Changes: []model.Change{change}, CreatedAt: time.Now().UTC()}}, nil

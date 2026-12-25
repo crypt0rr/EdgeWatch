@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/crypt0rr/edgewatch/internal/config"
 	"github.com/crypt0rr/edgewatch/internal/model"
 )
 
@@ -63,6 +64,50 @@ func BenchmarkDiffWithSkippedAddress(b *testing.B) {
 			for b.Loop() {
 				if changes := Diff(baseline, test.current, false); len(changes) != 3*2_000 {
 					b.Fatalf("%d changes", len(changes))
+				}
+			}
+		})
+	}
+}
+
+// BenchmarkNameWithSkippedAddress compares a name whose 10,000 silent UDP ports
+// closed on its IPv4 address, while the host has, or has not, a route to the
+// IPv6 address. That address never had an open port. Both must cost about the
+// same, also when the closures are open incidents already.
+func BenchmarkNameWithSkippedAddress(b *testing.B) {
+	const ports = 10_000
+	job := dualStackJob(config.DNSComparisonAddressSensitive)
+	withPorts := func(ports []model.PortState) model.Snapshot {
+		snapshot := dualStackSnapshot(exposure{22: {dualStackV4}})
+		snapshot.Scopes = append(snapshot.Scopes, model.Scope{Target: dualStackTarget, Protocol: "udp", Ports: "1-10000"})
+		snapshot.Units = append(snapshot.Units, model.Unit{Target: dualStackTarget, Protocol: "udp", Addresses: bothAddresses, Ports: ports})
+		for index := range snapshot.Hosts {
+			snapshot.Hosts[index].Protocols = append(snapshot.Hosts[index].Protocols, model.ProtocolObservation{Protocol: "udp", Status: "up", DiscoveryState: "up"})
+		}
+		return snapshot
+	}
+	silent := make([]model.PortState, ports)
+	for index := range silent {
+		silent[index] = model.PortState{Port: index + 1, State: "open|filtered", Evidence: []string{dualStackV4}}
+	}
+	baseline, closed := withPorts(silent), withPorts(nil)
+	for _, test := range []struct {
+		name    string
+		current model.Snapshot
+	}{
+		{"routed", closed},
+		{"skipped", withoutRoute(closed, dualStackV6)},
+	} {
+		b.Run(test.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				b.StopTimer()
+				state := dualStackState(baseline, job)
+				b.StartTimer()
+				for scan := range 2 {
+					if _, changes, err := processSuccessWithChanges(&state, job, dualStackScan(fmt.Sprintf("scan-%d", scan), job, test.current)); err != nil || len(changes) != ports || len(state.Incidents) != ports {
+						b.Fatalf("scan %d: %d changes, %d incidents, %v", scan, len(changes), len(state.Incidents), err)
+					}
 				}
 			}
 		})

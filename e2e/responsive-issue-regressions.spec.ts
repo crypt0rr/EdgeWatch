@@ -99,7 +99,7 @@ test.describe('responsive issue regressions', () => {
     await expect(page).toHaveTitle('Scanner profiles · EdgeWatch')
 
     await page.keyboard.press('Tab')
-    const skip = page.getByRole('link', { name: 'Skip to content' })
+    const skip = page.getByRole('button', { name: 'Skip to content' })
     await expect(skip).toBeFocused()
     expect((await skip.boundingBox())!.x).toBeGreaterThanOrEqual(0)
 
@@ -116,6 +116,51 @@ test.describe('responsive issue regressions', () => {
     await page.getByRole('dialog', { name: 'Primary navigation' }).getByRole('link', { name: 'Hosts' }).click()
     await expect(page).toHaveURL(/\/hosts$/)
     await expect(page.locator('#main-content')).toBeFocused()
+    await expectNoHorizontalScroll(page)
+  })
+
+  test('skip link keeps an unsaved draft and one confirmation leaves the editor (#1977)', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await mockConsole(page, 'administrator', { routeAuditFixtures: true })
+    const skip = page.getByRole('button', { name: 'Skip to content' })
+    const main = page.locator('#main-content')
+    const dialog = page.getByRole('dialog', { name: 'Discard unsaved changes?' })
+    const pressSkip = async () => {
+      const before = await page.evaluate(() => ({ length: window.history.length, url: window.location.href }))
+      await skip.focus()
+      await page.keyboard.press('Enter')
+      await expect(main).toBeFocused()
+      expect(await page.evaluate(() => ({ length: window.history.length, url: window.location.href }))).toEqual(before)
+    }
+    await page.goto('/jobs')
+    await page.locator('a[href="/jobs/job-1"]').first().click()
+    await expect(page).toHaveURL(/\/jobs\/job-1$/)
+    await pressSkip()
+
+    await page.getByRole('button', { name: 'Edit', exact: true }).click()
+    await page.getByLabel('Job name').fill('Changed name')
+    await pressSkip()
+    await expect(dialog).toHaveCount(0)
+
+    await page.goBack()
+    await dialog.getByRole('button', { name: 'Discard changes' }).click()
+    await expect(page).toHaveURL(/\/jobs\/job-1$/)
+    await expect(dialog).toHaveCount(0)
+  })
+
+  test('the job search is on the first screen of a phone below the scan-slot demand (#1983)', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 740 })
+    await mockConsole(page, 'administrator', { routeAuditFixtures: true })
+    await page.goto('/jobs')
+    const demand = page.getByRole('region', { name: 'Scan-slot demand' })
+    await expect(demand).toContainText('shared by all business units')
+    await expect(page.locator('#jobs-search')).toBeInViewport({ ratio: 1 })
+
+    const method = demand.getByText(/Expected durations come from/)
+    await expect(method).toBeHidden()
+    await demand.getByText('How this is estimated').focus()
+    await page.keyboard.press('Enter')
+    await expect(method).toBeVisible()
     await expectNoHorizontalScroll(page)
   })
 
@@ -146,7 +191,15 @@ test.describe('responsive issue regressions', () => {
     await page.goto('/platform/status')
     await expect(page).toHaveTitle('Status · EdgeWatch')
     await page.keyboard.press('Tab')
-    await expect(page.getByRole('link', { name: 'Skip to content' })).toBeFocused()
+    const skip = page.getByRole('button', { name: 'Skip to content' })
+    await expect(skip).toBeFocused()
+    const historyLength = await page.evaluate(() => window.history.length)
+    await page.keyboard.press('Enter')
+    await expect(page.locator('#main-content')).toBeFocused()
+    await expect(page).toHaveURL(/\/platform\/status$/)
+    expect(await page.evaluate(() => window.history.length)).toBe(historyLength)
+    await page.keyboard.press('Shift+Tab')
+    await expect(skip).toBeFocused()
     await page.keyboard.press('Tab')
     const menu = page.getByRole('button', { name: 'Open navigation' })
     await expect(menu).toBeFocused()

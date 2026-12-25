@@ -2216,7 +2216,9 @@ label small,
   }
 }
 
-/* Shared console orientation and state indicators (#989–#990). */
+/* Shared console orientation and state indicators (#989–#990). "Skip to
+   content" is a button: a fragment link would add a history entry, which the
+   guard for unsaved changes would take for a move to another page (#1977). */
 .skip-link {
   position: fixed;
   top: 12px;
@@ -2227,6 +2229,8 @@ label small,
   border-radius: 8px;
   background: #10243a;
   color: #fff;
+  cursor: pointer;
+  font: inherit;
   font-size: 13px;
   font-weight: 700;
 }

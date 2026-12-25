@@ -156,7 +156,11 @@ describe('application shell', () => {
 
   it('provides a skip link, marks the current page, names the document, and focuses main after navigation', async () => {
     renderWithProviders(<Shell displayName="Admin" role="administrator" permissions={['jobs.read', 'hosts.read', 'stream.read']} onLogout={vi.fn()} />, { route: ['/jobs'] })
-    expect(screen.getByRole('link', { name: 'Skip to content' })).toHaveAttribute('href', '#main-content')
+    const historyLength = window.history.length
+    fireEvent.click(screen.getByRole('button', { name: 'Skip to content' }))
+    expect(document.getElementById('main-content')).toHaveFocus()
+    expect(window.location.hash).toBe('')
+    expect(window.history.length).toBe(historyLength)
     expect(screen.getByRole('link', { name: 'Jobs' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByLabelText('Breadcrumb: Jobs')).toBeInTheDocument()
     expect(document.title).toBe('Jobs · EdgeWatch')

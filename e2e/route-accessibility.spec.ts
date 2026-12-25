@@ -329,6 +329,8 @@ const fixtureAxeAudits: FixtureAxeAudit[] = [
       const demand = page.getByRole('region', { name: 'Scan-slot demand' })
       await expect(demand).toContainText('Scheduled scan demand is near capacity')
       await expect(demand).toContainText('(85% of 2 available slot-hours/day across 2 scan slots)')
+      await demand.getByText('How this is estimated').click()
+      await expect(demand.getByText(/Expected durations come from/)).toBeVisible()
       await settle(page)
     },
   },

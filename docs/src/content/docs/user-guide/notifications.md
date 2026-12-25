@@ -373,7 +373,8 @@ dropped, its attempts and deferrals, and its error code, never its message or
 the destination's URL. **Redeliver** queues one alert again and **Redeliver
 all** queues all of the destination's failed alerts; the next delivery pass
 sends them to the destination's current URL with fresh retries, and each
-message names when the alert was raised. A redelivered change alert is no
+message names when the alert was raised. The destination's row then says how
+many alerts were queued. A redelivered change alert is no
 longer bound to a window that has already closed; a currently active window
 can hold it and include it in that window's review. Redelivered alerts no longer count
 as terminal failures. The security

@@ -13,7 +13,9 @@ name: Release
 # - ci-status found no passing CI run of the tagged commit, for example
 #   because a later push to main cancelled it: re-run that CI run, or run CI
 #   on the tag with `gh workflow run ci.yml --ref <tag>`, and re-run the
-#   release once CI has passed;
+#   release once CI has passed. "Re-run failed jobs" of a CI run needs the
+#   coverage of its passed test shards, which is kept for seven days; after
+#   that, use "Re-run all jobs";
 # - scan, smoke, or smoke-arm64 failed: the re-run verifies the same draft
 #   release and candidate image, then publishes the release and promotes the
 #   image;
@@ -185,10 +187,9 @@ jobs:
         run: |
           set -o pipefail
           go test -race -timeout=40m -coverprofile=coverage.out ./... | tee go-coverage-summary.txt
-      - name: Check Go coverage
-        run: ./scripts/check-go-coverage.sh coverage.out go-coverage-summary.txt
-      - name: Go diff coverage
-        run: node scripts/check-diff-coverage.mjs --language go --coverage coverage.out --base "${{ steps.release-lint-base.outputs.base }}" --require-base
+      # CI applies the Go coverage gates, which need the sandbox profile that
+      # its container job collects. ci-status requires that CI run, so this
+      # job only keeps its own profile for diagnosis.
       - name: Upload Go coverage
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -458,6 +459,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Configure Docker Hub mirror
+        env:
+          CI_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: ./scripts/configure-ci-docker-mirror.sh
       - name: Download release candidate
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -478,6 +483,10 @@ jobs:
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver-opts: image=docker.io/moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+          # The build runs its own registry client inside BuildKit.
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -563,6 +572,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Configure Docker Hub mirror
+        env:
+          CI_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: ./scripts/configure-ci-docker-mirror.sh
       - name: Set up Go for govulncheck
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
@@ -883,6 +896,9 @@ jobs:
             -F prerelease="$prerelease" \
             -f make_latest="$make_latest" >/dev/null
 
+  # The promotion jobs only copy manifests inside GHCR, which imagetools does
+  # without a BuildKit container, so they pull nothing from Docker Hub after
+  # the release is public.
   promote-semver:
     name: Promote verified image to semver
     needs: [image, scan, smoke, smoke-arm64, publish-release]
@@ -892,10 +908,6 @@ jobs:
     permissions:
       packages: write
     steps:
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        with:
-          driver-opts: image=docker.io/moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -937,10 +949,6 @@ jobs:
     permissions:
       packages: write
     steps:
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        with:
-          driver-opts: image=docker.io/moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:

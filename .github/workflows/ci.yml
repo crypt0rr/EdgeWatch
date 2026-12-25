@@ -224,7 +224,9 @@ jobs:
         with:
           name: go-coverage-${{ matrix.shard }}
           if-no-files-found: error
-          retention-days: 1
+          # "Re-run failed jobs" does not repeat a shard that passed, so the
+          # test job reads this copy; keep it for a re-run days later.
+          retention-days: 7
           path: |
             coverage.out
             go-coverage-summary.txt
@@ -270,9 +272,14 @@ jobs:
       - name: Merge shard coverage
         run: |
           set -euo pipefail
+          missing=()
           for shard in store-1 store-2 store-3 other container-sandbox; do
-            test -d "shards/go-coverage-$shard"
+            [ -d "shards/go-coverage-$shard" ] || missing+=("go-coverage-$shard")
           done
+          if [ "${#missing[@]}" -ne 0 ]; then
+            echo "This run has no coverage artifact ${missing[*]}. GitHub deletes these artifacts after seven days, and \"Re-run failed jobs\" does not repeat a job that passed: use \"Re-run all jobs\"." >&2
+            exit 1
+          fi
           ./scripts/merge-go-coverage.sh coverage.out go-coverage-summary.txt shards/go-coverage-*
       - name: Check Go coverage
         run: ./scripts/check-go-coverage.sh coverage.out go-coverage-summary.txt
@@ -405,7 +412,8 @@ jobs:
         with:
           name: go-coverage-container-sandbox
           if-no-files-found: error
-          retention-days: 1
+          # Kept as long as the shard coverage, for the same re-run.
+          retention-days: 7
           path: ${{ runner.temp }}/go-coverage-container-sandbox/
       - name: Verify Compose deployment
         run: ./scripts/verify-compose-deployment.sh edgewatch:prebuilt-amd64

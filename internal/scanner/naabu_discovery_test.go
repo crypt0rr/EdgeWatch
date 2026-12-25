@@ -244,9 +244,9 @@ func TestNaabuAddressBatchesKeepOneFamilyPerInvocation(t *testing.T) {
 	}
 }
 
-// Naabu v2.7.0 paces IPv4 SYN probes and its other probes separately, each at
-// -rate, so the direct pipeline gives each invocation one address family, as
-// the resumable plan does.
+// Naabu before v2.8.0 paced IPv4 SYN probes and its other probes separately,
+// each at -rate, so the direct pipeline gives each invocation one address
+// family, as the resumable plan does.
 func TestNaabuPipelineInvocationsHoldOneAddressFamily(t *testing.T) {
 	dir := t.TempDir()
 	listLog := filepath.Join(dir, "lists")

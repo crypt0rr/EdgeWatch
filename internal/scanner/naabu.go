@@ -128,13 +128,13 @@ func naabuCancellationError(ctxErr, invocationErr error) error {
 	return canceled
 }
 
-// Naabu emits one JSON object per discovered port. v2.7.0 prints each result
-// once (with -verify, only the verified results, after the scan), while
-// v2.6.1 printed every result twice: once when found and again when the scan
-// ended. EdgeWatch relies on neither and parses the stream as it arrives and keeps one bit per distinct
-// address:port, so the retained data is bounded by distinct results rather
-// than raw bytes. These are variables only so tests can exercise the limits
-// without generating millions of records.
+// Naabu emits one JSON object per discovered port. Releases since v2.7.0 print
+// each result once (with -verify, only the verified results, after the scan),
+// while v2.6.1 printed every result twice: once when found and again when the
+// scan ended. EdgeWatch relies on neither and parses the stream as it arrives
+// and keeps one bit per distinct address:port, so the retained data is bounded
+// by distinct results rather than raw bytes. These are variables only so tests
+// can exercise the limits without generating millions of records.
 var (
 	// maxNaabuUniqueResults bounds the distinct results one invocation may
 	// contribute to a checkpoint: two addresses with every TCP port open.
@@ -1221,10 +1221,11 @@ func validateNaabuInvocation(options config.NaabuOptions, assumeAlive, rawPrivil
 
 // naabuNoHostDiscovery is the only host-discovery switch EdgeWatch passes to
 // Naabu, for every scan type and profile template. It states the policy;
-// Naabu v2.6.1 and v2.7.0 accept it but ignore it, because their host
-// discovery runs only with -with-host-discovery (-wn) or -host-discovery
-// (-sn). EdgeWatch never passes those, and a Naabu profile can add no flags
-// of its own (config.NaabuVerbosityFlag). Naabu's host discovery adds
+// Naabu accepts it but ignores it, because its host discovery runs only with
+// -with-host-discovery (-wn) or -host-discovery (-sn), as
+// scripts/naabu-reviewed-behaviors.txt records for the bundled release.
+// EdgeWatch never passes those, and a Naabu profile can add no flags of its
+// own (config.NaabuVerbosityFlag). Naabu's host discovery adds
 // every address whose ICMP echo or timestamp reply reaches the host to its
 // scan targets, whether or not the target list names it, and turns connect
 // scans into SYN scans, so EdgeWatch must not use it: Naabu probes the
@@ -1455,10 +1456,13 @@ func uniqueAddresses(targets []resolvedTarget) []string {
 
 // naabuAddressBatches splits addresses into Naabu invocations of at most size
 // addresses that each hold one address family, IPv4 first, in the given order
-// within each family, as the resumable plan's work units do. Naabu v2.7.0
-// paces IPv4 SYN probes and its other probes with separate limiters, each at
-// -rate, so an invocation with both families could send twice the configured
-// rate. offsets[i] is the number of addresses before batches[i], for progress.
+// within each family, as the resumable plan's work units do. Naabu before
+// v2.8.0 paced IPv4 SYN probes and its other probes with separate limiters,
+// each at -rate, so an invocation with both families could send twice the
+// configured rate. The bundled release shares one budget
+// (scripts/naabu-reviewed-behaviors.txt), and one family per invocation keeps
+// the rate with either design. offsets[i] is the number of addresses before
+// batches[i], for progress.
 func naabuAddressBatches(addresses []string, size int) (batches [][]string, offsets []int) {
 	if size < 1 {
 		size = 16

@@ -244,6 +244,7 @@ func processSuccessWithReminderSettings(state *model.JobState, job config.Job, s
 	seen := observe(state, job, scanView{snapshot: scan.Snapshot, skipped: skipped, changes: changes, scopeChanged: scopeChanged})
 	if !scopeChanged && job.DNSComparisonMode != config.DNSComparisonAggregate {
 		learnMissingPortEvidence(state.Baseline, scan.Snapshot, completedDownAddressesByProtocolForJob(*state.Baseline, scan.Snapshot, job), skipped)
+		learnMissingHostStates(state.Baseline, scan.Snapshot)
 	}
 	previous := make(map[string]model.Incident, len(state.Incidents))
 	sendRemindersNow := remindersEnabled && incidentReminderDue(state.LastIncidentReminderAt, reminderSettings.Cadence, now)
@@ -336,10 +337,10 @@ func baselineSurfaceIsExplicitlyDown(state *model.JobState, current model.Snapsh
 			if len(addresses) == 0 {
 				return false
 			}
-			for _, address := range addresses {
-				if !explicitlyDownForProtocol(downByProtocol, unit.Protocol, strings.TrimSpace(address)) && !skipped.hides(unit.Target, unit.Protocol, address) {
-					return false
-				}
+			if !exposedOnlyWhere(baseline, current, unit.Target, addresses, func(address string) bool {
+				return explicitlyDownForProtocol(downByProtocol, unit.Protocol, address) || skipped.hides(unit.Target, unit.Protocol, address)
+			}) {
+				return false
 			}
 		}
 	}
@@ -1695,7 +1696,7 @@ func diffWithDownAddressesAndScopes(old, new model.Snapshot, intersectionOnly bo
 				c.Severity = "info"
 			}
 		}
-		if !yok && xok && (probe.Kind == "port" || probe.Kind == "service") && missingPositivePortExplainedByDown(old, probe, downByProtocol) {
+		if !yok && xok && (probe.Kind == "port" || probe.Kind == "service") && missingPositivePortExplainedByDown(old, new, probe, downByProtocol) {
 			continue
 		}
 		out = append(out, c)
@@ -1951,33 +1952,90 @@ func inBothScopesWithScopeIndexes(a, b model.Snapshot, v item, indexes *scopeLoo
 	return indexes.old.allows(v.Target, v.Protocol, v.Port, v.Kind == "service") && indexes.current.allows(v.Target, v.Protocol, v.Port, v.Kind == "service")
 }
 
-func missingPositivePortExplainedByDown(old model.Snapshot, value item, downByProtocol map[string]map[string]struct{}) bool {
+func missingPositivePortExplainedByDown(old, current model.Snapshot, value item, downByProtocol map[string]map[string]struct{}) bool {
 	if len(downByProtocol) == 0 {
-		return false
-	}
-	addresses, found := positivePortAddresses(old, value.Target, value.Protocol, value.Port)
-	if !found || len(addresses) == 0 {
 		return false
 	}
 	// An aggregate DNS port may have been observed on several addresses.
 	// Suppress its closure only when every contributing address is explicitly
 	// down; a live sibling can still establish a real removal for the target.
-	for address := range addresses {
-		if !explicitlyDownForProtocol(downByProtocol, value.Protocol, address) {
-			return false
+	_, down := baselinePortIsDown(old, current, value.Target, value.Protocol, value.Port, downByProtocol)
+	return down
+}
+
+// baselinePortIsDown reports whether the baseline expects a port, and whether
+// every address that exposed it was discovered down.
+func baselinePortIsDown(baseline, current model.Snapshot, target, protocol string, port int, downByProtocol map[string]map[string]struct{}) (expected, down bool) {
+	addresses, expected := positivePortAddresses(baseline, target, protocol, port)
+	return expected, exposedOnlyWhere(baseline, current, target, addresses, func(address string) bool {
+		return explicitlyDownForProtocol(downByProtocol, protocol, address)
+	})
+}
+
+// exposedOnlyWhere reports whether every address that exposed a baseline port
+// matches. An accepted DNS change takes an address out of the baseline's DNS
+// answer, while the port keeps it. When the scan does not resolve the name to
+// that address either, no scan reaches it any more, and it does not count. When
+// no address of the port is left, as for a name that moved, the port can be on
+// each address of the baseline's answer.
+func exposedOnlyWhere(baseline, current model.Snapshot, target string, addresses []string, matches func(address string) bool) bool {
+	every := func(addresses []string) bool {
+		return len(addresses) > 0 && !slices.ContainsFunc(addresses, func(address string) bool { return !matches(address) })
+	}
+	answer := baseline.DNS[target]
+	if len(answer) == 0 {
+		return every(addresses)
+	}
+	resolved := canonicalAddressSet(slices.Concat(answer, current.DNS[target]))
+	remaining := slices.DeleteFunc(slices.Clone(addresses), func(address string) bool {
+		_, ok := resolved[canonicalAddress(address)]
+		return !ok
+	})
+	if len(remaining) > 0 {
+		return every(remaining)
+	}
+	return every(addresses) || len(addresses) > 0 && every(answer)
+}
+
+// learnMissingHostStates records that an address in the baseline's DNS answer
+// is up, when the baseline has no state for it. That is so for an address of
+// an accepted DNS change. Later scans can then report when the host goes down.
+//
+// Only an address that this complete scan discovered up is learned. One that is
+// down was never seen up, so the baseline learns it when it comes back. A job
+// that assumes that its targets are alive has no states to learn.
+func learnMissingHostStates(baseline *model.Snapshot, current model.Snapshot) {
+	known := make(map[string]struct{}, len(baseline.HostStates))
+	for _, host := range baseline.HostStates {
+		known[canonicalAddress(host.Address)] = struct{}{}
+	}
+	missing := map[string]struct{}{}
+	for _, answer := range baseline.DNS {
+		for address := range canonicalAddressSet(answer) {
+			if _, ok := known[address]; !ok {
+				missing[address] = struct{}{}
+			}
 		}
 	}
-	return true
+	if len(missing) == 0 {
+		return
+	}
+	for _, host := range current.HostStates {
+		address := canonicalAddress(host.Address)
+		if _, ok := missing[address]; ok && strings.EqualFold(strings.TrimSpace(host.State), "up") {
+			delete(missing, address)
+			baseline.HostStates = append(baseline.HostStates, model.HostState{Address: address, State: "up"})
+		}
+	}
+	sort.Slice(baseline.HostStates, func(i, j int) bool { return baseline.HostStates[i].Address < baseline.HostStates[j].Address })
 }
 
 // positivePortAddresses returns the effective addresses that exposed a
 // positive port of snapshot: the port's evidence, or else its unit's
 // addresses, the target's DNS answer, or the IP literal target. found
-// reports whether the snapshot has the port as positive at all. The address
-// set is nil when a matching port has no address that can be determined.
-func positivePortAddresses(snapshot model.Snapshot, target, protocol string, port int) (map[string]struct{}, bool) {
-	addresses := map[string]struct{}{}
-	found := false
+// reports whether the snapshot has the port as positive at all. There are no
+// addresses when a matching port has no address that can be determined.
+func positivePortAddresses(snapshot model.Snapshot, target, protocol string, port int) (addresses []string, found bool) {
 	for _, unit := range snapshot.Units {
 		if unit.Target != target || !strings.EqualFold(unit.Protocol, protocol) {
 			continue
@@ -2000,9 +2058,7 @@ func positivePortAddresses(snapshot model.Snapshot, target, protocol string, por
 			if len(portAddresses) == 0 {
 				return nil, true
 			}
-			for _, address := range portAddresses {
-				addresses[strings.TrimSpace(address)] = struct{}{}
-			}
+			addresses = append(addresses, portAddresses...)
 		}
 	}
 	return addresses, found

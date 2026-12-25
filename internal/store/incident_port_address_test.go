@@ -305,7 +305,7 @@ func TestAcceptedUDPChangeKeepsTheStateOfEachAddress(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := applyAcceptedIncidentWithHostIndex(&snapshot, test.incident, buildAcceptedHostAddressIndex(&snapshot)); err != nil {
+			if err := applyAcceptedIncidentWithHostIndex(&snapshot, test.incident, buildAcceptedHostAddressIndex(&snapshot), nil); err != nil {
 				t.Fatal(err)
 			}
 			got := snapshot.Units[0].Ports[0]
@@ -342,5 +342,41 @@ func TestAcceptedDownHostForgetsTheStateOfItsAddress(t *testing.T) {
 	}
 	if got := snapshot.Units[0].Ports[0]; !slices.Equal(got.Evidence, []string{portAddressV4}) || len(got.AddressStates) != 1 || got.AddressStates[portAddressV4] != "open" {
 		t.Fatalf("port of the down address = %#v", got)
+	}
+}
+
+// An accepted DNS change edits only the DNS answer of the baseline. An accepted
+// host that is down uses that answer to find the ports that are gone. A port on
+// an address that no accepted change removed is not gone.
+func TestAcceptedDownHostFollowsTheDNSAnswer(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name                              string
+		answer, scanned, evidence, joined []string
+		want                              []string
+	}{
+		{name: "an added address", answer: []string{portAddressV4, portAddressV6}, scanned: []string{portAddressV4}, evidence: []string{portAddressV4, portAddressV6}, want: []string{portAddressV4}},
+		{name: "the only address of a name that moved", answer: []string{portAddressV6}, scanned: []string{portAddressV4}, evidence: []string{portAddressV4, portAddressV6}},
+		{name: "a port on another address that is in the answer", answer: []string{portAddressV4, portAddressV6}, scanned: []string{portAddressV4, portAddressV6}, evidence: []string{"192.0.2.99", portAddressV4, portAddressV6}, want: []string{portAddressV4, "192.0.2.99"}},
+		{name: "a removed address that came back", answer: []string{portAddressV6}, scanned: []string{portAddressV4, portAddressV6}, evidence: []string{portAddressV4, portAddressV6}, joined: []string{portAddressV4}, want: []string{portAddressV4}},
+		{name: "an address that no scan of the baseline had", answer: []string{portAddressV6}, scanned: []string{portAddressV6}, evidence: []string{portAddressV4, portAddressV6}, want: []string{portAddressV4}},
+		{name: "a removed address and one that no scan of the baseline had", answer: []string{portAddressV6}, scanned: []string{portAddressV4, portAddressV6}, evidence: []string{"192.0.2.99", portAddressV4, portAddressV6}, want: []string{portAddressV4, "192.0.2.99"}},
+		{name: "a port on addresses outside the answer", answer: []string{portAddressV4}, scanned: []string{portAddressV6, "192.0.2.99"}, evidence: []string{"192.0.2.99", portAddressV6}, want: []string{"192.0.2.99"}},
+	} {
+		snapshot := model.Snapshot{
+			DNS:   map[string][]string{"edge.example": test.answer},
+			Units: []model.Unit{{Target: "edge.example", Protocol: "tcp", Addresses: test.scanned, Ports: []model.PortState{{Port: 443, State: "open", Evidence: test.evidence}}}},
+		}
+		down := model.Incident{Change: model.Change{Kind: "host", Target: portAddressV6, Old: "up", New: "down"}}
+		if err := applyAcceptedIncidentWithHostIndex(&snapshot, down, buildAcceptedHostAddressIndex(&snapshot), map[string][]string{"edge.example": test.joined}); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		if ports := snapshot.Units[0].Ports; len(ports) > 0 {
+			got = ports[0].Evidence
+		}
+		if !slices.Equal(got, test.want) {
+			t.Errorf("%s: the port is on %q, want %q", test.name, got, test.want)
+		}
 	}
 }

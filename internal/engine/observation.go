@@ -368,16 +368,8 @@ func downHostChangeKeys(state *model.JobState, current model.Snapshot, job confi
 // portHiddenByDownHost reports whether a port that the current scan does not
 // show as positive was on a host that the scan discovered down.
 func portHiddenByDownHost(baseline, current model.Snapshot, target, protocol string, port int, downByProtocol map[string]map[string]struct{}) bool {
-	if addresses, expected := positivePortAddresses(baseline, target, protocol, port); expected {
-		if len(addresses) == 0 {
-			return false
-		}
-		for address := range addresses {
-			if !explicitlyDownForProtocol(downByProtocol, protocol, address) {
-				return false
-			}
-		}
-		return true
+	if expected, down := baselinePortIsDown(baseline, current, target, protocol, port, downByProtocol); expected {
+		return down
 	}
 	for _, address := range targetAddresses(current, target, protocol) {
 		if explicitlyDownForProtocol(downByProtocol, protocol, address) {

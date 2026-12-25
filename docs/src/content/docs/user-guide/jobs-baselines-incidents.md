@@ -365,6 +365,14 @@ is present when the address returns, it opens as a new per-address incident.
 An address that leaves the DNS answer also retires its per-address findings
 without a recovery.
 
+Host states exist only in jobs with **Assume targets are alive** turned off.
+After you accept a DNS change, the next complete scan that finds a new address
+up adds that state to the baseline, and a later outage of the address is
+reported as one host change. An address that is already down then has no state
+yet: EdgeWatch learns it when the address comes up, and reports outages from
+then on. An address that you accepted as removed no longer counts for the ports
+of the name, unless the name resolves to it again.
+
 When a security-impacting job setting changes,
 EdgeWatch shows the affected scope and asks for explicit rebaselining. Schedule
 and execution-tuning changes do not reset the baseline. A run that waits for a

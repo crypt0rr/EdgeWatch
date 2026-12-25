@@ -353,11 +353,22 @@ func waitUntil(ctx context.Context, at time.Time) bool {
 	}
 }
 
+// scheduledBackupFailed logs a failed backup and returns status with it.
+func (a *App) scheduledBackupFailed(logger *slog.Logger, settings config.Backup, status BackupStatus, err error) BackupStatus {
+	status.Directory, status.Schedule, status.Keep = settings.Directory, settings.Schedule, settings.Keep
+	status.LastFailureAt, status.LastError = a.nowUTC(), boundedBackupError(err)
+	status.ConsecutiveFailures++
+	logger.Error("scheduled backup failed", "error", status.LastError, "consecutive_failures", status.ConsecutiveFailures)
+	return status
+}
+
 // runScheduledBackup writes one scheduled backup through Store.Backup, which
 // checks it before it publishes it, then removes the scheduled backups beyond
 // the newest settings.Keep, and returns status with the outcome. A failed
-// backup removes nothing, so the older good backups stay. A backup that the
-// daemon's shutdown interrupts leaves status as it was.
+// backup removes nothing, so the older good backups stay. Neither does a good
+// one whose file system gives it another mode than the one that marks a
+// scheduled backup. A backup that the daemon's shutdown interrupts leaves
+// status as it was.
 func (a *App) runScheduledBackup(ctx context.Context, settings config.Backup, status BackupStatus) BackupStatus {
 	logger := a.backupLogger()
 	started := a.nowUTC()
@@ -367,11 +378,7 @@ func (a *App) runScheduledBackup(ctx context.Context, settings config.Backup, st
 		if ctx.Err() != nil {
 			return status
 		}
-		status.Directory, status.Schedule, status.Keep = settings.Directory, settings.Schedule, settings.Keep
-		status.LastFailureAt, status.LastError = a.nowUTC(), boundedBackupError(err)
-		status.ConsecutiveFailures++
-		logger.Error("scheduled backup failed", "backup", name, "error", status.LastError, "consecutive_failures", status.ConsecutiveFailures)
-		return status
+		return a.scheduledBackupFailed(logger.With("backup", name), settings, status, err)
 	}
 	status.Directory, status.Schedule, status.Keep = settings.Directory, settings.Schedule, settings.Keep
 	prune := a.scheduledBackupPruner
@@ -379,13 +386,10 @@ func (a *App) runScheduledBackup(ctx context.Context, settings config.Backup, st
 		prune = pruneScheduledBackups
 	}
 	removed, pruneErr := prune(settings.Directory, settings.Keep, name)
+	if errors.Is(pruneErr, errScheduledBackupNotEligible) {
+		return a.scheduledBackupFailed(logger.With("backup", name), settings, status, pruneErr)
+	}
 	if pruneErr != nil {
-		if errors.Is(pruneErr, errScheduledBackupNotEligible) {
-			status.LastFailureAt, status.LastError = a.nowUTC(), boundedBackupError(pruneErr)
-			status.ConsecutiveFailures++
-			logger.Error("scheduled backup failed", "backup", name, "error", status.LastError, "consecutive_failures", status.ConsecutiveFailures)
-			return status
-		}
 		logger.Warn("old scheduled backups could not be removed", "error", pruneErr)
 	}
 	logger.Info("scheduled backup written", "backup", name, "bytes", result.Bytes, "schema_version", result.SchemaVersion, "check", result.Check, "removed", len(removed))
@@ -413,7 +417,7 @@ func boundedBackupError(err error) string {
 // newest keep and returns the names it removed. It considers only regular
 // files whose names match scheduledBackupName and that have the owner-only
 // mode every backup is published with. The UTC timestamp in the name orders
-// them.
+// them. protected names the backup that was just written, which always stays.
 func pruneScheduledBackups(dir string, keep int, protected string) ([]string, error) {
 	if keep < 1 {
 		return nil, errors.New("scheduled backup retention must keep at least one file")
@@ -434,7 +438,13 @@ func pruneScheduledBackups(dir string, keep int, protected string) ([]string, er
 		if err != nil {
 			return nil, err
 		}
-		if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		if mode := info.Mode().Perm(); mode != 0o600 {
+			if entry.Name() == protected {
+				return nil, fmt.Errorf("the new copy %q has file mode %04o instead of 0600, so no old copy is removed and the copies pile up; use a file system that keeps the mode, or mount a CIFS share with file_mode=0600", protected, mode)
+			}
 			continue
 		}
 		names = append(names, entry.Name())

@@ -37,6 +37,17 @@ func backupTestApp(t *testing.T, keep int, logs io.Writer) (*App, string, *time.
 	return a, dir, &now
 }
 
+// waitForBackupWorker waits for the end of the worker. Its limit only bounds a
+// failing test: a few backups take minutes on a loaded machine.
+func waitForBackupWorker(t *testing.T, done <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Minute):
+		t.Fatal("the backup worker did not stop")
+	}
+}
+
 func writeBackupTestFile(t *testing.T, path string, mode os.FileMode) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte("not ours"), mode); err != nil {
@@ -106,11 +117,7 @@ func TestScheduledBackupsRotateOnlyTheirOwnFiles(t *testing.T) {
 		*now = next
 		return true
 	}
-	select {
-	case <-a.startBackupWorker(ctx):
-	case <-time.After(time.Minute):
-		t.Fatal("the backup worker did not stop")
-	}
+	waitForBackupWorker(t, a.startBackupWorker(ctx))
 	if len(waits) != 4 || !waits[0].Equal(time.Date(2026, 10, 2, 3, 0, 0, 0, time.UTC)) || !waits[2].Equal(time.Date(2026, 10, 4, 3, 0, 0, 0, time.UTC)) {
 		t.Fatalf("scheduled times = %v", waits)
 	}
@@ -203,26 +210,66 @@ func TestScheduledBackupRotationKeepsLatestWriteAfterClockRollback(t *testing.T)
 }
 
 func TestScheduledBackupRetentionSkipsRemovalWithoutProtectedFile(t *testing.T) {
+	const old, protected = "edgewatch-scheduled-20260101T000000Z.db", "edgewatch-scheduled-20260102T000000Z.db"
 	for _, test := range []struct {
-		name          string
-		protectedMode os.FileMode
+		name    string
+		prepare func(t *testing.T, path string)
+		// failed is set when the new backup counts as failed.
+		failed bool
+		want   string
 	}{
-		{name: "missing"},
-		{name: "ineligible mode", protectedMode: 0o644},
+		{name: "missing", prepare: func(*testing.T, string) {}, failed: true, want: protected},
+		{name: "directory", prepare: func(t *testing.T, path string) {
+			if err := os.Mkdir(path, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}, failed: true, want: protected},
+		{name: "ineligible mode 0644", prepare: func(t *testing.T, path string) { writeBackupTestFile(t, path, 0o644) }, want: "file mode 0644"},
+		{name: "ineligible mode 0755", prepare: func(t *testing.T, path string) { writeBackupTestFile(t, path, 0o755) }, want: "file mode 0755"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			dir := t.TempDir()
-			old := "edgewatch-scheduled-20260101T000000Z.db"
-			protected := "edgewatch-scheduled-20260102T000000Z.db"
 			writeBackupTestFile(t, filepath.Join(dir, old), 0o600)
-			if test.protectedMode != 0 {
-				writeBackupTestFile(t, filepath.Join(dir, protected), test.protectedMode)
-			}
-			if _, err := pruneScheduledBackups(dir, 1, protected); !errors.Is(err, errScheduledBackupNotEligible) {
-				t.Fatalf("retention error = %v; want an ineligible protected backup", err)
+			test.prepare(t, filepath.Join(dir, protected))
+			_, err := pruneScheduledBackups(dir, 1, protected)
+			if err == nil || !strings.Contains(err.Error(), test.want) || errors.Is(err, errScheduledBackupNotEligible) != test.failed {
+				t.Fatalf("retention error = %v; want %q, a failed backup = %t", err, test.want, test.failed)
 			}
 			if _, err := os.Stat(filepath.Join(dir, old)); err != nil {
 				t.Fatalf("retention removed an existing backup without a protected replacement: %v", err)
+			}
+		})
+	}
+}
+
+// Some network shares give every file the same mode. A verified backup there
+// is a good one. No old copy is removed, and the log says why.
+func TestScheduledBackupSucceedsOnAFixedModeFileSystem(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []os.FileMode{0o644, 0o755} {
+		t.Run(mode.String(), func(t *testing.T) {
+			t.Parallel()
+			var logs bytes.Buffer
+			a, dir, now := backupTestApp(t, 1, &logs)
+			a.scheduledBackupPruner = func(dir string, keep int, protected string) ([]string, error) {
+				if err := os.Chmod(filepath.Join(dir, protected), mode); err != nil {
+					t.Error(err)
+				}
+				return pruneScheduledBackups(dir, keep, protected)
+			}
+			status := BackupStatus{ConsecutiveFailures: 1, LastError: "disk full"}
+			for backup := 1; backup <= 2; backup++ {
+				*now = now.Add(24 * time.Hour)
+				status = a.runScheduledBackup(context.Background(), a.Config.Backup, status)
+				if !status.LastSuccessAt.Equal(*now) || status.LastBackup == "" || status.LastBackupBytes <= 0 || status.ConsecutiveFailures != 0 || status.Warnings() != nil {
+					t.Fatalf("status after backup %d = %+v", backup, status)
+				}
+			}
+			if names := directoryNames(t, dir); len(names) != 2 {
+				t.Fatalf("copies = %v, want both", names)
+			}
+			if want := fmt.Sprintf("has file mode %04o instead of 0600", mode); strings.Count(logs.String(), want) != 2 || !strings.Contains(logs.String(), "the copies pile up") || strings.Contains(logs.String(), "level=ERROR") {
+				t.Fatalf("want a warning with %q for each backup and no error: %s", want, logs.String())
 			}
 		})
 	}

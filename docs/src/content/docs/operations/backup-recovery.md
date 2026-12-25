@@ -133,14 +133,21 @@ with the host's own tools.
 Each scheduled backup is written as `edgewatch-scheduled-YYYYMMDDTHHMMSSZ.db`,
 with the UTC time it started, through the same code as the backup command, and
 checked in the same way before it is published. After a backup succeeds, the
-daemon removes its scheduled backups beyond `keep`, preserving the copy just
-verified even if the system clock moved backward and its filename sorts older
-than an existing copy. It considers only regular files with exactly that name
-and mode `0600`, so it never removes another file in the directory, such as a
-backup taken with the backup command under another name; do not give your own
-files that name. Retention is skipped if the verified copy is missing or is
-not eligible for rotation. A failed backup removes nothing, so the older good
-backups stay.
+daemon removes its scheduled backups beyond `keep`. It considers only regular
+files with exactly that name and mode `0600`, so it never removes another file
+in the directory, such as a backup taken with the backup command under another
+name; do not give your own files that name. A failed backup removes nothing,
+so the older good backups stay. A backup counts as failed too when the
+verified copy is no longer in the directory.
+
+The daemon always keeps the copy it just verified, even if the system clock
+moved backward and its filename sorts older than an existing copy.
+
+Some file systems, such as a CIFS share, give every file the same mode. A
+backup there is still a good one, but the daemon cannot recognize its own
+files, so it removes no old copy and the copies pile up. It logs a warning
+with the mode after each backup. Mount the CIFS share with `file_mode=0600`,
+or remove old copies yourself.
 
 When an existing database needs a schema upgrade, the daemon also writes a
 verified backup immediately before migration starts. It is named

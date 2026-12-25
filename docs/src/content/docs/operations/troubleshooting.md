@@ -362,11 +362,17 @@ terminal failures, destination addresses, and legacy-import warnings.
 ## RDAP is unavailable behind a proxy
 
 RDAP lookups ignore `HTTPS_PROXY` and the other proxy variables and need
-direct HTTPS egress to IANA and the regional registries. When only a proxy
-reaches the internet, host pages show RDAP as unavailable and the daemon logs
+direct HTTPS egress to IANA and the regional registries, and to
+`rdap.registro.br` for addresses in Brazil. When only a proxy reaches the
+internet, host pages show RDAP as unavailable and the daemon logs
 "RDAP lookups ignore the proxy environment" at startup. Set
 `enrichment.rdap.enabled: false` in
 [deployment configuration](/reference/configuration/).
+
+A host page that shows `redirect target is not an allowed HTTPS endpoint` is
+another case: the regional registry referred the lookup to a server that
+EdgeWatch does not contact. Only the national registry `rdap.registro.br` is
+allowed besides the servers in IANA's list.
 
 ## Upgrade or restore needs migration
 

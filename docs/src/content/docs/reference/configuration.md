@@ -299,7 +299,11 @@ Jobs are configured in the console, which enforces these limits:
   deployments. RDAP lookups need direct HTTPS egress to IANA and the regional
   registries: they ignore `HTTPS_PROXY` and the other proxy variables, which
   update checks use, because a proxy would resolve and connect to the registry
-  itself, past the checks that keep lookups away from private addresses.
+  itself, past the checks that keep lookups away from private addresses. A
+  regional registry can refer a lookup to a national registry. EdgeWatch follows
+  such a referral only to `rdap.registro.br`, to which LACNIC refers addresses in
+  Brazil. A referral to any other server outside IANA's list is refused, and the
+  host page shows RDAP as unavailable with the reason.
   Unit-managed notification destinations with the target policy connect
   directly; an environment proxy selected by an HTTP provider causes that
   send to fail closed, while `NO_PROXY` can select direct egress. Platform,

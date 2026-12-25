@@ -1376,6 +1376,11 @@ use the daemon's proxy variables. RDAP lookups ignore them and connect
 directly to IANA and the regional registries, to the addresses they resolved
 and checked, so a proxy cannot carry a lookup past the refusal of private and
 special-use addresses; disable RDAP where only a proxy reaches the internet.
+A lookup follows at most three redirects, over HTTPS only, to the servers in
+IANA's list and to a fixed list of national registries to which a regional
+registry refers some addresses. That list holds only `rdap.registro.br`. The
+address checks apply to each of them, and a redirect to any other server is
+refused before a connection.
 
 Retention pruning deliberately keeps the security audit log indefinitely.
 Only completed scans, historical events, sent or terminally failed outbox

@@ -35,6 +35,17 @@ const (
 	cacheWriteTimeout    = time.Second
 )
 
+// nationalRegistries are the national registries to which a regional registry
+// refers lookups of some of its addresses. IANA's bootstrap names only the
+// regional registries, so these are allowed by name, as the target of a
+// redirect only: no lookup starts at one of them, and a redirect to any other
+// authority outside IANA's list is refused. A name on this list is a host that
+// EdgeWatch may contact, so add one only when a regional registry refers to it,
+// and update the configuration guide and SECURITY.md with it.
+var nationalRegistries = []string{
+	"https://rdap.registro.br", // LACNIC, for addresses in Brazil
+}
+
 // Event is a normalized RDAP registration event. Only the event action and
 // date are retained; contact and postal details are intentionally discarded.
 type Event struct {
@@ -583,6 +594,9 @@ func cloneAuthorities(values map[string]struct{}) map[string]struct{} {
 	return cloned
 }
 
+// allowedAuthorities returns the authorities that a lookup of the address may
+// contact: those in IANA's list for its family, the national registries, and the
+// selected service.
 func (c *Client) allowedAuthorities(ip net.IP, selected string) map[string]struct{} {
 	family := 6
 	if ip.To4() != nil {
@@ -593,6 +607,9 @@ func (c *Client) allowedAuthorities(ip net.IP, selected string) map[string]struc
 	c.mu.Unlock()
 	if allowed == nil {
 		allowed = make(map[string]struct{})
+	}
+	for _, authority := range nationalRegistries {
+		allowed[authority] = struct{}{}
 	}
 	// Keep the selected service explicitly allowed for clients/tests that
 	// provide a service without loading a bootstrap document first.
@@ -760,9 +777,10 @@ var proxyVariables = []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_
 
 // IgnoredProxyVariables returns the names of the proxy environment
 // variables that are set while RDAP is enabled, which RDAP lookups ignore:
-// they need direct HTTPS egress to IANA and the regional registries. It
-// returns none while RDAP is disabled, so the daemon logs its notice only
-// when lookups would fail in a network that only a proxy can leave.
+// they need direct HTTPS egress to IANA, the regional registries, and the
+// national registries they refer to. It returns none while RDAP is disabled, so
+// the daemon logs its notice only when lookups would fail in a network that
+// only a proxy can leave.
 func IgnoredProxyVariables(enabled bool) []string {
 	if !enabled {
 		return nil

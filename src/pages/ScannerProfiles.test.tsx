@@ -92,6 +92,63 @@ describe('scanner profiles', () => {
     await waitFor(() => expect(createScannerProfile).toHaveBeenCalledWith(expect.objectContaining({ nse_args: { 'banner.timeout': '5s' } })))
   })
 
+  it('sends the range that an administrator sets for a job-level field', async () => {
+    renderWithProviders(<ScannerProfiles />)
+    await waitFor(() => expect(screen.getByText('Managed connect')).toBeInTheDocument())
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Small range' } })
+    fireEvent.change(screen.getByLabelText('Engine'), { target: { value: 'naabu_nmap' } })
+    expect(screen.queryByLabelText('Minimum rate')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('checkbox', { name: /^rate/ }))
+    fireEvent.click(screen.getByRole('checkbox', { name: /^verify/ }))
+    expect(screen.queryByLabelText('Minimum verify')).not.toBeInTheDocument()
+    const minimum = screen.getByLabelText('Minimum rate')
+    const maximum = screen.getByLabelText('Maximum rate')
+    expect(minimum).toHaveValue(1)
+    expect(maximum).toHaveValue(100000)
+
+    // A cleared field is not sent as zero.
+    fireEvent.change(minimum, { target: { value: '' } })
+    expect(screen.getByRole('checkbox', { name: /^rate/ }).closest('label')).toHaveTextContent('Enter the range that jobs can use')
+    fireEvent.click(screen.getByRole('button', { name: 'Create profile' }))
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('enter whole numbers as the minimum and maximum of rate'))
+    fireEvent.click(screen.getByRole('button', { name: 'Validate & preview' }))
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('enter whole numbers as the minimum and maximum of rate'))
+    expect(validateScannerProfile).not.toHaveBeenCalled()
+    expect(createScannerProfile).not.toHaveBeenCalled()
+
+    fireEvent.change(minimum, { target: { value: '100' } })
+    fireEvent.change(maximum, { target: { value: '500' } })
+    expect(screen.getByText('The profile’s own value, 1000, is outside this range. EdgeWatch refuses a job with this profile until the job sets its own value in the full editor.')).toBeInTheDocument()
+    fireEvent.change(maximum, { target: { value: '2000' } })
+    expect(screen.queryByText(/is outside this range/)).not.toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: /^rate/ }).closest('label')).toHaveTextContent('Jobs can use 100–2000')
+    fireEvent.click(screen.getByRole('button', { name: 'Create profile' }))
+    await waitFor(() => expect(createScannerProfile).toHaveBeenCalledWith(expect.objectContaining({ operator_adjustable: ['rate', 'verify'], operator_bounds: { rate: { min: 100, max: 2000 } } })))
+  })
+
+  it('shows a saved range and keeps it when the field is unticked and ticked again', async () => {
+    const ranged = { ...profile, definition: { ...profile.definition, operator_adjustable: ['rate', 'retries'], operator_bounds: { rate: { min: 100, max: 2000 }, retries: { min: 0, max: 2 } } } }
+    vi.mocked(listScannerProfiles).mockResolvedValue({ profiles: [ranged] })
+    renderWithProviders(<ScannerProfiles />)
+    await waitFor(() => expect(screen.getByText('Managed connect')).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Managed connect' }))
+    const rate = screen.getByRole('checkbox', { name: /^rate/ })
+    expect(rate.closest('label')).toHaveTextContent('Jobs can use 100–2000')
+    expect(screen.getByLabelText('Minimum rate')).toHaveValue(100)
+    expect(screen.getByLabelText('Maximum rate')).toHaveValue(2000)
+    expect(screen.getByLabelText('Minimum retries')).toHaveValue(0)
+
+    fireEvent.click(rate)
+    expect(screen.queryByLabelText('Minimum rate')).not.toBeInTheDocument()
+    fireEvent.click(rate)
+    expect(screen.getByLabelText('Minimum rate')).toHaveValue(100)
+    expect(screen.getByLabelText('Maximum rate')).toHaveValue(2000)
+    // An unticked field takes its range out of what is saved.
+    fireEvent.click(screen.getByRole('checkbox', { name: /^retries/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save revision' }))
+    await waitFor(() => expect(updateScannerProfile).toHaveBeenCalledWith('profile-1', expect.objectContaining({ operator_adjustable: ['rate'], operator_bounds: { rate: { min: 100, max: 2000 } } }), 3))
+  })
+
   it('requires administrator confirmation for archive and surfaces conflicts', async () => {
     vi.mocked(archiveScannerProfile).mockRejectedValue(new APIError('profile changed', 'conflict'))
     renderWithProviders(<ScannerProfiles />)

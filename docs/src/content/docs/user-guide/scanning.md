@@ -231,8 +231,16 @@ has loaded. To tune a field that only a newer revision allows, select **Apply
 latest profile** first. When you archive a profile, the jobs that use it keep
 it, and the job editor shows it as archived.
 
-The built-in Naabu profile fixes every discovery setting; an administrator can
-create a profile that allows tuning on the **Scanner profiles** page.
+The built-in Naabu profile fixes every discovery setting. An administrator can
+create a profile that allows tuning on the **Scanner profiles** page: tick a
+setting under **Operator-adjustable fields**, and enter the lowest and the
+highest value that a job may use. A setting that you tick starts with the
+widest range that EdgeWatch allows. For example, a minimum of `100` and a
+maximum of `2000` for `rate` let a job use any rate from 100 to 2000.
+
+Keep the profile's own value of a setting within its range. Otherwise EdgeWatch
+refuses to create or save a job with this profile until the job sets its own
+value in the full editor. The guided setup cannot set it.
 
 ## NSE scripts
 

@@ -2,16 +2,22 @@ import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, Code2, LockKeyhole, Plus, RotateCcw, Save, ShieldCheck, Trash2 } from 'lucide-react'
 import { APIError, archiveScannerProfile, createScannerProfile, getSession, listScannerProfiles, restoreScannerProfile, updateScannerProfile, validateScannerProfile } from '../api'
-import type { ScannerProfile, ScannerProfilePayload } from '../api'
+import type { NumericBound, ScannerProfile, ScannerProfilePayload } from '../api'
 import { ActionDialog } from '../components/ActionDialog'
 import { ErrorNotice } from '../components/ErrorNotice'
 import { useServerDraft } from '../hooks/useServerDraft'
+import { optionalNumber } from '../job-form'
+import type { NaabuOptions } from '../types'
 
 type PreviewCommand = { executable: string; args: string[] }
+type DraftRange = { min?: number; max?: number }
 type ScannerEditorDraft = {
+  /** What the form sends, except for the text fields and the ranges below. */
   payload: ScannerProfilePayload
   args: { nmap: string; naabu: string; enrichment: string }
   nseArgs: string
+  /** The range of each number field that jobs may tune. A field that is unticked keeps its range here, and only here. */
+  ranges: Record<string, DraftRange>
 }
 
 /** Reports what is wrong with the form itself, before anything is sent. */
@@ -25,11 +31,11 @@ const adjustable = [...Object.keys(defaultBounds), 'scan_type', 'verify']
 const empty: ScannerProfilePayload = {
   name: '', description: '', engine: 'nmap',
   naabu: { scan_type: 'connect', rate: 1000, workers: 25, retries: 3, timeout_ms: 1000, warm_up_seconds: 2, verify: true, address_batch_size: 16 },
-  nmap_args: [], naabu_args: [], enrichment_args: [], operator_adjustable: [], operator_bounds: {},
+  nmap_args: [], naabu_args: [], enrichment_args: [], operator_adjustable: [],
 }
 
 function emptyScannerEditorDraft(): ScannerEditorDraft {
-  return { payload: { ...empty, naabu: { ...empty.naabu }, operator_adjustable: [], operator_bounds: {} }, args: { nmap: '', naabu: '', enrichment: '' }, nseArgs: '' }
+  return { payload: { ...empty, naabu: { ...empty.naabu }, operator_adjustable: [] }, args: { nmap: '', naabu: '', enrichment: '' }, nseArgs: '', ranges: {} }
 }
 
 function scannerEditorDraft(profile: ScannerProfile): ScannerEditorDraft {
@@ -39,10 +45,10 @@ function scannerEditorDraft(profile: ScannerProfile): ScannerEditorDraft {
       name: profile.name, description: profile.description, engine: definition.engine, naabu: { ...definition.naabu },
       nmap_args: [...(definition.nmap_args ?? [])], naabu_args: [...(definition.naabu_args ?? [])], enrichment_args: [...(definition.enrichment_args ?? [])],
       nse_profile: definition.nse_profile, operator_adjustable: [...(definition.operator_adjustable ?? [])],
-      operator_bounds: { ...(definition.operator_bounds ?? {}) },
     },
     args: { nmap: (definition.nmap_args ?? []).join('\n'), naabu: (definition.naabu_args ?? []).join('\n'), enrichment: (definition.enrichment_args ?? []).join('\n') },
     nseArgs: Object.entries(definition.nse_args ?? {}).map(([key, value]) => `${key}=${value}`).join('\n'),
+    ranges: { ...(definition.operator_bounds ?? {}) },
   }
 }
 
@@ -60,6 +66,18 @@ function readNSEArguments(text: string): Record<string, string> {
     args.set(key, value)
   })
   return Object.fromEntries(args)
+}
+
+/** The ranges of the ticked number fields. The API checks them against the product limits. */
+function readRanges(editor: ScannerEditorDraft): Record<string, NumericBound> {
+  const bounds: Record<string, NumericBound> = {}
+  for (const field of editor.payload.operator_adjustable ?? []) {
+    if (!defaultBounds[field]) continue
+    const { min, max } = editor.ranges[field] ?? {}
+    if (min === undefined || max === undefined || !Number.isInteger(min) || !Number.isInteger(max)) throw new FormError(`Operator-adjustable fields: enter whole numbers as the minimum and maximum of ${field}.`)
+    bounds[field] = { min, max }
+  }
+  return bounds
 }
 
 function formatCommand(command: PreviewCommand) {
@@ -112,7 +130,7 @@ export function ScannerProfiles() {
 
   function payload(): ScannerProfilePayload {
     const lines = (value: string) => value.split('\n').map(item => item.trim()).filter(Boolean)
-    return { ...editor.payload, nmap_args: lines(editor.args.nmap), naabu_args: lines(editor.args.naabu), enrichment_args: lines(editor.args.enrichment), nse_args: readNSEArguments(editor.nseArgs), password }
+    return { ...editor.payload, nmap_args: lines(editor.args.nmap), naabu_args: lines(editor.args.naabu), enrichment_args: lines(editor.args.enrichment), nse_args: readNSEArguments(editor.nseArgs), operator_bounds: readRanges(editor), password }
   }
 
   async function save() {
@@ -179,15 +197,16 @@ export function ScannerProfiles() {
 
   const updatePayload = (update: (current: ScannerProfilePayload) => ScannerProfilePayload) => setDraft(current => ({ ...current, payload: update(current.payload) }))
   const updateNaabu = (field: string, value: number | string | boolean) => updatePayload(current => ({ ...current, naabu: { ...current.naabu, [field]: value } }))
-  const toggleAdjustable = (field: string, checked: boolean) => {
-    const selected = editor.payload.operator_adjustable ?? []
-    const next = checked ? [...selected, field] : selected.filter(value => value !== field)
-    const bounds = { ...(editor.payload.operator_bounds ?? {}) }
-    if (checked && defaultBounds[field] && !bounds[field]) bounds[field] = defaultBounds[field]
-    if (!checked) delete bounds[field]
-    updatePayload(current => ({ ...current, operator_adjustable: next, operator_bounds: bounds }))
-  }
   const updateEditor = (update: (current: ScannerEditorDraft) => ScannerEditorDraft) => setDraft(update)
+  const toggleAdjustable = (field: string, checked: boolean) => updateEditor(current => {
+    const others = (current.payload.operator_adjustable ?? []).filter(value => value !== field)
+    return {
+      ...current,
+      payload: { ...current.payload, operator_adjustable: checked ? [...others, field] : others },
+      ranges: checked && defaultBounds[field] && !current.ranges[field] ? { ...current.ranges, [field]: defaultBounds[field] } : current.ranges,
+    }
+  })
+  const updateRange = (field: string, range: DraftRange) => updateEditor(current => ({ ...current, ranges: { ...current.ranges, [field]: { ...current.ranges[field], ...range } } }))
 
   function keepMyEdits() {
     if (!editingServer) return
@@ -234,7 +253,7 @@ export function ScannerProfiles() {
         <label>Nmap argument array<textarea rows={6} value={editor.args.nmap} onChange={event => updateEditor(current => ({ ...current, args: { ...current.args, nmap: event.target.value } }))} placeholder="Required placeholders: {address(es)}, {ports}, {structured_output}" /></label>
         {editor.payload.engine === 'naabu_nmap' && <label>Naabu argument array<textarea rows={6} value={editor.args.naabu} onChange={event => updateEditor(current => ({ ...current, args: { ...current.args, naabu: event.target.value } }))} placeholder="Required placeholders: {targets_file}, {ports}, {structured_output}" /></label>}
         <label>Enrichment argument array<textarea rows={6} value={editor.args.enrichment} onChange={event => updateEditor(current => ({ ...current, args: { ...current.args, enrichment: event.target.value } }))} placeholder="Required placeholders: {address(es)}, {ports}, {structured_output}" /></label>
-        <fieldset><legend>Operator-adjustable fields</legend><div className="two-fields">{adjustable.map(field => <label key={field} className="switch-row"><input type="checkbox" checked={(editor.payload.operator_adjustable ?? []).includes(field)} onChange={event => toggleAdjustable(field, event.target.checked)} /><span><strong>{field}</strong><small>Permit job-level tuning within bounds</small></span></label>)}</div><p className="helper">Bounds use the product safety limits by default; the API validates any administrator changes.</p></fieldset>
+        <fieldset><legend>Operator-adjustable fields</legend><div className="two-fields">{adjustable.map(field => <AdjustableField key={field} field={field} checked={(editor.payload.operator_adjustable ?? []).includes(field)} range={editor.ranges[field]} profileValue={editor.payload.engine === 'naabu_nmap' ? editor.payload.naabu?.[field as keyof NaabuOptions] : undefined} onToggle={checked => toggleAdjustable(field, checked)} onRange={range => updateRange(field, range)} />)}</div><p className="helper">A number field that you tick starts with the widest range that EdgeWatch allows. Jobs can use any value within the range that you set.</p></fieldset>
         {preview.length > 0 && <div className="scanner-preview" role="region" aria-label="Effective command preview"><h3>Effective command preview</h3><p className="helper">Documentation-only examples use fixed EdgeWatch executables and safe sample values. They are never executed.</p>{preview.map((command, index) => <pre key={`${command.executable}-${index}`}><code>{formatCommand(command)}</code></pre>)}</div>}
         {canManage && <><label>Password confirmation<input type="password" value={password} onChange={event => setPassword(event.target.value)} autoComplete="current-password" /></label><div className="heading-actions"><button className="button secondary" type="button" onClick={validate}>Validate & preview</button><button className="button primary" type="button" disabled={saving} onClick={save}><Save size={16} />{saving ? 'Saving…' : editing ? 'Save revision' : 'Create profile'}</button></div></>}
         {(message || error) && <div ref={feedbackRef} className="profile-save-feedback save-feedback">{message && <div className="success-banner" role="status"><ShieldCheck size={16} />{message}</div>}{error && !pendingLifecycle && <div className="form-error" role="alert">{error}</div>}</div>}
@@ -254,4 +273,19 @@ export function ScannerProfiles() {
       error={error}
     />}
   </section>
+}
+
+function AdjustableField({ field, checked, range, profileValue, onToggle, onRange }: { field: string; checked: boolean; range?: DraftRange; profileValue?: number | string | boolean; onToggle: (checked: boolean) => void; onRange: (range: DraftRange) => void }) {
+  const limits = defaultBounds[field]
+  const ranged = checked && !!limits
+  const { min, max } = range ?? {}
+  const known = min !== undefined && max !== undefined
+  return <div className="adjustable-field">
+    <label className="switch-row"><input type="checkbox" checked={checked} onChange={event => onToggle(event.target.checked)} /><span><strong>{field}</strong><small>{!ranged ? 'Permit job-level tuning within bounds' : known ? `Jobs can use ${min}–${max}` : 'Enter the range that jobs can use'}</small></span></label>
+    {ranged && <div className="adjustable-range">
+      <label>Minimum<input type="number" aria-label={`Minimum ${field}`} min={limits.min} max={limits.max} value={min ?? ''} onChange={event => onRange({ min: optionalNumber(event.target.value) })} /></label>
+      <label>Maximum<input type="number" aria-label={`Maximum ${field}`} min={limits.min} max={limits.max} value={max ?? ''} onChange={event => onRange({ max: optionalNumber(event.target.value) })} /></label>
+      {known && typeof profileValue === 'number' && (profileValue < min || profileValue > max) && <p className="helper">The profile’s own value, {profileValue}, is outside this range. EdgeWatch refuses a job with this profile until the job sets its own value in the full editor.</p>}
+    </div>}
+  </div>
 }

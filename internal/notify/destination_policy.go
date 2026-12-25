@@ -6,10 +6,12 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/crypt0rr/edgewatch/internal/addrspace"
 	"github.com/crypt0rr/edgewatch/internal/config"
 	"github.com/crypt0rr/edgewatch/internal/store"
 )
@@ -114,20 +116,22 @@ func (n *Notifier) SetTargetExclusions(exclusions []string) error {
 	return nil
 }
 
-// refuses reports whether the policy refuses an address, with the CIDR
-// matching that the scanner uses.
+// refuses reports whether the policy refuses an address, with the matching
+// that the scanner uses: an IPv6 address that embeds an IPv4 address for
+// translation is refused when the IPv4 address is.
 func (p *destinationPolicy) refuses(addr netip.Addr) bool {
 	addr = addr.WithZone("").Unmap()
-	if addr.IsUnspecified() || addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsInterfaceLocalMulticast() {
+	if localDestination(addr) || config.MatchTargetExclusion(addr.AsSlice(), p.exclusions) != "" {
 		return true
 	}
-	ip := net.IP(addr.AsSlice())
-	for _, network := range p.exclusions {
-		if network != nil && network.Contains(ip) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(addrspace.EmbeddedIPv4(netip.PrefixFrom(addr, addr.BitLen())), func(embedded netip.Prefix) bool {
+		return localDestination(embedded.Addr())
+	})
+}
+
+// localDestination reports an address that every policy refuses.
+func localDestination(addr netip.Addr) bool {
+	return addr.IsUnspecified() || addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsInterfaceLocalMulticast()
 }
 
 // check refuses a destination URL with ErrDestinationExcluded when a host

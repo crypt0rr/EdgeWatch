@@ -2,6 +2,7 @@ package scanner
 
 import (
 	"context"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -106,4 +107,60 @@ func TestScanWorkUnitReappliesTargetExclusions(t *testing.T) {
 	if _, err := n.ScanWorkUnit(context.Background(), config.Job{}, unit, nil); err == nil || !strings.Contains(err.Error(), "192.0.2.0/24") {
 		t.Fatalf("CIDR-excluded persisted work unit accepted: %v", err)
 	}
+}
+
+// Every path that gives the scanner an address checks the IPv4 address that
+// it embeds: a literal, a CIDR, a DNS answer, and a unit of a saved plan.
+func TestScannerExclusionsCoverEmbeddedIPv4Addresses(t *testing.T) {
+	resolver := &answerResolver{}
+	n := New("missing-nmap")
+	n.Resolver = resolver
+	if err := n.SetTargetExclusions([]string{"10.0.0.0/8"}); err != nil {
+		t.Fatal(err)
+	}
+	const reason = "10.0.0.0/8 through the embedded IPv4 address 10.0.0.1"
+	for _, test := range []struct {
+		address  string
+		excluded bool
+	}{
+		{"64:ff9b::a00:1", true},
+		{"64:ff9b:1::a00:1", true},
+		{"64:ff9b:1:a00:0:100::", true},
+		{"64:ff9b:1:a:0:1::", true},
+		{"64:ff9b:1:0:a:0:100:0", true},
+		{"64:ff9b::808:808", false},
+		{"64:ff9b:1::808:808", false},
+		{"64:ff9b:1:808:8:800::", false},
+		{"2001:db8::a00:1", false},
+	} {
+		t.Run(test.address, func(t *testing.T) {
+			resolver.answer = net.ParseIP(test.address)
+			for _, target := range []string{test.address, test.address + "/128", "host.example"} {
+				job := config.Job{Targets: []string{target}, MaxExpandedHosts: 4}
+				resolved, _, err := n.resolvePartial(context.Background(), job)
+				if !test.excluded {
+					if err != nil || len(resolved) != 1 || !slices.Equal(resolved[0].Addresses, []string{test.address}) {
+						t.Errorf("target %s = %+v, %v; want its address", target, resolved, err)
+					}
+					continue
+				}
+				if err == nil || !IsConfigurationError(err) || !strings.Contains(err.Error(), reason) {
+					t.Errorf("target %s = %v, want a configuration error with %q", target, err, reason)
+				}
+			}
+			err := n.validatePersistedWorkUnit(WorkUnit{Protocol: "tcp", Addresses: []string{"2001:db8::1", test.address}})
+			if excluded := err != nil; excluded != test.excluded {
+				t.Errorf("saved work unit = %v, want excluded %t", err, test.excluded)
+			}
+			if test.excluded && (!IsConfigurationError(err) || !strings.Contains(err.Error(), reason)) {
+				t.Errorf("saved work unit = %v, want a configuration error with %q", err, reason)
+			}
+		})
+	}
+}
+
+type answerResolver struct{ answer net.IP }
+
+func (r *answerResolver) LookupIP(context.Context, string, string) ([]net.IP, error) {
+	return []net.IP{r.answer}, nil
 }

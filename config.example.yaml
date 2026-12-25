@@ -81,7 +81,9 @@ log:
 # Set target_exclusions: [] only when an administrator has deliberately
 # accepted the risk and needs to monitor the host's own local surface. The
 # list also keeps the notification destinations of business units away from
-# these addresses, and [] allows every address for them too.
+# these addresses, and [] allows every address for them too. An IPv4 entry
+# also covers its NAT64 form in 64:ff9b::/96 and 64:ff9b:1::/48. When your
+# network translates with a prefix of its own, add that prefix.
 scanner:
   target_exclusions:
     - 127.0.0.0/8

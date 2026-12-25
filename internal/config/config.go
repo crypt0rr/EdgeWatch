@@ -21,6 +21,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/crypt0rr/edgewatch/internal/addrspace"
 	"github.com/robfig/cron/v3"
 	"gopkg.in/yaml.v3"
 )
@@ -1882,16 +1883,14 @@ func validateTargetWithExclusions(target string, exclusions []string) error {
 		return nil
 	}
 	if ip := net.ParseIP(target); ip != nil {
-		if exclusion := matchingTargetExclusion(ip, parsed); exclusion != "" {
+		if exclusion := MatchTargetExclusion(ip, parsed); exclusion != "" {
 			return fmt.Errorf("target %q is excluded by scanner.target_exclusions (%s)", target, exclusion)
 		}
 		return nil
 	}
 	if _, network, parseErr := net.ParseCIDR(target); parseErr == nil {
-		for _, exclusionNetwork := range parsed {
-			if networksOverlap(network, exclusionNetwork) {
-				return fmt.Errorf("target %q overlaps excluded network %s", target, exclusionNetwork.String())
-			}
+		if exclusion := overlappingTargetExclusion(network, parsed); exclusion != "" {
+			return fmt.Errorf("target %q overlaps excluded network %s", target, exclusion)
 		}
 	}
 	// DNS names cannot be resolved safely during configuration validation. The
@@ -1899,10 +1898,57 @@ func validateTargetWithExclusions(target string, exclusions []string) error {
 	return nil
 }
 
-func matchingTargetExclusion(ip net.IP, exclusions []*net.IPNet) string {
+// MatchTargetExclusion returns the first exclusion that covers ip, or "" when
+// none does. An IPv6 address that embeds an IPv4 address for translation, see
+// addrspace.EmbeddedIPv4, is covered by the exclusions of that IPv4 address
+// as well, and the result then names it.
+func MatchTargetExclusion(ip net.IP, exclusions []*net.IPNet) string {
 	for _, network := range exclusions {
 		if network != nil && network.Contains(ip) {
 			return network.String()
+		}
+	}
+	if len(exclusions) == 0 || ip.To4() != nil {
+		return ""
+	}
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return ""
+	}
+	for _, embedded := range addrspace.EmbeddedIPv4(netip.PrefixFrom(addr, addr.BitLen())) {
+		if exclusion := embeddedTargetExclusion(embedded, exclusions); exclusion != "" {
+			return fmt.Sprintf("%s through the embedded IPv4 address %s", exclusion, embedded.Addr())
+		}
+	}
+	return ""
+}
+
+// overlappingTargetExclusion is MatchTargetExclusion for the addresses of a
+// network: one of them in an exclusion is enough.
+func overlappingTargetExclusion(network *net.IPNet, exclusions []*net.IPNet) string {
+	for _, exclusion := range exclusions {
+		if networksOverlap(network, exclusion) {
+			return exclusion.String()
+		}
+	}
+	addr, ok := netip.AddrFromSlice(network.IP)
+	if !ok {
+		return ""
+	}
+	ones, _ := network.Mask.Size()
+	for _, embedded := range addrspace.EmbeddedIPv4(netip.PrefixFrom(addr, ones)) {
+		if exclusion := embeddedTargetExclusion(embedded, exclusions); exclusion != "" {
+			return fmt.Sprintf("%s through the embedded IPv4 network %s", exclusion, embedded)
+		}
+	}
+	return ""
+}
+
+func embeddedTargetExclusion(embedded netip.Prefix, exclusions []*net.IPNet) string {
+	network := &net.IPNet{IP: embedded.Addr().AsSlice(), Mask: net.CIDRMask(embedded.Bits(), embedded.Addr().BitLen())}
+	for _, exclusion := range exclusions {
+		if networksOverlap(network, exclusion) {
+			return exclusion.String()
 		}
 	}
 	return ""

@@ -205,6 +205,18 @@ Jobs are configured in the console, which enforces these limits:
   whatever the list holds. An
   explicitly empty list, `[]`, allows every address for both; see
   [destination addresses](/user-guide/notifications/#destination-addresses).
+- An excluded IPv4 address is also refused in the form that a NAT64 translator
+  uses. For the reserved ranges `64:ff9b::/96` and `64:ff9b:1::/48`, EdgeWatch
+  checks the IPv4 address inside the IPv6 address: with `10.0.0.0/8` in
+  `scanner.target_exclusions`, `64:ff9b::a00:1`, which stands for `10.0.0.1`,
+  is refused as a target, as the answer for a target's DNS name, and as a
+  unit's notification destination. A CIDR target is refused when it contains
+  such an address. An address in `64:ff9b:1::/48` does not show where its IPv4
+  address is, so EdgeWatch refuses it when any of the positions that RFC 6052
+  allows holds an excluded address. EdgeWatch does not know a NAT64 prefix
+  that your network took from its own addresses. List that prefix, or the
+  excluded ranges within it, yourself: with the prefix `2001:db8:64::/96`, the
+  entry `2001:db8:64::a00:0/104` stands for `10.0.0.0/8`.
 - `scanner.sandbox: auto` and `required` start each Nmap and Naabu invocation
   with a distinct leased UID/GID from the bounded range 60000–60063, no
   supplementary groups, and a no-escape seccomp filter. The daemon needs the

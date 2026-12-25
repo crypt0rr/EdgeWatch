@@ -314,7 +314,7 @@ redeliver a destination's alerts that ran out of retries from its **Failed
 alerts**. The error code `destination_excluded` means the destination's URL
 names no host, or its host resolves to an address that
 `scanner.target_exclusions` or the loopback, link-local, or interface-local
-multicast rules refuse. A DNS failure is refused before sending but remains
+multicast rules refuse, also in its NAT64 form. A DNS failure is refused before sending but remains
 retryable; it does not receive `destination_excluded`. `provider_timeout`
 means the provider did not answer within 15 seconds. See
 [Notifications](/user-guide/notifications/) for retries, proxy behavior,

@@ -150,10 +150,10 @@ func TestTargetExclusionNetworkMatchingAndOverlap(t *testing.T) {
 	if !networksOverlap(left, contained) || !networksOverlap(contained, left) || networksOverlap(left, disjoint) || networksOverlap(nil, left) {
 		t.Fatal("network overlap classification is incorrect")
 	}
-	if got := matchingTargetExclusion(net.ParseIP("192.0.2.42"), []*net.IPNet{disjoint, left}); got != left.String() {
+	if got := MatchTargetExclusion(net.ParseIP("192.0.2.42"), []*net.IPNet{disjoint, left}); got != left.String() {
 		t.Fatalf("matching exclusion = %q, want %q", got, left.String())
 	}
-	if got := matchingTargetExclusion(net.ParseIP("203.0.113.1"), []*net.IPNet{left}); got != "" {
+	if got := MatchTargetExclusion(net.ParseIP("203.0.113.1"), []*net.IPNet{left}); got != "" {
 		t.Fatalf("non-matching exclusion = %q", got)
 	}
 }

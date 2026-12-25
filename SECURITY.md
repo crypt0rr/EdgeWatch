@@ -976,7 +976,11 @@ isolated notification child before each delivery and test. HTTP redirects and
 the final direct dial are checked, and the SMTP DNS filter rejects every
 prohibited A or AAAA answer before Go can connect. Literal addresses and
 hosts-file results are checked in the child's preflight; the DNS packet filter
-does not inspect hosts-file lookups. The system resolver and hosts file are
+does not inspect hosts-file lookups. For destinations and for scan targets, an
+IPv6 address in the NAT64 ranges `64:ff9b::/96` and `64:ff9b:1::/48` is refused
+when the IPv4 address that it embeds is refused. EdgeWatch does not know a
+NAT64 prefix from a network's own addresses, so the operator lists that prefix
+in `scanner.target_exclusions`. The system resolver and hosts file are
 host-operator-controlled, and their configuration is assumed stable for the
 short send. A URL that names no host is refused too, because there is no
 address to check. The daemon itself never contacts a provider: it checks only

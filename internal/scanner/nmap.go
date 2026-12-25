@@ -271,12 +271,7 @@ func (n *Nmap) excludedNetwork(ip net.IP) string {
 	if ip.IsUnspecified() {
 		return "unspecified"
 	}
-	for _, network := range n.targetExclusions {
-		if network != nil && network.Contains(ip) {
-			return network.String()
-		}
-	}
-	return ""
+	return config.MatchTargetExclusion(ip, n.targetExclusions)
 }
 
 type resolvedTarget struct {

@@ -68,6 +68,16 @@ timezone when it is omitted. New jobs receive an optional 30-minute
 schedule-offset suggestion when another active job is nearby; the administrator
 can keep concurrent times.
 
+Schedules follow the system clock of the host. The daemon checks every 30
+seconds whether the clock jumped, for example because the machine was suspended
+or the network time corrected it. A run that became due with the jump then
+starts, once, even when the job missed several times. After a long suspend, all
+overdue jobs start together and wait for free scan slots. When the clock moves
+back by less than one interval of its schedule, a job does not repeat its last
+run. After a longer jump back, the job follows its schedule from the new time,
+so times that already came can run again. For example, an hourly job repeats
+some runs after the clock moved back by three hours, but a daily job does not.
+
 The **Jobs** and **Perimeter** pages show the business unit's scheduled
 scan-slot demand against its effective slot capacity. The figure and any
 warning are always visible; **How this is estimated** opens a summary of the

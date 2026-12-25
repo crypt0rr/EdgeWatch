@@ -155,7 +155,13 @@ or remove old copies yourself.
 
 A missed backup is not made up for. When the host or the container is off at
 the planned time, the daemon plans the next backup when it starts again, and
-takes no extra copy.
+takes no extra copy. While the daemon runs, it reads the clock at least once a
+minute. So a backup that became due while the machine was suspended, or when
+the clock was corrected, starts within about a minute. When the clock moves
+back by less than one interval of `backup.schedule`, the daemon does not
+repeat the last backup. After a longer jump back, it follows the schedule from
+the new time, so it can take a backup again for a time that already came.
+
 When an existing database needs a schema upgrade, the daemon also writes a
 verified backup immediately before migration starts. It is named
 `edgewatch-preupgrade-s<from>-s<to>-<UTC timestamp>.db`, where `<from>` is the

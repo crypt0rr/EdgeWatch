@@ -65,6 +65,11 @@ type App struct {
 	ReleaseChecker      ReleaseChecker
 	UpdateInterval      time.Duration
 	clock               func() time.Time
+	// runningTime overrides the running-time clock in deterministic tests;
+	// see clock_change.go.
+	runningTime func() time.Duration
+	// scheduleCheckEvery overrides scheduleCheckInterval in tests.
+	scheduleCheckEvery time.Duration
 	// pruneHistory overrides the system retention pass in deterministic tests.
 	pruneHistory func(context.Context, time.Time) (store.PruneStats, error)
 	// maintenanceRetry overrides maintenanceRetryDelay in tests.
@@ -83,7 +88,8 @@ type App struct {
 	// its running scan; see runs.go.
 	runs runRegistry
 	// backupWait overrides the wait for the next scheduled backup in
-	// deterministic tests; see backups.go.
+	// deterministic tests. It may return before the given time, because the
+	// worker reads the clock again; see backups.go.
 	backupWait func(context.Context, time.Time) bool
 	// scheduledBackupPruner overrides scheduled-copy rotation in tests.
 	scheduledBackupPruner func(string, int, string) ([]string, error)
@@ -1232,6 +1238,7 @@ func (a *App) Daemon(ctx context.Context) error {
 	cronLogger := cronSlogLogger{logger: a.Logger}
 	c := cron.New(cron.WithParser(parser), cron.WithLogger(cronLogger), cron.WithChain(cron.Recover(cronLogger)))
 	a.installCron(c)
+	clocks := a.readClocks()
 	if err := a.reconcileSchedules(ctx, true); err != nil {
 		// Keep healthy jobs running even when one persisted row is malformed;
 		// the reconciliation retry ticker below will install it once repaired.
@@ -1243,7 +1250,11 @@ func (a *App) Daemon(ctx context.Context) error {
 		heartbeatEvery = 30 * time.Second
 	}
 	heartbeat := time.NewTicker(heartbeatEvery)
-	scheduleRetry := time.NewTicker(30 * time.Second)
+	scheduleCheckEvery := a.scheduleCheckEvery
+	if scheduleCheckEvery <= 0 {
+		scheduleCheckEvery = scheduleCheckInterval
+	}
+	scheduleRetry := time.NewTicker(scheduleCheckEvery)
 	updateInterval := a.UpdateInterval
 	if updateInterval <= 0 {
 		updateInterval = updatecheck.CheckInterval
@@ -1340,6 +1351,7 @@ func (a *App) Daemon(ctx context.Context) error {
 				a.Logger.Error("job schedule reconciliation failed", "error", err)
 			}
 		case <-scheduleRetry.C:
+			clocks = a.followClock(c, clocks)
 			if err := a.reconcileSchedules(ctx, false); err != nil && ctx.Err() == nil {
 				a.Logger.Error("job schedule reconciliation retry failed", "error", err)
 			}

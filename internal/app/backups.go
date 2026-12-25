@@ -34,6 +34,10 @@ const (
 	backupStatusMaxBytes = 64 << 10
 	// backupErrorMaxBytes bounds the recorded reason of a failed backup.
 	backupErrorMaxBytes = 512
+	// backupWaitPart bounds one part of the wait for the next backup. After
+	// each part the worker reads the clock, so it notices that the clock
+	// jumped or that the machine was suspended.
+	backupWaitPart = time.Minute
 )
 
 // scheduledBackupName matches the names of the scheduled backups exactly.
@@ -381,7 +385,9 @@ func (a *App) startBackupWorker(ctx context.Context) <-chan struct{} {
 	}
 	wait := a.backupWait
 	if wait == nil {
-		wait = waitUntil
+		wait = func(ctx context.Context, at time.Time) bool {
+			return waitRunning(ctx, min(at.Sub(a.nowUTC()), backupWaitPart))
+		}
 	}
 	go func() {
 		defer close(done)
@@ -400,8 +406,15 @@ func (a *App) startBackupWorker(ctx context.Context) <-chan struct{} {
 			if status.Directory == settings.Directory {
 				a.recordBackupStatus(status)
 			}
-			if !wait(ctx, status.NextRunAt) {
-				return
+			for now.Before(status.NextRunAt) && !plannedTooFar(schedule, status.NextRunAt, now.In(location)) {
+				if !wait(ctx, status.NextRunAt) {
+					return
+				}
+				now = a.nowUTC()
+			}
+			if now.Before(status.NextRunAt) {
+				// The clock moved back far, so plan the next backup again.
+				continue
 			}
 			status = a.runScheduledBackupSafely(ctx, settings, status)
 		}
@@ -409,9 +422,10 @@ func (a *App) startBackupWorker(ctx context.Context) <-chan struct{} {
 	return done
 }
 
-// waitUntil waits for the time at, and reports false when ctx ends first.
-func waitUntil(ctx context.Context, at time.Time) bool {
-	timer := time.NewTimer(time.Until(at))
+// waitRunning waits for the running time d, which does not follow a change of
+// the system clock, and reports false when ctx ends first.
+func waitRunning(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():

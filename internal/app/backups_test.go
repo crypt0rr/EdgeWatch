@@ -12,7 +12,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
@@ -743,14 +745,70 @@ func TestScheduledBackupsAreOverdueWithoutAFirstSuccess(t *testing.T) {
 	}
 }
 
-func TestWaitUntilStopsWithTheDaemon(t *testing.T) {
+// The worker counts running time while it waits, but it reads the clock at
+// least once a minute. So a backup that became due with a jump of the clock
+// starts soon after it, and a jump back by some hours does not repeat a daily
+// backup. This test runs in simulated time.
+func TestScheduledBackupFollowsAClockJump(t *testing.T) {
 	t.Parallel()
-	if !waitUntil(context.Background(), time.Now().Add(-time.Second)) {
-		t.Fatal("a past time was not reached")
+	a, dir, _ := backupTestApp(t, 10, nil)
+	synctest.Test(t, func(t *testing.T) {
+		var offset atomic.Int64
+		a.clock = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+		// step moves the clock without any running time.
+		step := func(by time.Duration) { offset.Add(int64(by)) }
+		backups := func() int { return len(directoryNames(t, dir)) }
+		// The simulated time starts at midnight. The first backup is due at
+		// 03:00.
+		step(time.Until(time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)))
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := a.startBackupWorker(ctx)
+		time.Sleep(time.Hour + 30*time.Second)
+		if backups() != 0 {
+			t.Fatal("a backup ran before its time")
+		}
+
+		step(8 * time.Hour)
+		jumped := time.Now()
+		for backups() == 0 && time.Since(jumped) < time.Hour {
+			time.Sleep(time.Second)
+		}
+		if waited := time.Since(jumped); backups() != 1 || waited > backupWaitPart+time.Second {
+			t.Fatalf("%d backups %s after the jump, want one within %s", backups(), waited, backupWaitPart)
+		}
+		time.Sleep(2 * time.Hour)
+		next := time.Date(2026, 10, 2, 3, 0, 0, 0, time.UTC)
+		if status := a.BackupStatus(); backups() != 1 || !status.NextRunAt.Equal(next) {
+			t.Fatalf("%d backups two hours after the jump, next at %s; want one, next at %s", backups(), status.NextRunAt, next)
+		}
+
+		// It is past 11:00. After ten hours back, the clock shows 03:00 again.
+		step(-10 * time.Hour)
+		time.Sleep(12 * time.Hour)
+		if status := a.BackupStatus(); backups() != 1 || !status.NextRunAt.Equal(next) {
+			t.Fatalf("%d backups after a jump back, next at %s; want one, next at %s", backups(), status.NextRunAt, next)
+		}
+
+		// The planned time is now months away, so the worker plans again.
+		step(-100 * 24 * time.Hour)
+		time.Sleep(24 * time.Hour)
+		if status := a.BackupStatus(); backups() != 2 || !status.LastSuccessAt.Equal(time.Date(2026, 6, 24, 3, 0, 0, 0, time.UTC)) {
+			t.Fatalf("%d backups a day after a long jump back, the last at %s", backups(), status.LastSuccessAt)
+		}
+		cancel()
+		<-done
+	})
+}
+
+func TestWaitRunningStopsWithTheDaemon(t *testing.T) {
+	t.Parallel()
+	if !waitRunning(context.Background(), -time.Second) {
+		t.Fatal("a time that has passed was not reached")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if waitUntil(ctx, time.Now().Add(time.Hour)) {
+	if waitRunning(ctx, time.Hour) {
 		t.Fatal("the wait outlived the daemon")
 	}
 }

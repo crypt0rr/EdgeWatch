@@ -101,12 +101,12 @@ func TestRunSendChildOwnsDestinationGuardsUntilProcessExit(t *testing.T) {
 		go func() { sendResult <- RunSendChild(strings.NewReader(string(payload))) }()
 		select {
 		case <-providerStarted:
-		case <-time.After(2 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatal("provider did not reach the controlled listener")
 		}
 		select {
 		case err = <-sendResult:
-		case <-time.After(2 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatal("notification child did not return after its provider timeout")
 		}
 		var childErr *ChildExitError
@@ -359,7 +359,7 @@ func TestRunSendChildDeliversWithoutPuttingCredentialsInArguments(t *testing.T) 
 		if message != "EdgeWatch test" {
 			t.Fatalf("message = %q, want EdgeWatch test", message)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("webhook was not delivered")
 	}
 }

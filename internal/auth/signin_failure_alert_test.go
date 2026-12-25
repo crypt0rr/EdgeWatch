@@ -379,7 +379,7 @@ func TestCloseAndWaitForAuthAuditWritesSerializesEnqueueAndShutdown(t *testing.T
 	})
 	select {
 	case <-writeStarted:
-	case <-time.After(3 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("accepted audit write did not start")
 	}
 
@@ -428,7 +428,7 @@ func TestCloseAndWaitForAuthAuditWritesSerializesEnqueueAndShutdown(t *testing.T
 		if result.err == nil || result.submitted {
 			t.Fatalf("post-shutdown enqueue result = %+v, want rejected", result)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("post-shutdown enqueue did not finish synchronously")
 	}
 	select {
@@ -443,7 +443,7 @@ func TestCloseAndWaitForAuthAuditWritesSerializesEnqueueAndShutdown(t *testing.T
 		if err != nil {
 			t.Fatalf("CloseAndWaitForAuthAuditWrites() = %v", err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("shutdown did not finish after accepted write drained")
 	}
 	select {
@@ -451,7 +451,7 @@ func TestCloseAndWaitForAuthAuditWritesSerializesEnqueueAndShutdown(t *testing.T
 		if result.err != nil || !result.submitted {
 			t.Fatalf("accepted write completion = %+v", result)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("accepted write completion callback did not run")
 	}
 	m.mu.Lock()

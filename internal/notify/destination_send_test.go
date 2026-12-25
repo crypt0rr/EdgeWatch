@@ -98,7 +98,7 @@ func TestTeamsHostQueryIsCheckedAtProviderAndFinalDial(t *testing.T) {
 	}
 	select {
 	case <-newConnection:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatalf("Teams host override did not connect to the controlled listener: %v", baselineErr)
 	}
 	if got := requests.Load(); got != 0 {

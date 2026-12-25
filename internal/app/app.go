@@ -1274,12 +1274,18 @@ func (a *App) Daemon(ctx context.Context) error {
 	// disabled so a later deployment can still report a real upgrade.
 	a.runUpdateCheck(ctx)
 	missedHeartbeats := 0
-	for {
+	// Work that a stop interrupts ends with the context's error. That is not a
+	// failure, so the loop neither logs nor returns it.
+	for ctx.Err() == nil {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-heartbeat.C:
-			if err := a.heartbeat(ctx, system, owner); err != nil {
+			err := a.heartbeat(ctx, system, owner)
+			if ctx.Err() != nil {
+				return nil
+			}
+			if err != nil {
 				if errors.Is(err, store.ErrLeaseLost) {
 					return err
 				}
@@ -1303,17 +1309,18 @@ func (a *App) Daemon(ctx context.Context) error {
 			a.checkJobSilenceBounded(ctx, a.nowUTC())
 			a.checkDeploymentAlerts(ctx, a.nowUTC())
 		case <-a.scheduleWake:
-			if err := a.reconcileSchedules(ctx, false); err != nil {
+			if err := a.reconcileSchedules(ctx, false); err != nil && ctx.Err() == nil {
 				a.Logger.Error("job schedule reconciliation failed", "error", err)
 			}
 		case <-scheduleRetry.C:
-			if err := a.reconcileSchedules(ctx, false); err != nil {
+			if err := a.reconcileSchedules(ctx, false); err != nil && ctx.Err() == nil {
 				a.Logger.Error("job schedule reconciliation retry failed", "error", err)
 			}
 		case <-updates.C:
 			a.runUpdateCheck(ctx)
 		}
 	}
+	return nil
 }
 
 // daemonHeartbeatTimeout bounds one renewal of the daemon lease, so a
@@ -1502,6 +1509,10 @@ func (a *App) runUpdateCheck(ctx context.Context) {
 		return
 	}
 	result, checkErr := checker.Check(ctx, state.ETag)
+	if ctx.Err() != nil {
+		// The daemon is stopping. Its next start checks again.
+		return
+	}
 	if checkErr != nil {
 		if err := a.Store.Platform().RecordReleaseCheckFailure(ctx, checkErr.Error()); err != nil {
 			logger.Warn("application release failure state could not be saved", "error", err)
@@ -1714,7 +1725,7 @@ func (a *App) reconcileSchedules(ctx context.Context, runOnStart bool) error {
 	}
 	// Reload the tenants' slot caps first, so a job that runs on start
 	// already queues under them. A failed read keeps the caps in place.
-	if err := a.refreshSlotCaps(ctx); err != nil && a.Logger != nil {
+	if err := a.refreshSlotCaps(ctx); err != nil && ctx.Err() == nil && a.Logger != nil {
 		a.Logger.Warn("tenant slot caps could not be refreshed", "error", err)
 	}
 	// Every active tenant's jobs are scheduled. A paused tenant's jobs are

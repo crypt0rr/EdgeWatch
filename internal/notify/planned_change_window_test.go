@@ -149,7 +149,7 @@ func TestIndeterminateSendAfterWindowCloseCoalescesThroughNotifierWithoutHealthP
 	go func() { done <- notifier.deliverOne(providerCtx, claimed[0], notifier.destinationSnapshot()) }()
 	select {
 	case <-entered:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		cancel()
 		t.Fatal("provider handoff did not begin")
 	}

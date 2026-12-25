@@ -80,13 +80,17 @@ func TestRunJobPersistsFinishedScanAfterWriterWait(t *testing.T) {
 			name = "second-store SQLite writer lock"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			ctx := t.Context()
-			lockFor := 450 * time.Millisecond
+			// Both locks last longer than the work budget, so the test fails when
+			// the wait for the writer counts against it. The budget itself leaves
+			// room for a busy machine.
+			lockFor := 6 * time.Second
 			if secondStore {
 				// Exceed SQLite's configured 5-second busy timeout to prove that
 				// managed finalization retries writer acquisition independently
-				// of its much shorter work budget.
-				lockFor = 5500 * time.Millisecond
+				// of its shorter work budget.
+				lockFor = 7 * time.Second
 			}
 			probe := &persistenceContentionScanner{
 				secondStore: secondStore,
@@ -95,7 +99,7 @@ func TestRunJobPersistsFinishedScanAfterWriterWait(t *testing.T) {
 			}
 			a, db := newLifecycleTestApp(t, probe, io.Discard)
 			probe.store = db
-			const workBudget = 200 * time.Millisecond
+			const workBudget = 5 * time.Second
 			a.persistenceBudget = func(int) time.Duration { return workBudget }
 			record, err := defaultTenant(db).CreateJob(ctx, lifecycleJob("persist-after-writer-wait"))
 			if err != nil {

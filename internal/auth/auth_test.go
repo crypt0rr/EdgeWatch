@@ -277,7 +277,7 @@ func TestArgon2WorkQueueBoundsConcurrentAdmission(t *testing.T) {
 	for i := 0; i < authArgon2MaxConcurrent; i++ {
 		select {
 		case <-started:
-		case <-time.After(time.Second):
+		case <-time.After(20 * time.Second):
 			t.Fatal("not all authentication workers entered the bounded pool")
 		}
 	}

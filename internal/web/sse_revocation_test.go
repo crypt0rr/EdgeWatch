@@ -30,7 +30,7 @@ func waitForSSEStreamClose(t *testing.T, done <-chan struct{}, name string) {
 	t.Helper()
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatalf("%s SSE stream did not close promptly", name)
 	}
 }

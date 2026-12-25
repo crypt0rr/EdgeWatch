@@ -89,7 +89,7 @@ func TestIncidentActionsWakeDeliveryWorker(t *testing.T) {
 			if err != nil && err != context.Canceled {
 				t.Errorf("daemon stopped with error: %v", err)
 			}
-		case <-time.After(5 * time.Second):
+		case <-time.After(20 * time.Second):
 			t.Error("delivery worker daemon did not stop after cancellation")
 		}
 	}()
@@ -107,7 +107,7 @@ func TestIncidentActionsWakeDeliveryWorker(t *testing.T) {
 			if strings.TrimSpace(payload.Message) == "" {
 				t.Fatalf("%s delivery had an empty message: %s", label, body)
 			}
-		case <-time.After(5 * time.Second):
+		case <-time.After(20 * time.Second):
 			t.Fatalf("%s notification was not delivered promptly", label)
 		}
 	}

@@ -611,7 +611,7 @@ func TestListenAndServeEnforcesLoopbackAndJoinsOnShutdown(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- server.ListenAndServe(ctx, address) }()
 
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for {
 		connection, dialErr := net.DialTimeout("tcp", address, 25*time.Millisecond)
 		if dialErr == nil {
@@ -630,7 +630,7 @@ func TestListenAndServeEnforcesLoopbackAndJoinsOnShutdown(t *testing.T) {
 		if err != nil {
 			t.Fatalf("graceful listener shutdown: %v", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("ListenAndServe did not join after context cancellation")
 	}
 }

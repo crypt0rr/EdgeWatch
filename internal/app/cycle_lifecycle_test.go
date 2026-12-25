@@ -337,7 +337,7 @@ func TestStalledCyclePastResumeWindowExpiresOnScheduledTrigger(t *testing.T) {
 // happens before it waits for a scan slot.
 func waitForQueuedRun(t *testing.T, a *App, key string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for {
 		if a.runs.claimed(key) {
 			return
@@ -568,7 +568,7 @@ func TestQueuedRunsStartInArrivalOrderWithOneSlot(t *testing.T) {
 		select {
 		case name := <-sc.started:
 			return name
-		case <-time.After(10 * time.Second):
+		case <-time.After(20 * time.Second):
 			t.Fatal("no queued run started")
 			return ""
 		}

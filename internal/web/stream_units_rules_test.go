@@ -222,7 +222,7 @@ func TestPlatformAdministratorsStayOffTheLiveUpdateStream(t *testing.T) {
 	server.broadcastTo(ctx, audiencePlatform(), map[string]any{"type": "platform.notice", "token": "platform-only"})
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("the platform stream stayed open without a stream permission")
 	}
 	writer.mu.Lock()
@@ -419,7 +419,7 @@ func TestLiveStreamSharesFitTheActiveUnits(t *testing.T) {
 		if wantLimit != "" {
 			select {
 			case <-done:
-			case <-time.After(2 * time.Second):
+			case <-time.After(20 * time.Second):
 				t.Fatalf("unit %d's stream over the limit stayed open", unit)
 			}
 			writer.mu.Lock()

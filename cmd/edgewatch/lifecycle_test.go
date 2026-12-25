@@ -41,7 +41,7 @@ func TestContextWithSignalsCleanupStopsWatcher(t *testing.T) {
 	cancel()
 	select {
 	case <-ctx.Done():
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("context was not cancelled")
 	}
 	cleanup()

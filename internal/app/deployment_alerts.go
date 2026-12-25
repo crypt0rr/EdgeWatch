@@ -68,15 +68,14 @@ func (a *App) checkDeploymentAlerts(ctx context.Context, now time.Time) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, deploymentAlertsBudget)
 	defer cancel()
-	logger := a.silenceLogger()
 	queued := false
 	if recorded, err := a.Store.Platform().RecordSandboxHealth(ctx, a.SandboxHealth(), now); err != nil {
-		logger.Warn("sandbox health alert could not be recorded", "error", err)
+		a.warnUnlessStopping(ctx, "sandbox health alert could not be recorded", err)
 	} else if recorded > 0 {
 		queued = true
 	}
 	if recorded, err := a.Store.Platform().RecordDeliveryFailureHealth(ctx, now); err != nil {
-		logger.Warn("failed delivery alert could not be recorded", "error", err)
+		a.warnUnlessStopping(ctx, "failed delivery alert could not be recorded", err)
 	} else if recorded {
 		queued = true
 	}
@@ -85,10 +84,10 @@ func (a *App) checkDeploymentAlerts(ctx context.Context, now time.Time) {
 		queued = true
 	}
 	if operationalErr != nil {
-		logger.Warn("deployment operational health alerts could not be recorded", "error", operationalErr)
+		a.warnUnlessStopping(ctx, "deployment operational health alerts could not be recorded", operationalErr)
 	}
 	if summaries, err := a.Store.System().FlushSecurityAlertWindows(ctx, now); err != nil {
-		logger.Warn("security alert summaries could not be queued", "error", err)
+		a.warnUnlessStopping(ctx, "security alert summaries could not be queued", err)
 	} else if summaries > 0 {
 		queued = true
 	}

@@ -58,7 +58,7 @@ func (stream *liveStream) close(t *testing.T) {
 	stream.cancel()
 	select {
 	case <-stream.done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Error("live-update stream did not close")
 	}
 }

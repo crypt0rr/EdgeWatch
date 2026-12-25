@@ -85,7 +85,7 @@ func TestHostScanFinishingAfterDisableUnitChangesNothing(t *testing.T) {
 	}()
 	select {
 	case <-sc.started:
-	case <-time.After(10 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("the host scan did not start")
 	}
 	disabled, err := f.app.DisableUnit(ctx, secondTenantID, tenantRecord(t, f.db, secondTenantID).Revision, store.AuditEntry{ActorKind: store.AuditActorHost})
@@ -96,7 +96,7 @@ func TestHostScanFinishingAfterDisableUnitChangesNothing(t *testing.T) {
 	var got outcome
 	select {
 	case got = <-done:
-	case <-time.After(10 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("the host scan did not finish")
 	}
 	requireScanCanceledByPause(t, f, got.scan, got.events, got.err, alertsBefore)

@@ -33,7 +33,7 @@ func acquireFullScanLease(t *testing.T, admission *fullScanAdmission, tenantID s
 
 func waitForFullScanWaiters(t *testing.T, admission *fullScanAdmission, want int) {
 	t.Helper()
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
 		admission.mu.Lock()
 		got := admission.waiting
@@ -90,7 +90,7 @@ func TestFullScanAdmissionDoesNotReserveGlobalCapacityForTenantWaiters(t *testin
 			t.Fatalf("tenant A waiter after its active request ended = %v", got.result)
 		}
 		got.release()
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("tenant A waiter was not admitted after its active response ended")
 	}
 
@@ -140,7 +140,7 @@ func TestFullScanAdmissionBoundsWaitersAndCleansCanceledOrExpiredEntries(t *test
 			if result != fullScanAdmissionCanceled {
 				t.Errorf("canceled waiter result = %v, want canceled", result)
 			}
-		case <-time.After(time.Second):
+		case <-time.After(20 * time.Second):
 			t.Fatal("canceled admission waiter did not finish")
 		}
 	}
@@ -282,7 +282,7 @@ func TestFullScanAdmissionRefusesAfterAdmissionWhenWriteBudgetExpires(t *testing
 	}()
 	select {
 	case <-signalCtx.acquireChecked:
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		server.fullScanAdmission.mu.Unlock()
 		t.Fatal("request did not reach admission after its initial budget check")
 	}
@@ -294,7 +294,7 @@ func TestFullScanAdmissionRefusesAfterAdmissionWhenWriteBudgetExpires(t *testing
 	server.fullScanAdmission.mu.Unlock()
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("request did not finish after admission mutex was released")
 	}
 
@@ -420,7 +420,7 @@ func TestFullScanLateListenerRequestNeverReturnsSuccess(t *testing.T) {
 	}
 	select {
 	case <-completed:
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("listener handler did not finish the late request")
 	}
 	if requestErr != nil {

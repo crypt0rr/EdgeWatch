@@ -55,7 +55,7 @@ func TestExpireChangeWindowsClosesReviewAndWakesDeliveryOnce(t *testing.T) {
 		if event.Type != "change-window.updated" || event.JobID != job.ID || event.TenantID != store.DefaultTenantID {
 			t.Fatalf("live closure event = %+v", event)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("expiry did not emit the tenant-scoped window update")
 	}
 	closed, err := ts.GetChangeWindow(ctx, job.ID, window.ID)

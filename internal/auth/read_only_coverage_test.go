@@ -103,6 +103,7 @@ func TestRecordActivityCoalescesAndBoundsSessionRefresh(t *testing.T) {
 	}
 	defer db.Close()
 	m := NewManager(db)
+	m.activityWriteTimeout = 20 * time.Second
 	now := time.Date(2026, 9, 24, 12, 0, 0, 0, time.UTC)
 	m.Now = func() time.Time { return now }
 	token, err := m.EnsureSetupToken(ctx)

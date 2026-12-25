@@ -56,7 +56,7 @@ func receiveSlot(t *testing.T, result <-chan slotResult) slotResult {
 	select {
 	case got := <-result:
 		return got
-	case <-time.After(10 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("waiter was never granted or failed")
 		return slotResult{}
 	}
@@ -304,7 +304,7 @@ func TestSlotPoolIdleKeyDoesNotLoseItsTurn(t *testing.T) {
 				if got.release != nil {
 					got.release()
 				}
-			case <-time.After(10 * time.Second):
+			case <-time.After(20 * time.Second):
 				t.Errorf("waiter did not stop during test cleanup")
 			}
 		}

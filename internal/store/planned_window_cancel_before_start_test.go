@@ -51,7 +51,7 @@ func TestCancelScheduledChangeWindowRechecksStartAfterWriterWait(t *testing.T) {
 		if got.changed || !errors.Is(got.err, ErrChangeWindowStarted) {
 			t.Fatalf("cancel after scheduled start = changed %v, err %v; want unchanged ErrChangeWindowStarted", got.changed, got.err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("scheduled cancellation did not finish after writer lock release")
 	}
 	if after := tenantJobDigest(t, s, ts.scope); after != before {

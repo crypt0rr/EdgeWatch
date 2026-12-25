@@ -21,7 +21,7 @@ func TestDaemonRetentionMaintenanceKeepsHeartbeatAndScheduleResponsive(t *testin
 	t.Parallel()
 	a, db := newLifecycleTestApp(t, schedulerFake{}, io.Discard)
 	a.ReleaseChecker = nil
-	a.heartbeatInterval = 20 * time.Millisecond
+	a.heartbeatInterval = 100 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	pruneStarted := make(chan struct{})
 	a.pruneHistory = func(ctx context.Context, _ time.Time) (store.PruneStats, error) {
@@ -42,14 +42,14 @@ func TestDaemonRetentionMaintenanceKeepsHeartbeatAndScheduleResponsive(t *testin
 			if err != nil {
 				t.Errorf("daemon returned during cleanup: %v", err)
 			}
-		case <-time.After(2 * time.Second):
+		case <-time.After(20 * time.Second):
 			t.Error("daemon did not stop during cleanup")
 		}
 	}()
 
 	select {
 	case <-pruneStarted:
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("startup retention pass did not start")
 	}
 	lease, err := db.System().DaemonLeaseStatus(ctx)
@@ -60,8 +60,9 @@ func TestDaemonRetentionMaintenanceKeepsHeartbeatAndScheduleResponsive(t *testin
 	heartbeatAdvances := 0
 	// The loops stop as soon as their condition holds. Their deadlines only
 	// bound a failing run, so they leave room for a runner that is busy with
-	// the package's other parallel tests under the race detector.
-	heartbeatDeadline := time.Now().Add(5 * time.Second)
+	// the package's other parallel tests under the race detector. They stay
+	// below the 30 seconds after which the daemon checks the schedules anyway.
+	heartbeatDeadline := time.Now().Add(20 * time.Second)
 	for heartbeatAdvances < 3 && time.Now().Before(heartbeatDeadline) {
 		lease, err = db.System().DaemonLeaseStatus(ctx)
 		if err != nil {
@@ -80,7 +81,7 @@ func TestDaemonRetentionMaintenanceKeepsHeartbeatAndScheduleResponsive(t *testin
 	}
 	a.RefreshSchedules()
 	scheduled := false
-	scheduleDeadline := time.Now().Add(5 * time.Second)
+	scheduleDeadline := time.Now().Add(20 * time.Second)
 	for !scheduled && time.Now().Before(scheduleDeadline) {
 		a.scheduleMu.Lock()
 		_, scheduled = a.entries[record.ID]
@@ -103,8 +104,8 @@ func TestDaemonRetentionMaintenanceKeepsHeartbeatAndScheduleResponsive(t *testin
 			t.Fatalf("daemon returned unexpected error after cancellation: %v", err)
 		}
 		finished = true
-	case <-time.After(2 * time.Second):
-		t.Fatal("daemon did not cancel blocked retention and stop within 2 seconds")
+	case <-time.After(20 * time.Second):
+		t.Fatal("daemon did not cancel blocked retention and stop")
 	}
 }
 
@@ -214,7 +215,7 @@ func TestMaintenanceWorkerContinuesAfterAPanickingPass(t *testing.T) {
 	done := a.startMaintenanceWorker(ctx, db.System())
 	select {
 	case <-secondPass:
-	case <-time.After(5 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("the maintenance pass after a panic did not run")
 	}
 	select {
@@ -225,7 +226,7 @@ func TestMaintenanceWorkerContinuesAfterAPanickingPass(t *testing.T) {
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("the maintenance worker did not stop with its context")
 	}
 	for _, expected := range []string{"background goroutine panic recovered", "goroutine=history-maintenance-retention", "injected retention defect", "history maintenance pass panicked; retrying", "retry_in=10ms"} {

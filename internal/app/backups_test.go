@@ -209,6 +209,38 @@ func TestScheduledBackupRotationKeepsLatestWriteAfterClockRollback(t *testing.T)
 	}
 }
 
+// Copies from a time when the clock was ahead do not take the places of the
+// copies that follow the correction of the clock.
+func TestScheduledBackupRotationDropsLaterCopiesFirst(t *testing.T) {
+	t.Parallel()
+	var logs bytes.Buffer
+	a, dir, now := backupTestApp(t, 4, &logs)
+	for day := 1; day <= 7; day++ {
+		writeBackupTestFile(t, filepath.Join(dir, fmt.Sprintf("edgewatch-scheduled-202710%02dT030000Z.db", day)), 0o600)
+	}
+	status := BackupStatus{}
+	for day := 1; day <= 6; day++ {
+		*now = time.Date(2026, 10, day, 3, 0, 0, 0, time.UTC)
+		status = a.runScheduledBackup(context.Background(), a.Config.Backup, status)
+		if names := directoryNames(t, dir); len(names) != 4 || !slices.Contains(names, status.LastBackup) {
+			t.Fatalf("copies after backup %d = %v, want four with %q", day, names, status.LastBackup)
+		}
+		if day == 1 && !strings.Contains(logs.String(), "later_backups=7 latest=edgewatch-scheduled-20271007T030000Z.db") {
+			t.Fatalf("the later copies were not reported: %s", logs.String())
+		}
+	}
+	want := []string{
+		"edgewatch-scheduled-20261003T030000Z.db", "edgewatch-scheduled-20261004T030000Z.db",
+		"edgewatch-scheduled-20261005T030000Z.db", "edgewatch-scheduled-20261006T030000Z.db",
+	}
+	if names := directoryNames(t, dir); !slices.Equal(names, want) {
+		t.Fatalf("copies = %v, want %v", names, want)
+	}
+	if reports := strings.Count(logs.String(), "have a later date than the new one"); reports != 4 {
+		t.Fatalf("the later copies were reported %d times, want once for each backup next to them: %s", reports, logs.String())
+	}
+}
+
 func TestScheduledBackupRetentionSkipsRemovalWithoutProtectedFile(t *testing.T) {
 	const old, protected = "edgewatch-scheduled-20260101T000000Z.db", "edgewatch-scheduled-20260102T000000Z.db"
 	for _, test := range []struct {

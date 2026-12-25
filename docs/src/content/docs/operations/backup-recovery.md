@@ -140,8 +140,12 @@ name; do not give your own files that name. A failed backup removes nothing,
 so the older good backups stay. A backup counts as failed too when the
 verified copy is no longer in the directory.
 
-The daemon always keeps the copy it just verified, even if the system clock
-moved backward and its filename sorts older than an existing copy.
+The daemon always keeps the copy it just verified. It fills the other places
+with the newest copies dated before that one. Copies with a later date come
+last. They exist when the system clock moved back after they were made, for
+example because it was ahead for some time. The daemon logs a warning while
+there are such copies. After a small correction of the clock, a copy that is
+slightly newer can therefore go before older ones.
 
 Some file systems, such as a CIFS share, give every file the same mode. A
 backup there is still a good one, but the daemon cannot recognize its own

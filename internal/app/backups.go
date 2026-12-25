@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -385,6 +384,9 @@ func (a *App) runScheduledBackup(ctx context.Context, settings config.Backup, st
 	if prune == nil {
 		prune = pruneScheduledBackups
 	}
+	if later := scheduledBackupsAfter(settings.Directory, name); len(later) > 0 {
+		logger.Warn("some scheduled backups have a later date than the new one, because the clock moved back after they were made; older copies are kept before them", "backup", name, "later_backups", len(later), "latest", later[len(later)-1])
+	}
 	removed, pruneErr := prune(settings.Directory, settings.Keep, name)
 	if errors.Is(pruneErr, errScheduledBackupNotEligible) {
 		return a.scheduledBackupFailed(logger.With("backup", name), settings, status, pruneErr)
@@ -413,11 +415,30 @@ func boundedBackupError(err error) string {
 	return reason
 }
 
+// scheduledBackupsAfter returns the names of the scheduled backups in dir that
+// are dated after the one named name, oldest first.
+func scheduledBackupsAfter(dir, name string) []string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		// The removal of old copies reads the directory too and reports this.
+		return nil
+	}
+	var later []string
+	for _, entry := range entries {
+		if entry.Type().IsRegular() && entry.Name() > name && scheduledBackupName.MatchString(entry.Name()) {
+			later = append(later, entry.Name())
+		}
+	}
+	return later
+}
+
 // pruneScheduledBackups removes the scheduled backups in dir beyond the
 // newest keep and returns the names it removed. It considers only regular
 // files whose names match scheduledBackupName and that have the owner-only
 // mode every backup is published with. The UTC timestamp in the name orders
 // them. protected names the backup that was just written, which always stays.
+// Backups dated after it were made before the clock moved back, so they stay
+// only when there are fewer than keep others.
 func pruneScheduledBackups(dir string, keep int, protected string) ([]string, error) {
 	if keep < 1 {
 		return nil, errors.New("scheduled backup retention must keep at least one file")
@@ -455,22 +476,18 @@ func pruneScheduledBackups(dir string, keep int, protected string) ([]string, er
 	if len(names) <= keep {
 		return nil, nil
 	}
-	sort.Sort(sort.Reverse(sort.StringSlice(names)))
-	retained := make(map[string]struct{}, keep)
-	if protected != "" {
-		retained[protected] = struct{}{}
-	}
-	for _, name := range names {
-		if len(retained) >= keep {
-			break
+	// protected comes first: it is the newest of the copies up to its own date.
+	slices.SortFunc(names, func(a, b string) int {
+		if aLater, bLater := a > protected, b > protected; aLater != bLater {
+			if aLater {
+				return 1
+			}
+			return -1
 		}
-		retained[name] = struct{}{}
-	}
+		return strings.Compare(b, a)
+	})
 	var removed []string
-	for _, name := range names {
-		if _, ok := retained[name]; ok {
-			continue
-		}
+	for _, name := range names[keep:] {
 		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return removed, err
 		}

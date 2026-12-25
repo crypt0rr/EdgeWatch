@@ -382,6 +382,7 @@ func TestRunHealthReportsTheScheduledBackups(t *testing.T) {
 			LastSuccessAgeSeconds *int64 `json:"last_success_age_seconds"`
 			LastError             string `json:"last_error"`
 			ConsecutiveFailures   int    `json:"consecutive_failures"`
+			Overdue               bool   `json:"overdue"`
 		} `json:"backups"`
 	}
 	health := func(t *testing.T) healthDocument {
@@ -421,6 +422,19 @@ func TestRunHealthReportsTheScheduledBackups(t *testing.T) {
 	}
 	if !containsWarning(document.Warnings, "the scheduled backup failed 1 time(s)") || !containsWarning(document.Warnings, "disk full") || !containsWarning(document.Warnings, "scanner launches are refused because the per-invocation identity pool could not be enforced") {
 		t.Fatalf("health warnings = %v", document.Warnings)
+	}
+
+	// Without a failure, backups that stopped are a warning too.
+	status["last_success_at"] = time.Now().UTC().Add(-72 * time.Hour).Format(time.RFC3339Nano)
+	status["consecutive_failures"] = 0
+	if raw, err = json.Marshal(status); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "backup-status.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if document := health(t); document.Status != "ready" || !document.Backups.Overdue || !containsWarning(document.Warnings, "scheduled backups are overdue: the newest good backup is edgewatch-scheduled-20261001T030000Z.db") {
+		t.Fatalf("health with overdue backups = %+v", document)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "backup-status.json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)

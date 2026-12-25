@@ -153,6 +153,9 @@ files, so it removes no old copy and the copies pile up. It logs a warning
 with the mode after each backup. Mount the CIFS share with `file_mode=0600`,
 or remove old copies yourself.
 
+A missed backup is not made up for. When the host or the container is off at
+the planned time, the daemon plans the next backup when it starts again, and
+takes no extra copy.
 When an existing database needs a schema upgrade, the daemon also writes a
 verified backup immediately before migration starts. It is named
 `edgewatch-preupgrade-s<from>-s<to>-<UTC timestamp>.db`, where `<from>` is the
@@ -221,17 +224,32 @@ reported. `edgewatch health` prints it in `backups`: the `directory`,
 `schedule`, `keep`, `next_run_at`, the newest good backup as `last_backup`
 with `last_success_at`, `last_success_age_seconds`, its size, and its schema
 version, and the latest failure as `last_failure_at` and `last_error`, with
-`consecutive_failures` since the newest good backup. While the latest backup
-has failed, health adds a warning; it stays healthy, because monitoring still
-runs. The console shows the same failure as a banner on the platform status
-page and, in a deployment with one business unit, on the Overview of its
-administrators. Before the first attempt, health reports `next_run_at` while
-the backup outcome remains unknown; the console shows when that first attempt
-is due and asks administrators to confirm it succeeds before relying on the
-directory for recovery. Scheduled backups are logged, not recorded in the
-security audit. A scheduled backup holds every unit's data and needs
-`notification.key` and `auth.key` to restore. Keep the directory as private as
-`./data`, and copy the backups and the keys off the host.
+`consecutive_failures` since the newest good backup. Until a backup succeeds,
+`first_run_at` is the time planned for the first one.
+
+Health adds a warning while the latest backup has failed. Without a failure,
+it warns that backups are overdue when `overdue` is `true`, which means one of
+these:
+
+- the newest good backup is older than two backup intervals: `backup.schedule`
+  planned two backups since then;
+- no backup succeeded, although the time in `first_run_at` has passed. This
+  includes the minutes in which the first backup still runs.
+
+The next good backup ends both warnings. A machine that is off for several
+days on purpose shows the overdue warning until then. Health stays healthy in
+both cases, because monitoring still runs. The console shows the same warnings
+as a banner on the platform status page and, in a deployment with one business
+unit, on the Overview of its administrators. To get an alert, use the
+[example Prometheus rules](/operations/troubleshooting/#monitor-the-monitor).
+
+Before the first attempt, health reports `next_run_at` while the backup
+outcome remains unknown; the console shows when that first attempt is due and
+asks administrators to confirm it succeeds before relying on the directory for
+recovery. Scheduled backups are logged, not recorded in the security audit. A
+scheduled backup holds every unit's data and needs `notification.key` and
+`auth.key` to restore. Keep the directory as private as `./data`, and copy the
+backups and the keys off the host.
 
 ## Restore a backup
 

@@ -207,7 +207,8 @@ When `backup.directory` turns scheduled backups on, `backups` reports their
 outcome: the newest good backup with `last_success_at` and
 `last_success_age_seconds`, and the latest failure with `last_error` and
 `consecutive_failures`. A failed scheduled backup adds a warning without
-making the daemon unhealthy; see
+making the daemon unhealthy. So do backups that stopped, which `overdue`
+reports; see
 [Scheduled backups](/operations/backup-recovery/#scheduled-backups). Health
 refuses a database below the oldest schema this release upgrades. JSON mode
 prints the full unhealthy health document, including the schema error,

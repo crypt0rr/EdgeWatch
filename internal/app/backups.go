@@ -42,7 +42,10 @@ const (
 // command under other names, are never removed.
 var scheduledBackupName = regexp.MustCompile(`^edgewatch-scheduled-[0-9]{8}T[0-9]{6}Z\.db$`)
 
-var errScheduledBackupNotEligible = errors.New("new scheduled backup is not an eligible regular backup")
+var (
+	errScheduledBackupNotEligible = errors.New("new scheduled backup is not an eligible regular backup")
+	errScheduledBackupPanicked    = errors.New("the backup stopped with an internal error; the daemon log has the details")
+)
 
 // BackupStatus is the outcome of the daemon's scheduled backups. It is
 // deployment-wide and names no business unit's data: the configured
@@ -53,6 +56,10 @@ type BackupStatus struct {
 	Schedule  string    `json:"schedule"`
 	Keep      int       `json:"keep"`
 	NextRunAt time.Time `json:"next_run_at,omitzero"`
+	// FirstRunAt is when the first backup to Directory was planned. Each start
+	// of the daemon replaces NextRunAt, so this is stored until a backup
+	// succeeds.
+	FirstRunAt time.Time `json:"first_run_at,omitzero"`
 	// LastSuccessAt is when the newest good backup was taken, LastBackup its
 	// file name in Directory, with its size and schema version.
 	LastSuccessAt           time.Time `json:"last_success_at,omitzero"`
@@ -62,6 +69,11 @@ type BackupStatus struct {
 	// LastSuccessAgeSeconds is the age of the newest good backup when the
 	// status was reported. It is not stored.
 	LastSuccessAgeSeconds *int64 `json:"last_success_age_seconds,omitempty"`
+	// Overdue reports that backups stopped: the newest good backup is older
+	// than two backup intervals, or none succeeded although the first planned
+	// time has passed. Like the age, it belongs to the time of the report and
+	// is not stored.
+	Overdue bool `json:"overdue,omitempty"`
 	// LastFailureAt and LastError describe the latest failed backup.
 	// ConsecutiveFailures counts the failures since the newest good backup;
 	// it is zero once a backup succeeds again.
@@ -71,21 +83,31 @@ type BackupStatus struct {
 }
 
 // Warnings lists the scheduled backup problems that edgewatch health
-// reports without failing: the latest backup failed.
+// reports without failing: the latest backup failed, or no backup succeeded
+// for too long.
 func (s *BackupStatus) Warnings() []string {
-	if s == nil || s.ConsecutiveFailures == 0 {
+	if s == nil || s.ConsecutiveFailures == 0 && !s.Overdue {
 		return nil
 	}
 	newest := "no scheduled backup has succeeded yet"
 	if !s.LastSuccessAt.IsZero() {
 		newest = "the newest good backup is " + s.LastBackup + " from " + s.LastSuccessAt.UTC().Format(time.RFC3339)
 	}
+	if s.ConsecutiveFailures == 0 {
+		overdue := "older than two backup intervals"
+		if s.LastSuccessAt.IsZero() {
+			overdue = "the first one was planned for " + s.FirstRunAt.UTC().Format(time.RFC3339)
+		}
+		return []string{fmt.Sprintf("scheduled backups are overdue: %s, %s; check that the daemon runs at the times in backup.schedule (%s)", newest, overdue, s.Schedule)}
+	}
 	return []string{fmt.Sprintf("the scheduled backup failed %d time(s), last at %s: %s; %s", s.ConsecutiveFailures, s.LastFailureAt.UTC().Format(time.RFC3339), s.LastError, newest)}
 }
 
-// reported returns a copy of the status with the age of the newest good
-// backup at now.
-func (s BackupStatus) reported(now time.Time) *BackupStatus {
+// reported returns a copy of the status with what depends on now: the age of
+// the newest good backup, and whether backups are overdue. location is the
+// time zone of the schedule. This is not left to the backup worker, because a
+// worker that stopped cannot report it.
+func (s BackupStatus) reported(now time.Time, location *time.Location) *BackupStatus {
 	s.LastSuccessAgeSeconds = nil
 	if !s.LastSuccessAt.IsZero() {
 		age := int64(now.Sub(s.LastSuccessAt) / time.Second)
@@ -94,7 +116,45 @@ func (s BackupStatus) reported(now time.Time) *BackupStatus {
 		}
 		s.LastSuccessAgeSeconds = &age
 	}
+	s.Overdue = s.overdueAt(now, location)
 	return &s
+}
+
+// overdueAt reports whether backups stopped. Two planned times without a new
+// good backup are two backup intervals, also when the schedule leaves out some
+// days.
+func (s BackupStatus) overdueAt(now time.Time, location *time.Location) bool {
+	if s.LastSuccessAt.IsZero() {
+		return !s.FirstRunAt.IsZero() && now.After(s.FirstRunAt)
+	}
+	schedule, err := config.ParseBackupSchedule(s.Schedule)
+	if err != nil {
+		return false
+	}
+	planned := s.LastSuccessAt.In(location)
+	for range 2 {
+		if planned = schedule.Next(planned); planned.IsZero() {
+			return false
+		}
+	}
+	return now.After(planned)
+}
+
+// withNextRun returns the status with the next planned backup, and with the
+// first one as long as no backup succeeded. A first time that has not come yet
+// follows the schedule and the clock.
+func (s BackupStatus) withNextRun(next, now time.Time) BackupStatus {
+	if s.LastSuccessAt.IsZero() {
+		if s.FirstRunAt.IsZero() {
+			// A release without this field recorded only the next time.
+			s.FirstRunAt = s.NextRunAt
+		}
+		if s.FirstRunAt.IsZero() || s.FirstRunAt.After(now) {
+			s.FirstRunAt = next
+		}
+	}
+	s.NextRunAt = next
+	return s
 }
 
 func (s BackupStatus) hasSuccessfulBackup() bool {
@@ -112,26 +172,36 @@ func BackupStatusPath(database string) string {
 	return filepath.Join(filepath.Dir(path), backupStatusFile)
 }
 
+// backupLocation is the time zone of backup.schedule: the deployment timezone,
+// or UTC when none is set.
+func backupLocation(cfg *config.Config) *time.Location {
+	if location, err := cfg.Location(); err == nil && location != nil {
+		return location
+	}
+	return time.UTC
+}
+
 // ReadBackupStatus returns the status of the scheduled backups that the
-// daemon recorded for cfg, with the age of the newest good backup at now. It
-// is nil when cfg turns scheduled backups off. Before the daemon recorded a
-// status, it reports only the configuration. The status is still returned
-// with the configuration when the file cannot be read.
+// daemon recorded for cfg, with the age of the newest good backup at now and
+// whether backups are overdue then. It is nil when cfg turns scheduled backups
+// off. Before the daemon recorded a status, it reports only the configuration.
+// The status is still returned with the configuration when the file cannot be
+// read.
 func ReadBackupStatus(cfg *config.Config, now time.Time) (*BackupStatus, error) {
 	if cfg == nil {
 		return nil, nil
 	}
-	return readBackupStatus(cfg.Database, cfg.Backup, now)
+	return readBackupStatus(cfg.Database, cfg, now)
 }
 
-// readBackupStatus is ReadBackupStatus for the database and the settings.
-func readBackupStatus(database string, settings config.Backup, now time.Time) (*BackupStatus, error) {
-	if !settings.Enabled() {
+// readBackupStatus is ReadBackupStatus for the database.
+func readBackupStatus(database string, cfg *config.Config, now time.Time) (*BackupStatus, error) {
+	if !cfg.Backup.Enabled() {
 		return nil, nil
 	}
 	status, err := readBackupStatusFile(BackupStatusPath(database))
-	status = withBackupSettings(status, settings)
-	return status.reported(now), err
+	status = withBackupSettings(status, cfg.Backup)
+	return status.reported(now, backupLocation(cfg)), err
 }
 
 // withBackupSettings applies the configured settings to a recorded status.
@@ -186,7 +256,7 @@ func readBackupStatusFileWithPresence(path string) (BackupStatus, bool, error) {
 	if err := json.Unmarshal(raw, &status); err != nil {
 		return BackupStatus{}, false, fmt.Errorf("read scheduled backup status: %w", err)
 	}
-	status.LastSuccessAgeSeconds = nil
+	status.LastSuccessAgeSeconds, status.Overdue = nil, false
 	return status, true, nil
 }
 
@@ -197,7 +267,7 @@ func writeBackupStatusFile(path string, status BackupStatus) error {
 	if path == "" {
 		return nil
 	}
-	status.LastSuccessAgeSeconds = nil
+	status.LastSuccessAgeSeconds, status.Overdue = nil, false
 	raw, err := json.MarshalIndent(status, "", "  ")
 	if err != nil {
 		return err
@@ -247,13 +317,14 @@ func syncBackupDirectory(dir string) error {
 }
 
 // BackupStatus returns the status of the scheduled backups as the daemon
-// recorded it, with the age of the newest good backup now, or nil when they
-// are off. The console reads it as edgewatch health does.
+// recorded it, with the age of the newest good backup now and whether backups
+// are overdue, or nil when they are off. The console reads it as edgewatch
+// health does.
 func (a *App) BackupStatus() *BackupStatus {
 	if a == nil || a.Config == nil || a.Store == nil {
 		return nil
 	}
-	status, err := readBackupStatus(a.Store.Path, a.Config.Backup, a.nowUTC())
+	status, err := readBackupStatus(a.Store.Path, a.Config, a.nowUTC())
 	if err != nil {
 		a.backupLogger().Warn("the scheduled backup status could not be read", "error", err)
 	}
@@ -292,10 +363,7 @@ func (a *App) startBackupWorker(ctx context.Context) <-chan struct{} {
 		close(done)
 		return done
 	}
-	location := time.UTC
-	if configured, err := a.Config.Location(); err == nil && configured != nil {
-		location = configured
-	}
+	location := backupLocation(a.Config)
 	recorded, exists, err := readBackupStatusFileWithPresence(BackupStatusPath(a.Store.Path))
 	if err != nil {
 		logger.Warn("the recorded scheduled backup status is ignored", "error", err)
@@ -319,7 +387,8 @@ func (a *App) startBackupWorker(ctx context.Context) <-chan struct{} {
 		defer close(done)
 		defer a.recoverBackgroundPanic("scheduled-backup-worker")
 		for {
-			next := schedule.Next(a.nowUTC().In(location))
+			now := a.nowUTC()
+			next := schedule.Next(now.In(location))
 			if next.IsZero() {
 				// Configuration validation refuses a schedule that never
 				// fires. Without this stop, a library caller's would run
@@ -327,14 +396,14 @@ func (a *App) startBackupWorker(ctx context.Context) <-chan struct{} {
 				logger.Error("scheduled backups stopped: backup.schedule never fires", "schedule", settings.Schedule)
 				return
 			}
-			status.NextRunAt = next.UTC()
+			status = status.withNextRun(next.UTC(), now)
 			if status.Directory == settings.Directory {
 				a.recordBackupStatus(status)
 			}
 			if !wait(ctx, status.NextRunAt) {
 				return
 			}
-			status = a.runScheduledBackup(ctx, settings, status)
+			status = a.runScheduledBackupSafely(ctx, settings, status)
 		}
 	}()
 	return done
@@ -350,6 +419,21 @@ func waitUntil(ctx context.Context, at time.Time) bool {
 	case <-timer.C:
 		return true
 	}
+}
+
+// runScheduledBackupSafely is runScheduledBackup, but a panic ends only this
+// backup and counts as a failed one. The worker then waits for the next one.
+func (a *App) runScheduledBackupSafely(ctx context.Context, settings config.Backup, status BackupStatus) (result BackupStatus) {
+	finished := false
+	defer func() {
+		if !finished {
+			result = a.scheduledBackupFailed(a.backupLogger(), settings, status, errScheduledBackupPanicked)
+		}
+	}()
+	defer a.recoverBackgroundPanic("scheduled-backup")
+	result = a.runScheduledBackup(ctx, settings, status)
+	finished = true
+	return result
 }
 
 // scheduledBackupFailed logs a failed backup and returns status with it.
@@ -397,7 +481,7 @@ func (a *App) runScheduledBackup(ctx context.Context, settings config.Backup, st
 	logger.Info("scheduled backup written", "backup", name, "bytes", result.Bytes, "schema_version", result.SchemaVersion, "check", result.Check, "removed", len(removed))
 	status.LastSuccessAt, status.LastBackup = started, name
 	status.LastBackupBytes, status.LastBackupSchemaVersion = result.Bytes, result.SchemaVersion
-	status.ConsecutiveFailures = 0
+	status.ConsecutiveFailures, status.FirstRunAt = 0, time.Time{}
 	return status
 }
 

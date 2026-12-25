@@ -418,7 +418,7 @@ func TestReadBackupStatusReportsTheRecordedOutcome(t *testing.T) {
 	if err != nil || status.Schedule != "0 3 * * *" || status.Keep != 7 || status.LastBackup != recorded.LastBackup || status.LastSuccessAgeSeconds == nil || *status.LastSuccessAgeSeconds != 7200 || status.LastError != "disk full" {
 		t.Fatalf("recorded status = %+v, %v", status, err)
 	}
-	if future := recorded.reported(now.Add(-3 * time.Hour)); *future.LastSuccessAgeSeconds != 0 {
+	if future := recorded.reported(now.Add(-3*time.Hour), time.UTC); *future.LastSuccessAgeSeconds != 0 {
 		t.Fatalf("age of a backup from the future = %d", *future.LastSuccessAgeSeconds)
 	}
 	encoded, err := json.Marshal(status)
@@ -592,6 +592,154 @@ func TestBackupWorkerStopsWhenTheScheduleNeverFires(t *testing.T) {
 	}
 	if strings.Count(logs.String(), "scheduled backups stopped: backup.schedule never fires") != 2 {
 		t.Fatalf("the stop was not logged: %s", logs.String())
+	}
+}
+
+// A panic ends only the backup in which it happens. That one counts as failed,
+// and the worker takes the next one.
+func TestScheduledBackupWorkerContinuesAfterAPanic(t *testing.T) {
+	t.Parallel()
+	var logs syncBuffer
+	a, dir, now := backupTestApp(t, 3, &logs)
+	a.scheduledBackupPruner = func(dir string, keep int, protected string) ([]string, error) {
+		if strings.Contains(protected, "20261002") {
+			panic("synthetic backup defect")
+		}
+		return pruneScheduledBackups(dir, keep, protected)
+	}
+	waits := 0
+	a.backupWait = func(_ context.Context, next time.Time) bool {
+		waits++
+		status := a.BackupStatus()
+		switch waits {
+		case 2:
+			if status.ConsecutiveFailures != 1 || status.LastFailureAt.IsZero() || status.LastError != errScheduledBackupPanicked.Error() || !status.LastSuccessAt.IsZero() || len(status.Warnings()) != 1 {
+				t.Errorf("status after the panic = %+v", status)
+			}
+		case 3:
+			if status.ConsecutiveFailures != 0 || status.LastBackup != "edgewatch-scheduled-20261003T030000Z.db" || status.Warnings() != nil {
+				t.Errorf("status after the next backup = %+v", status)
+			}
+			return false
+		}
+		*now = next
+		return true
+	}
+	waitForBackupWorker(t, a.startBackupWorker(context.Background()))
+	if waits != 3 {
+		t.Fatalf("the worker waited %d times, want 3", waits)
+	}
+	if names := directoryNames(t, dir); !slices.Contains(names, "edgewatch-scheduled-20261003T030000Z.db") {
+		t.Fatalf("copies = %v, want the one after the panic", names)
+	}
+	if got := logs.String(); !strings.Contains(got, "synthetic backup defect") || !strings.Contains(got, "goroutine=scheduled-backup ") || strings.Count(got, "scheduled backup failed") != 1 {
+		t.Fatalf("the panic was not logged as a failed backup: %s", got)
+	}
+}
+
+// Health and the console report backups that stopped: when the newest good one
+// is older than two intervals of the schedule. The next good one ends that.
+func TestScheduledBackupsAreOverdueAfterTwoIntervals(t *testing.T) {
+	t.Parallel()
+	a, _, now := backupTestApp(t, 2, nil)
+	taken := *now
+	status := a.runScheduledBackup(context.Background(), a.Config.Backup, BackupStatus{})
+	a.recordBackupStatus(status)
+	for _, test := range []struct {
+		name, schedule, timezone string
+		after                    time.Duration
+		overdue                  bool
+	}{
+		{"one interval", "0 3 * * *", "", 25 * time.Hour, false},
+		{"two intervals", "0 3 * * *", "", 48 * time.Hour, false},
+		{"more than two intervals", "0 3 * * *", "", 48*time.Hour + time.Second, true},
+		{"three weeks", "0 3 * * *", "", 21 * 24 * time.Hour, true},
+		// The backup of Thursday, October 1. The next ones are due on Friday
+		// and on Monday.
+		{"weekend of a weekday schedule", "0 3 * * 1-5", "", 95 * time.Hour, false},
+		{"after the weekend", "0 3 * * 1-5", "", 97 * time.Hour, true},
+		// The backup was at 05:00 in Amsterdam, so the next ones are due at
+		// 04:00 there, 23 and 47 hours later.
+		{"deployment timezone", "0 4 * * *", "Europe/Amsterdam", 46 * time.Hour, false},
+		{"deployment timezone, overdue", "0 4 * * *", "Europe/Amsterdam", 47*time.Hour + time.Second, true},
+		{"unusable schedule", "never", "", 21 * 24 * time.Hour, false},
+	} {
+		a.Config.Backup.Schedule, a.Config.Timezone = test.schedule, test.timezone
+		*now = taken.Add(test.after)
+		got := a.BackupStatus()
+		if got.Overdue != test.overdue || (len(got.Warnings()) == 1) != test.overdue {
+			t.Errorf("%s: overdue = %t, warnings = %v; want %t", test.name, got.Overdue, got.Warnings(), test.overdue)
+		}
+	}
+	a.Config.Backup.Schedule, a.Config.Timezone = "0 3 * * *", ""
+	*now = taken.Add(72 * time.Hour)
+	want := "scheduled backups are overdue: the newest good backup is edgewatch-scheduled-20261001T030000Z.db from 2026-10-01T03:00:00Z, older than two backup intervals; check that the daemon runs at the times in backup.schedule (0 3 * * *)"
+	if warnings := a.BackupStatus().Warnings(); len(warnings) != 1 || warnings[0] != want {
+		t.Fatalf("warnings = %v, want %q", warnings, want)
+	}
+	if raw, err := os.ReadFile(BackupStatusPath(a.Store.Path)); err != nil || strings.Contains(string(raw), "overdue") {
+		t.Fatalf("status file = %s, %v; want no state that depends on the time", raw, err)
+	}
+
+	a.recordBackupStatus(a.runScheduledBackup(context.Background(), a.Config.Backup, status))
+	if got := a.BackupStatus(); got.Overdue || got.Warnings() != nil {
+		t.Fatalf("status after a new backup = %+v, warnings %v", got, got.Warnings())
+	}
+}
+
+// The first planned time is stored, because each start plans the next backup
+// again. Once it has passed, health reports that no backup succeeded.
+func TestScheduledBackupsAreOverdueWithoutAFirstSuccess(t *testing.T) {
+	t.Parallel()
+	first := time.Date(2026, 10, 2, 3, 0, 0, 0, time.UTC)
+	for _, test := range []struct {
+		name     string
+		recorded BackupStatus
+	}{
+		{name: "new directory"},
+		// An earlier release recorded only the next planned time.
+		{name: "upgrade", recorded: BackupStatus{NextRunAt: first}},
+		// The clock was ahead when the first backup was planned.
+		{name: "clock was ahead", recorded: BackupStatus{NextRunAt: first.AddDate(1, 0, 0), FirstRunAt: first.AddDate(1, 0, 0)}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			a, dir, now := backupTestApp(t, 1, nil)
+			test.recorded.Directory = dir
+			a.recordBackupStatus(test.recorded)
+			run := false
+			a.backupWait = func(_ context.Context, next time.Time) bool {
+				if !run {
+					return false
+				}
+				run, *now = false, next
+				return true
+			}
+			// start is a start of the daemon that ends before the next backup.
+			start := func() *BackupStatus {
+				<-a.startBackupWorker(context.Background())
+				return a.BackupStatus()
+			}
+			if status := start(); !status.FirstRunAt.Equal(first) || !status.NextRunAt.Equal(first) || status.Overdue || status.Warnings() != nil {
+				t.Fatalf("status after the first start = %+v", status)
+			}
+			*now = first.Add(5 * time.Hour)
+			status := start()
+			if !status.FirstRunAt.Equal(first) || !status.NextRunAt.Equal(first.Add(24*time.Hour)) || !status.Overdue {
+				t.Fatalf("status after a missed first backup = %+v", status)
+			}
+			want := "scheduled backups are overdue: no scheduled backup has succeeded yet, the first one was planned for 2026-10-02T03:00:00Z; check that the daemon runs at the times in backup.schedule (0 3 * * *)"
+			if warnings := status.Warnings(); len(warnings) != 1 || warnings[0] != want {
+				t.Fatalf("warnings = %v, want %q", warnings, want)
+			}
+			run = true
+			if status := start(); status.LastSuccessAt.IsZero() || status.Overdue || status.Warnings() != nil || !status.FirstRunAt.IsZero() {
+				t.Fatalf("status after the first good backup = %+v", status)
+			}
+			if raw, err := os.ReadFile(BackupStatusPath(a.Store.Path)); err != nil || strings.Contains(string(raw), "first_run_at") {
+				t.Fatalf("status file = %s, %v; want no first planned time after a good backup", raw, err)
+			}
+		})
 	}
 }
 

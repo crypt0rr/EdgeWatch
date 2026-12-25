@@ -22,6 +22,29 @@ describe('ScheduledBackupBanner', () => {
     expect(notice).not.toHaveTextContent('Scheduled backups are failing.')
   })
 
+  it('warns while the newest good backup is overdue, until the next one succeeds', () => {
+    const { container, rerender } = render(<ScheduledBackupBanner backups={{ ...healthy, next_run_at: '2026-10-22T03:00:00Z', overdue: true }} />)
+    const banner = screen.getByRole('status')
+    expect(banner).toHaveTextContent('Scheduled backups are overdue. The newest good backup, edgewatch-scheduled-20261001T030000Z.db, is from')
+    expect(banner).toHaveTextContent('That is more than two backup intervals ago. Check that EdgeWatch runs at the times in backup.schedule (0 3 * * *)')
+    expect(banner).not.toHaveTextContent('failing')
+    rerender(<ScheduledBackupBanner backups={{ ...healthy, last_success_at: '2026-10-22T03:00:00Z', next_run_at: '2026-10-23T03:00:00Z' }} />)
+    expect(container).toBeEmptyDOMElement()
+  })
+
+  it('warns when the first planned backup passed without a success', () => {
+    render(<ScheduledBackupBanner backups={{ directory: '/backups', schedule: '0 3 * * *', keep: 7, first_run_at: '2026-10-02T03:00:00Z', next_run_at: '2026-10-04T03:00:00Z', consecutive_failures: 0, overdue: true }} />)
+    const banner = screen.getByRole('status')
+    expect(banner).toHaveTextContent('Scheduled backups are overdue. No scheduled backup has succeeded yet. The first one was planned for')
+    expect(banner).not.toHaveTextContent('The first attempt is scheduled for')
+  })
+
+  it('reports a failure rather than the overdue backup that follows from it', () => {
+    render(<ScheduledBackupBanner backups={{ ...healthy, consecutive_failures: 4, overdue: true }} />)
+    expect(screen.getByRole('status')).toHaveTextContent('Scheduled backups are failing. The last 4 scheduled backups failed. The newest good backup,')
+    expect(screen.getByRole('status')).not.toHaveTextContent('overdue')
+  })
+
   it('names the failure, its reason, and the newest good backup', () => {
     render(<ScheduledBackupBanner backups={{ ...healthy, consecutive_failures: 1, last_failure_at: '2026-10-02T03:00:00Z', last_error: 'output directory: no space left on device' }} />)
     const banner = screen.getByRole('status')

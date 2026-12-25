@@ -7,10 +7,19 @@ import (
 	"sync"
 )
 
-// sendRecorder is the HTTP transport of one send. It remembers the requests
-// that failed, because a nil error from a provider does not prove delivery:
-// Shoutrrr's Telegram service returns nil after a refused connection and after
-// an error answer that is not Telegram's JSON.
+// statusError is the error of an answer with an HTTP status outside 2xx.
+type statusError struct{ status int }
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("the provider answered with HTTP status %d", e.status)
+}
+
+// sendRecorder follows the requests of one send, through the HTTP clients
+// that it watches. It remembers the requests that failed, because a nil error
+// from a provider does not prove delivery: Shoutrrr's Telegram service returns
+// nil after a refused connection and after an error answer that is not
+// Telegram's JSON. The status of a failed request also names the class of a
+// failure that the provider reports in its own words.
 //
 // A failure stays recorded when a later request succeeds. A Telegram URL with
 // several chats sends one request for each chat, and the alert is not
@@ -19,8 +28,6 @@ import (
 // It also remembers that the provider has accepted the alert, so that a send
 // that times out after that is not repeated.
 type sendRecorder struct {
-	next http.RoundTripper
-
 	mu            sync.Mutex
 	failures      []recordedFailure
 	statusDecides bool
@@ -33,33 +40,58 @@ type recordedFailure struct {
 	err      error
 }
 
-// recordSend puts a recorder in front of the transport of the default HTTP
-// client, which every provider with an unreported failure uses, and limits
-// the answers that the client reads with limitAnswers. Call it after
-// the destination guards, which need the plain transport. Restoring the
-// guards also removes the recorder.
+// recordSend watches the default HTTP client, which every provider with an
+// unreported failure uses. Call it after the destination guards, which need
+// the plain transport. Restoring the guards also removes the recorder.
 func recordSend() *sendRecorder {
-	recorder := &sendRecorder{next: limitAnswers(http.DefaultClient.Transport)}
-	http.DefaultClient.Transport = recorder
-	if check := http.DefaultClient.CheckRedirect; check != nil {
-		http.DefaultClient.CheckRedirect = recorder.redirectCheck(check)
-	}
+	recorder := &sendRecorder{}
+	recorder.watch(http.DefaultClient)
 	return recorder
 }
 
+// watch puts the recorder in front of the transport of client, and limits the
+// answers that the client reads with limitAnswers.
+func (r *sendRecorder) watch(client *http.Client) {
+	client.Transport = &recordedTransport{recorder: r, next: limitAnswers(client.Transport)}
+	if check := client.CheckRedirect; check != nil {
+		client.CheckRedirect = r.redirectCheck(check)
+	}
+}
+
+// watchProviderClient watches the HTTP client that a provider created for
+// itself. recordSend watches the default client. Call it after
+// guardProviderClient, which needs the plain transport.
+func (r *sendRecorder) watchProviderClient(service any) {
+	provider, ok := service.(guardedHTTPClient)
+	if !ok {
+		return
+	}
+	if client := provider.GetHTTPClient(); client != nil && client != http.DefaultClient {
+		r.watch(client)
+	}
+}
+
+// recordedTransport is the transport of an HTTP client that a recorder
+// watches.
+type recordedTransport struct {
+	recorder *sendRecorder
+	next     http.RoundTripper
+}
+
 // RoundTrip implements http.RoundTripper.
-func (r *sendRecorder) RoundTrip(request *http.Request) (*http.Response, error) {
+func (t *recordedTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	r := t.recorder
 	if request.Response != nil {
 		// The client follows the redirect in this answer, so the answer to
 		// this request is the one that counts.
 		r.forget(request.Response)
 	}
-	response, err := r.next.RoundTrip(request)
+	response, err := t.next.RoundTrip(request)
 	switch {
 	case err != nil:
 		r.record(nil, err)
 	case response.StatusCode < 200 || response.StatusCode > 299:
-		r.record(response, fmt.Errorf("the provider answered with HTTP status %d", response.StatusCode))
+		r.record(response, &statusError{status: response.StatusCode})
 	default:
 		r.answered()
 	}
@@ -119,19 +151,18 @@ func (r *sendRecorder) forget(response *http.Response) {
 }
 
 // result returns the outcome of a send: the provider's own error, or the
-// first request that failed when the provider reported none. A provider that
-// did not finish in time after it accepted the alert has delivered it.
+// first request that failed when the provider reported none. It joins that
+// request to the provider's error, because the request says more about the
+// class of the failure. A provider that did not finish in time after it
+// accepted the alert has delivered it.
 func (r *sendRecorder) result(err error) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if errors.Is(err, errProviderTimeout) && r.accepted {
+	switch {
+	case errors.Is(err, errProviderTimeout) && r.accepted:
 		return nil
-	}
-	if err != nil {
+	case len(r.failures) == 0 || errors.Is(err, errProviderTimeout):
 		return err
 	}
-	if len(r.failures) > 0 {
-		return r.failures[0].err
-	}
-	return nil
+	return errors.Join(r.failures[0].err, err)
 }

@@ -22,6 +22,8 @@ export type NotificationDestination = {
   last_failure_at?: string
   last_terminal_at?: string
   last_error_code?: string
+  /** Why the last delivery failed, from a fixed list. */
+  last_error_class?: string
   last_error_fingerprint?: string
 }
 export type NotificationProvider = 'smtp' | 'discord' | 'ntfy'

@@ -168,7 +168,7 @@ func TestSlowAnswerOfAWebhookIsADelivery(t *testing.T) {
 			_ = http.NewResponseController(w).Flush()
 			<-answerEnds
 		})
-		recorder := http.DefaultClient.Transport.(*sendRecorder)
+		recorder := http.DefaultClient.Transport.(*recordedTransport)
 		watcher := &bodyWatcher{next: recorder.next, reading: make(chan struct{})}
 		recorder.next = watcher
 		return watcher.reading, func() { close(answerEnds) }

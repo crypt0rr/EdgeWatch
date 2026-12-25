@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -226,6 +227,129 @@ func TestSendRecorderFollowsEveryRequestOfASend(t *testing.T) {
 				t.Errorf("%s, %s = %v after %d requests, want failed = %t after %d", path, tc.name, err, len(server.requests()), tc.failed, tc.requests)
 			}
 		}
+	}
+}
+
+// useChildInProcess sends as the notification child does, in this process,
+// and reports the outcome as the child's exit status does.
+func useChildInProcess(t *testing.T) {
+	t.Helper()
+	originalIsTestBinary, originalRunner := notificationIsTestBinary, notificationProcessRunner
+	notificationIsTestBinary = func() bool { return false }
+	notificationProcessRunner = func(_ context.Context, rawURL, message string) error {
+		if err := sendFromChild(rawURL, message); err != nil {
+			return childFailure(notificationChildExitCode(err))
+		}
+		return nil
+	}
+	t.Cleanup(func() {
+		notificationIsTestBinary, notificationProcessRunner = originalIsTestBinary, originalRunner
+	})
+}
+
+// storedNotificationText returns everything that the database holds about
+// deliveries, except the encrypted destination.
+func storedNotificationText(t *testing.T, db *store.Store) string {
+	t.Helper()
+	var text strings.Builder
+	for _, query := range []string{
+		`SELECT COALESCE(group_concat(last_error||' '||CAST(payload_json AS TEXT)),'') FROM outbox`,
+		`SELECT COALESCE(group_concat(last_error_code||' '||last_error_fingerprint),'') FROM notification_delivery_health`,
+		`SELECT COALESCE(group_concat(CAST(payload_json AS TEXT)),'') FROM events`,
+		`SELECT COALESCE(group_concat(detail),'') FROM security_audit`,
+	} {
+		var value string
+		if err := db.DB.QueryRow(query).Scan(&value); err != nil {
+			t.Fatal(err)
+		}
+		text.WriteString(value + "\n")
+	}
+	return text.String()
+}
+
+// The health of a destination and its test name the class of a failure, and
+// neither they, the error that the daemon logs, nor the database hold
+// anything of the provider's answer or the URL.
+func TestDestinationShowsTheClassOfAFailure(t *testing.T) {
+	server := newProviderServer(t)
+	useChildInProcess(t)
+	ctx := context.Background()
+	const answer = "answer-of-the-provider"
+	for _, rawURL := range []string{"generic://%s/private-path", "ntfy://%s/private-path"} {
+		seen := map[string]string{}
+		for _, tc := range []struct {
+			name, host string
+			status     int
+			class      string
+		}{
+			{"wrong password", "target.example", http.StatusUnauthorized, store.DeliveryClassCredentials},
+			{"bad request", "target.example", http.StatusBadRequest, store.DeliveryClassRejected},
+			{"rate limit", "target.example", http.StatusTooManyRequests, store.DeliveryClassRateLimited},
+			{"server error", "target.example", http.StatusServiceUnavailable, store.DeliveryClassServerError},
+			{"unknown address", "target.example", http.StatusNotFound, store.DeliveryClassNotFound},
+			{"refused connection", "target.example", 0, store.DeliveryClassConnect},
+			{"untrusted certificate", "other.example", http.StatusOK, store.DeliveryClassTLS},
+		} {
+			name := rawURL + ", " + tc.name
+			server.set(tc.status == 0, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, `{"error":"`+answer+`"}`)
+			})
+			notifier, db, created := queuedManagedDelivery(t, fmt.Sprintf(rawURL, tc.host))
+			drainErr := notifier.Drain(ctx)
+			testErr := defaultNotifier(notifier).TestDestination(ctx, created.ID)
+			var failure *store.DeliveryFailure
+			if !errors.As(testErr, &failure) || !errors.Is(testErr, store.ErrDeliveryProvider) || failure.Class != tc.class {
+				t.Errorf("%s: test = %v, want class %q", name, testErr, tc.class)
+			}
+			view, err := defaultNotifier(notifier).Destination(ctx, created.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if view.LastErrorClass != tc.class || view.LastErrorCode != "delivery_failed" || view.LastFailureAt == "" {
+				t.Errorf("%s: destination = %+v, want class %q", name, view, tc.class)
+			}
+			if other, ok := seen[view.LastErrorClass]; ok {
+				t.Errorf("%s has the same class as %s", name, other)
+			}
+			seen[view.LastErrorClass] = name
+			shown := fmt.Sprintf("%v\n%v\n%+v\n%s", drainErr, testErr, view, storedNotificationText(t, db))
+			for _, private := range []string{answer, "private-path", tc.host, fmt.Sprint(" ", tc.status, " "), http.StatusText(tc.status)} {
+				if private != "" && strings.Contains(shown, private) {
+					t.Errorf("%s: %q is in %s", name, private, shown)
+				}
+			}
+		}
+	}
+}
+
+// Every client that a provider uses names the class of an answer, and so does
+// a policy's own failure.
+func TestFailureClassNamesTheAnswer(t *testing.T) {
+	server := newProviderServer(t)
+	for path, send := range childSends(t) {
+		for _, provider := range []string{"generic", "gotify", "matrix", "ntfy", "telegram"} {
+			for status, want := range map[int]string{
+				http.StatusUnauthorized: store.DeliveryClassCredentials, http.StatusForbidden: store.DeliveryClassCredentials,
+				http.StatusNotFound: store.DeliveryClassNotFound, http.StatusGone: store.DeliveryClassNotFound,
+				http.StatusBadRequest: store.DeliveryClassRejected, http.StatusRequestEntityTooLarge: store.DeliveryClassRejected,
+				http.StatusTooManyRequests:     store.DeliveryClassRateLimited,
+				http.StatusInternalServerError: store.DeliveryClassServerError, http.StatusBadGateway: store.DeliveryClassServerError,
+				http.StatusNotModified: store.DeliveryClassRedirect,
+			} {
+				// The text of an answer does not decide the class.
+				server.set(false, answerWith(status, `{"error":"x509: certificate, dial tcp"}`))
+				if err := send(providerURL(server, path, provider)); err == nil || failureClass(err) != want {
+					t.Errorf("%s: %s with status %d = %v, want class %q", path, provider, status, err, want)
+				}
+			}
+		}
+	}
+	if got := statusClass(600); got != store.DeliveryClassProvider {
+		t.Errorf("an unknown status has class %q", got)
+	}
+	if got := failureClass(fmt.Errorf("lookup: %w", destinationDNSFailure())); got != store.DeliveryClassDNS {
+		t.Errorf("a name that the policy could not check has class %q", got)
 	}
 }
 

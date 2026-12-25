@@ -29,8 +29,8 @@ func TestDeliveryErrorCodesCoverEverySentinel(t *testing.T) {
 			t.Errorf("deliveryErrorCode(%v) = %q, which deliveryErrorCodes does not list", err, code)
 		}
 		fingerprint := deliveryErrorFingerprint(&DeliveryFailure{Err: err, Class: DeliveryClassConnect})
-		if currentErrorFingerprint(fingerprint) != fingerprint {
-			t.Errorf("the fingerprint of %v is filtered out", err)
+		if current, class := currentErrorFingerprint(fingerprint); current != fingerprint || class != DeliveryClassConnect {
+			t.Errorf("the fingerprint of %v is filtered out, or has class %q", err, class)
 		}
 	}
 	if deliveryErrorFingerprint(nil) != "" || deliveryErrorClass(errors.New("other")) != "" {
@@ -83,9 +83,36 @@ func TestDeliveryErrorFingerprintNamesTheKindOfFailure(t *testing.T) {
 	if got := health["deployment-legacy"]; got.LastErrorFingerprint != "" || got.LastErrorCode != "delivery_failed" {
 		t.Fatalf("legacy health = %+v, want its URL-derived fingerprint left out", got)
 	}
+	if one, three, legacy := health["deployment-one"].LastErrorClass, health["deployment-three"].LastErrorClass, health["deployment-legacy"].LastErrorClass; one != DeliveryClassDNS || three != DeliveryClassTLS || legacy != "" {
+		t.Fatalf("classes = %q, %q, and %q for the legacy fingerprint", one, three, legacy)
+	}
 	var message string
 	if err := s.DB.QueryRowContext(ctx, `SELECT COALESCE(json_extract(CAST(payload_json AS TEXT),'$.message'),'') FROM events WHERE type='notification-delivery-terminal'`).Scan(&message); err == nil && strings.Contains(message, hex.EncodeToString(urlDigest[:])[:8]) {
 		t.Fatalf("a terminal event names a digest of the URL: %s", message)
+	}
+}
+
+// The class of a failure is read from its fingerprint, so a failure that
+// v0.47.0 recorded has its class after an upgrade, without a new column.
+func TestFailureClassOfAnEarlierReleaseIsRead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openTestStore(t)
+	stamp := time.Now().UTC().Format(time.RFC3339Nano)
+	want := map[string]string{"dns": "7d9b050e2d84ed26", "connect": "1050c5ea0e2e97bf", "tls": "77a2173b7818d2b5", "provider": "36b3e88a25686400"}
+	for class, fingerprint := range want {
+		if _, err := s.DB.ExecContext(ctx, `INSERT INTO notification_delivery_health(destination_identity,last_failure_at,last_error_code,last_error_fingerprint,updated_at) VALUES(?,?,'delivery_failed',?,?)`, class, stamp, fingerprint, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	health, err := defaultTenant(s).ListDeliveryHealth(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for class, fingerprint := range want {
+		if got := health[class]; got.LastErrorClass != class || got.LastErrorFingerprint != fingerprint {
+			t.Errorf("health = %+v, want class %q", got, class)
+		}
 	}
 }
 

@@ -57,19 +57,6 @@ type limitedAnswer struct {
 	io.Closer
 }
 
-// limitProviderClient limits the answers to the HTTP client that a provider
-// created for itself. The default client has the limit from recordSend. Call
-// it after guardProviderClient, which needs the plain transport.
-func limitProviderClient(service any) {
-	provider, ok := service.(guardedHTTPClient)
-	if !ok {
-		return
-	}
-	if client := provider.GetHTTPClient(); client != nil && client != http.DefaultClient {
-		client.Transport = limitAnswers(client.Transport)
-	}
-}
-
 // limitedConn is a connection that fails after its server has sent more than
 // maxProviderAnswer bytes. One goroutine reads from it.
 type limitedConn struct {

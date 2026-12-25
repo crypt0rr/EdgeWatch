@@ -355,7 +355,10 @@ names no host, or its host resolves to an address that
 `scanner.target_exclusions` or the loopback, link-local, or interface-local
 multicast rules refuse, also in its NAT64 form. A DNS failure is refused before sending but remains
 retryable; it does not receive `destination_excluded`. `provider_timeout`
-means the provider did not answer within 15 seconds. See
+means the provider did not answer within 15 seconds. The last failure of a
+destination and a failed destination test name the cause, such as refused
+credentials or a rate limit; [Why a delivery
+failed](/user-guide/notifications/#why-a-delivery-failed) explains each. See
 [Notifications](/user-guide/notifications/) for retries, proxy behavior,
 terminal failures, destination addresses, and legacy-import warnings.
 

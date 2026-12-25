@@ -31,11 +31,13 @@ edit it and enter all fields for its new provider configuration; leaving the
 Advanced URL blank keeps its existing credentials. Replacing credentials
 discards alerts queued for the old credentials unless you choose to keep them;
 see [Changing destinations](#changing-destinations). A successful test means
-the provider accepted the test send; check the recipient to confirm the
-message arrived. A test that the provider does not answer within 15 seconds
-reports that the destination did not answer in time: nothing was saved, and
-the message may still arrive. Destinations added after existing job routing
-is frozen remain opt-in. Select a destination in each job that should use it.
+the provider accepted the test send; check the recipient to confirm the message
+arrived. A test that fails says why, as far as EdgeWatch knows; see [Why a
+delivery failed](#why-a-delivery-failed). A test that the provider does not
+answer within 15 seconds reports that the destination did not answer in time:
+nothing was saved, and the message may still arrive. Destinations added after
+existing job routing is frozen remain opt-in. Select a destination in each job
+that should use it.
 
 ## Destination addresses
 
@@ -331,11 +333,12 @@ Alerts to one destination start in the order in which they were queued.
 EdgeWatch remembers the turns until the daemon stops.
 
 A send fails when one of its requests fails: a connection that could not be
-made, or a final answer with an HTTP status outside 2xx. A Telegram
-destination with several chats sends one request for each chat, in order.
-While Telegram refuses one of them, for example because the bot was removed
-from it, the chats before it can receive the alert again with every retry, and
-the chats after it may not receive it. To avoid this, use a separate
+made, or a final answer with an HTTP status outside 2xx.
+
+A Telegram destination with several chats sends one request for each chat, in
+order. While Telegram refuses one of them, for example because the bot was
+removed from it, the chats before it can receive the alert again with every
+retry, and the chats after it may not receive it. To avoid this, use a separate
 destination for each chat.
 
 EdgeWatch reads at most 1 MiB of a provider's answer, after decompression, and
@@ -361,13 +364,9 @@ accepts an alert without answering in time can also receive it twice.
 
 Terminal failures are visible in the console without exposing provider errors
 or destination secrets. Each destination shows its pending and retrying
-alerts, terminal failures, and last success or failure with its error code on
-its unit's **Notifications** page, or on the platform console for
-platform-owned destinations. The API also returns an error fingerprint that
-identifies the kind of the last failure, such as a name that did not resolve,
-a refused connection, a certificate that is not trusted, or a provider that
-did not answer in time. It is the same for every destination that fails the
-same way and is derived from nothing that identifies the destination.
+alerts, terminal failures, and last success or failure on its unit's
+**Notifications** page, or on the platform console for platform-owned
+destinations.
 
 ### Long alerts
 
@@ -390,6 +389,30 @@ EdgeWatch does not shorten alerts for other destinations, and their own limits
 apply. An alert with more than 64 KiB of detail, which is several hundred
 changes, lists no changes at any destination: its headline gives the total and
 says `(details truncated)`.
+
+### Why a delivery failed
+
+The last failure of a destination names its cause, from a fixed list. A failed
+destination test names it too. EdgeWatch derives it from the kind of the error
+or the status code only, and never shows or stores the provider's answer.
+
+| Last failure | `last_error_class` | Meaning | What to do |
+| --- | --- | --- | --- |
+| Server name did not resolve | `dns` | The name of the server has no address, or the lookup failed. | Check the server name and the DNS of the host. |
+| No connection to the server | `connect` | The server refused the connection or could not be reached. | Check the address, the port, and the firewall. |
+| Certificate or TLS connection not accepted | `tls` | The certificate is not trusted, does not match the name, or the TLS connection failed. | Renew the certificate, or trust its authority. |
+| No answer in time | `timeout` | The provider did not answer within 15 seconds. The message may have arrived. | Wait. Check the provider when it happens again. |
+| Credentials or access refused | `credentials` | HTTP status 401 or 403, or a mail server that refused the login. | Replace the credentials of the destination, or allow it to send. |
+| Address not known to the provider | `not_found` | HTTP status 404 or 410, for example a deleted webhook. | Create a new webhook, or correct the URL. |
+| Message refused | `rejected` | Another HTTP status from 400, or a mail server that refused the sender, the recipients, or the message. | Check the settings of the destination and the log of the provider. |
+| No more messages accepted for now | `rate_limited` | HTTP status 429. | Wait. EdgeWatch tries again. |
+| Problem at the provider | `server_error` | An HTTP status from 500, or a mail server that refused the message only for now. | Wait. EdgeWatch tries again. |
+| Redirected without the message | `redirect` | The provider answered with a redirect that EdgeWatch cannot follow. | Enter the final address in the destination. |
+| An error code, such as `delivery_failed` | `provider`, or none | Any other failure, such as an answer that says in its text only that it is an error. | Check the log of the provider. |
+
+The API also returns an error fingerprint that identifies the kind of the last
+failure. It is the same for every destination that fails the same way and is
+derived from nothing that identifies the destination.
 
 ### Failed alerts
 

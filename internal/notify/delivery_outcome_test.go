@@ -94,6 +94,12 @@ func TestNotificationChildExitStatusReportsFailureClass(t *testing.T) {
 		{childExitConnect, store.ErrDeliveryProvider, store.DeliveryClassConnect},
 		{childExitTLS, store.ErrDeliveryProvider, store.DeliveryClassTLS},
 		{childExitTimeout, ErrNotificationProviderTimeout, store.DeliveryClassTimeout},
+		{childExitCredentials, store.ErrDeliveryProvider, store.DeliveryClassCredentials},
+		{childExitNotFound, store.ErrDeliveryProvider, store.DeliveryClassNotFound},
+		{childExitRejected, store.ErrDeliveryProvider, store.DeliveryClassRejected},
+		{childExitRateLimited, store.ErrDeliveryProvider, store.DeliveryClassRateLimited},
+		{childExitServerError, store.ErrDeliveryProvider, store.DeliveryClassServerError},
+		{childExitRedirect, store.ErrDeliveryProvider, store.DeliveryClassRedirect},
 		{1, store.ErrDeliveryProvider, store.DeliveryClassProvider},
 		{2, store.ErrDeliveryProvider, store.DeliveryClassProvider},
 	} {
@@ -106,6 +112,25 @@ func TestNotificationChildExitStatusReportsFailureClass(t *testing.T) {
 		if tc.status == childExitTimeout && !errors.Is(err, ErrNotificationSendIndeterminate) {
 			t.Errorf("exit %d: a provider timeout must stay indeterminate: %v", tc.status, err)
 		}
+	}
+}
+
+// Every class except the general one has its own exit status.
+func TestEveryFailureClassHasAnExitStatus(t *testing.T) {
+	t.Parallel()
+	statuses := map[int]string{0: "success", 1: "general failure", 2: "crash", childExitExcluded: "excluded"}
+	for _, class := range store.DeliveryFailureClasses() {
+		code, ok := childExitCodes[class]
+		if class == store.DeliveryClassProvider {
+			if ok {
+				t.Errorf("the general class has the exit status %d", code)
+			}
+			continue
+		}
+		if other, used := statuses[code]; !ok || used {
+			t.Errorf("class %q has the exit status %d of %q", class, code, other)
+		}
+		statuses[code] = class
 	}
 }
 

@@ -488,7 +488,12 @@ func (s *Server) getPublicDashboard(w http.ResponseWriter, r *http.Request, ts *
 // savePublicDashboard saves the public page of the session's tenant. A
 // selection is checked through that tenant's public scope, the reads its
 // public page renders with, so only a host of the tenant's own jobs can be
-// published.
+// published. A selection that the page already holds stays valid when its
+// scans are gone: retention removes them while the selection remains, and a
+// refused selection would also refuse switching the page off or removing
+// another host. The public page shows no such host, and the save applies only
+// to the revision that was read, so a selection removed in the meantime
+// cannot come back.
 func (s *Server) savePublicDashboard(w http.ResponseWriter, r *http.Request, session store.Session, ts *store.TenantStore) {
 	dashboard, err := ts.GetPublicDashboard(r.Context())
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -543,10 +548,21 @@ func (s *Server) savePublicDashboard(w http.ResponseWriter, r *http.Request, ses
 		writeError(w, http.StatusInternalServerError, "store", "published hosts could not be checked", nil)
 		return
 	}
+	saved := make(map[string]struct{}, len(dashboard.Hosts))
+	for _, host := range dashboard.Hosts {
+		saved[publicSelectionKey(host.JobID, host.Address)] = struct{}{}
+	}
 	hosts := make([]store.PublicDashboardHost, 0, len(selections))
 	for _, selection := range selections {
 		key := publicSelectionKey(selection.JobID, selection.Address)
-		if _, ok := published[key]; !ok {
+		_, scanned := published[key]
+		if _, alreadySaved := saved[key]; !scanned && !alreadySaved {
+			// A draft based on an older revision may hold a selection that
+			// another administrator removed; the conflict explains that better.
+			if !expectedUpdatedAt.Equal(dashboard.UpdatedAt) {
+				writeError(w, http.StatusConflict, "conflict", "public status was changed by another administrator; reload before saving", nil)
+				return
+			}
 			writeError(w, http.StatusBadRequest, "validation_failed", fmt.Sprintf("host %s is not present in a successful scan for this job", selection.Address), map[string]string{"hosts": "each published host must belong to a successful scan"})
 			return
 		}

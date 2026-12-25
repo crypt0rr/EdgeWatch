@@ -4,7 +4,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { APIError, getPublicDashboard, getPublicDashboardConfig, listHosts, savePublicDashboardConfig } from '../api'
+import { APIError, getPublicDashboard, getPublicDashboardConfig, listHosts, listJobs, savePublicDashboardConfig } from '../api'
 import type { PublicDashboard, PublicDashboardConfig } from '../api'
 import type { GlobalHostsResponse } from '../types'
 import { limitUnicode, PublicDashboard as PublicDashboardView, PublicDashboardAdmin } from './PublicDashboard'
@@ -21,6 +21,7 @@ vi.mock('../api', () => ({
   getPublicDashboard: vi.fn(),
   getPublicDashboardConfig: vi.fn(),
   listHosts: vi.fn(),
+  listJobs: vi.fn(),
   savePublicDashboardConfig: vi.fn(),
 }))
 
@@ -64,6 +65,15 @@ const pickerResponse: GlobalHostsResponse = {
   pagination: { limit: 100, offset: 0, total: 4, has_more: false, next_offset: null },
 }
 
+const jobList = {
+  jobs: [
+    { id: 'job-1', archived: false, job: { name: 'production' } },
+    { id: 'job-2', archived: true, job: { name: 'retired' } },
+    { id: 'job-3', archived: true, job: { name: 'older retired' } },
+    { id: 'job-4', archived: false, job: { name: 'earlier scan' } },
+  ],
+} as Awaited<ReturnType<typeof listJobs>>
+
 describe('public dashboard pages', () => {
   let root: Root
   let container: HTMLDivElement
@@ -77,6 +87,7 @@ describe('public dashboard pages', () => {
     vi.mocked(getPublicDashboard).mockResolvedValue(dashboard)
     vi.mocked(getPublicDashboardConfig).mockResolvedValue(publicConfig)
     vi.mocked(listHosts).mockResolvedValue(pickerResponse)
+    vi.mocked(listJobs).mockResolvedValue(jobList)
     vi.mocked(savePublicDashboardConfig).mockResolvedValue({ ...publicConfig, enabled: true })
   })
 
@@ -248,6 +259,82 @@ describe('public dashboard pages', () => {
       updated_at: publicConfig.updated_at,
     }))
     expect(container.textContent).toContain('Public view saved.')
+  })
+
+  const selectedList = () => container.querySelector('.public-selected-hosts') as HTMLDetailsElement
+  const removeButton = (name: string) => Array.from(selectedList().querySelectorAll('button')).find(button => button.getAttribute('aria-label') === name) as HTMLButtonElement
+  async function savePublicView() {
+    const saveButton = Array.from(container.querySelectorAll('button')).find(button => button.textContent?.includes('Save public view')) as HTMLButtonElement
+    await act(async () => {
+      saveButton.click()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+  }
+
+  it('lists a selection that the inventory shows for another job and removes it', async () => {
+    // Both jobs scan the address; the inventory shows only the latest one.
+    vi.mocked(getPublicDashboardConfig).mockResolvedValue({
+      ...publicConfig,
+      hosts: [
+        { job_id: 'job-4', address: '198.51.100.10' },
+        { job_id: 'job-2', address: '198.51.100.11' },
+        { job_id: 'job-gone', address: '198.51.100.99' },
+      ],
+    })
+    await renderPage(<PublicDashboardAdmin />)
+    await vi.waitFor(() => expect(removeButton('Remove 198.51.100.10 of earlier scan')).toBeTruthy(), { timeout: 1000 })
+    expect(selectedList().open).toBe(true)
+    expect(selectedList().querySelector('summary')?.textContent).toBe('Selected for publication (3)')
+    const rows = Array.from(selectedList().querySelectorAll('li'))
+    expect(rows.map(row => row.textContent?.includes('Archived'))).toEqual([false, true, false])
+    // A job that the list does not hold is named by its ID.
+    expect(rows[2].textContent).toContain('job job-gone')
+
+    const inventoryRow = await vi.waitFor(() => {
+      const input = document.getElementById('public-host-job-1-198.51.100.10-0') as HTMLInputElement
+      expect(input).toBeTruthy()
+      return input
+    }, { timeout: 1000 })
+    expect(inventoryRow.checked).toBe(false)
+    expect(inventoryRow.closest('label')?.textContent).toContain('already selected for earlier scan')
+    expect(document.getElementById('public-host-job-2-198.51.100.11-0')?.closest('label')?.textContent).not.toContain('already selected')
+
+    // The focus continues on the row that takes the removed one's place.
+    act(() => removeButton('Remove 198.51.100.10 of earlier scan').click())
+    expect(removeButton('Remove 198.51.100.11 of retired')).toHaveFocus()
+    expect(inventoryRow.closest('label')?.textContent).not.toContain('already selected')
+    act(() => removeButton('Remove 198.51.100.99 of job job-gone').click())
+    expect(removeButton('Remove 198.51.100.11 of retired')).toHaveFocus()
+    await savePublicView()
+    expect(savePublicDashboardConfig).toHaveBeenCalledWith(expect.objectContaining({ hosts: [{ job_id: 'job-2', address: '198.51.100.11' }] }))
+  })
+
+  it('moves the focus to the summary after the last selection is removed', async () => {
+    vi.mocked(getPublicDashboardConfig).mockResolvedValue({ ...publicConfig, hosts: [{ job_id: 'job-1', address: '198.51.100.10' }] })
+    await renderPage(<PublicDashboardAdmin />)
+    await vi.waitFor(() => expect(removeButton('Remove 198.51.100.10 of production')).toBeTruthy(), { timeout: 1000 })
+    act(() => removeButton('Remove 198.51.100.10 of production').click())
+    expect(selectedList().querySelector('summary')).toHaveFocus()
+    expect(selectedList().textContent).toContain('No hosts are selected.')
+  })
+
+  it('starts with a long list of selections folded', async () => {
+    const hosts = Array.from({ length: 21 }, (_, index) => ({ job_id: 'job-1', address: `192.0.2.${index + 1}` }))
+    vi.mocked(getPublicDashboardConfig).mockResolvedValue({ ...publicConfig, hosts })
+    await renderPage(<PublicDashboardAdmin />)
+    expect(selectedList().open).toBe(false)
+    expect(selectedList().querySelector('summary')?.textContent).toBe('Selected for publication (21)')
+    expect(selectedList().querySelectorAll('li')).toHaveLength(21)
+  })
+
+  it('names a selected job by its ID while the job list is unavailable', async () => {
+    vi.mocked(listJobs).mockRejectedValue(new Error('jobs unavailable'))
+    vi.mocked(getPublicDashboardConfig).mockResolvedValue({ ...publicConfig, hosts: [{ job_id: 'job-1', address: '198.51.100.10' }] })
+    await renderPage(<PublicDashboardAdmin />)
+    act(() => removeButton('Remove 198.51.100.10 of job job-1').click())
+    await savePublicView()
+    expect(savePublicDashboardConfig).toHaveBeenCalledWith(expect.objectContaining({ hosts: [] }))
   })
 
   it('searches by address and job, resets pagination, and keeps off-page draft selections', async () => {
@@ -432,7 +519,7 @@ describe('public dashboard pages', () => {
     act(() => reviewLatest.click())
     expect(container.querySelector('.public-status-current-settings')?.textContent).toContain('Enabled')
     expect(container.querySelector('.public-status-current-settings')?.textContent).toContain('Changed elsewhere')
-    expect(container.querySelector('.public-status-current-settings')?.textContent).toContain('198.51.100.11 · job job-2')
+    expect(container.querySelector('.public-status-current-settings')?.textContent).toContain('198.51.100.11 · retired')
 
     // Saving the draft still carries the token it was loaded with, so the
     // server can refuse it instead of silently undoing the other save.

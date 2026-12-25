@@ -89,10 +89,19 @@ first results page. Clearing a search returns keyboard focus to the search
 field, and its result count remains available to screen readers while results
 load. Searching and paging only filter the rows shown: they do not check hosts
 or save settings, and selections remain in your draft even while their rows
-are off page or outside the current search. Only checked hosts are included
-when you choose **Save public view**. Archived hosts remain grouped under
+are off page or outside the current search. Archived hosts remain grouped under
 archived jobs and can only stay selected if they were already selected; legacy
 hosts remain read-only.
+
+**Selected for publication** lists every host in your draft with its job, and
+**Save public view** publishes exactly this list. Use **Remove** there to stop
+publishing a host. The search results show an address once, with the job that
+scanned it last, so a host that you published for another job is not checked in
+them; its row says for which job the address is already selected. A selection
+whose scans have expired has no row in the search results either: it stays
+selected and does not block a save, the public page leaves it out, and it
+returns to the page when the job scans the address again. A host that is not
+selected yet needs a retained successful scan before you can publish it.
 
 Each business unit publishes its own page; see
 [Business units](/administration/business-units/).

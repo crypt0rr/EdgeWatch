@@ -34,7 +34,8 @@ export function MonitorSetup() {
   const client = useQueryClient()
   const session = useQuery({ queryKey: ['session'], queryFn: getSession })
   const destinations = useQuery({ queryKey: ['notifications'], queryFn: listNotificationDestinations, staleTime: 30_000 })
-  const profiles = useQuery({ queryKey: ['scanner-profiles'], queryFn: () => listScannerProfiles(false), staleTime: 60_000 })
+  // The same query as the full editor, so that both modes share one list.
+  const profiles = useQuery({ queryKey: ['scanner-profiles', true], queryFn: () => listScannerProfiles(true), staleTime: 60_000 })
   const capabilities = useQuery({ queryKey: ['scanner-capabilities'], queryFn: scannerCapabilities, staleTime: 5 * 60_000, retry: false })
   const [step, setStep] = useState<SetupStep>('targets')
   const [fieldError, setFieldError] = useState('')

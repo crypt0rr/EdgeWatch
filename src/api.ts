@@ -329,6 +329,8 @@ export const redeliverTerminalDeliveries = (id: string, deliveryIDs?: number[]) 
 export type NumericBound = { min: number; max: number }
 export type ScannerProfileDefinition = { engine: string; naabu: NaabuOptions; naabu_args?: string[]; nmap_args?: string[]; enrichment_args?: string[]; nse_profile?: string; nse_args?: Record<string, string>; operator_adjustable?: string[]; operator_bounds?: Record<string, NumericBound>; description?: string }
 export type ScannerProfile = { id: string; name: string; description?: string; built_in: boolean; archived: boolean; revision: number; created_by?: string; updated_by?: string; created_at?: string; updated_at?: string; definition: ScannerProfileDefinition }
+/** One stored revision of a profile. A job uses the definition of the revision it pins. */
+export type ScannerProfileRevision = { profile_id: string; revision: number; created_by?: string; created_at?: string; definition: ScannerProfileDefinition }
 export type InvalidScannerProfile = { id: string; name?: string; archived: boolean; error: string }
 export type ScannerProfilePayload = { name: string; description?: string; engine: string; naabu?: NaabuOptions; naabu_args?: string[]; nmap_args?: string[]; enrichment_args?: string[]; nse_profile?: string; nse_args?: Record<string, string>; operator_adjustable?: string[]; operator_bounds?: Record<string, NumericBound>; password?: string; revision?: number }
 /** max_job_hosts is the deployment's scanner.max_job_hosts: the most addresses one job may scan. Older daemons omit it. */
@@ -336,6 +338,7 @@ export type ScannerCapabilities = { engines: string[]; nmap: { path: string; ver
 export const scannerCapabilities = () => api<ScannerCapabilities>('/scanner/capabilities')
 export const listScannerProfiles = (includeArchived = false) => api<{ profiles: ScannerProfile[]; invalid_profiles?: InvalidScannerProfile[] }>(`/scanner-profiles?include_archived=${includeArchived}`)
 export const getScannerProfile = (id: string) => api<ScannerProfile>(`/scanner-profiles/${encodeURIComponent(id)}`)
+export const listScannerProfileRevisions = (id: string) => api<{ revisions: ScannerProfileRevision[] }>(`/scanner-profiles/${encodeURIComponent(id)}/revisions`)
 export const createScannerProfile = (value: ScannerProfilePayload) => api<ScannerProfile>('/scanner-profiles', { method: 'POST', body: JSON.stringify(value) })
 export const updateScannerProfile = (id: string, value: ScannerProfilePayload, revision: number) => api<ScannerProfile>(`/scanner-profiles/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ ...value, revision }) })
 export const archiveScannerProfile = (id: string, revision: number, password: string) => api<void>(`/scanner-profiles/${encodeURIComponent(id)}`, { method: 'DELETE', body: JSON.stringify({ revision, password }) })

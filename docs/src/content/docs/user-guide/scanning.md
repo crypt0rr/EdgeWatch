@@ -224,10 +224,15 @@ silently change the profile revision of existing jobs. A resumable cycle uses
 the arguments with which it started; updated settings apply to a new cycle.
 
 A Naabu profile decides which discovery settings a job may tune and within
-which range. The job editor enables only those fields, shows each range, and
-keeps every field disabled until the profiles have loaded. The built-in Naabu
-profile fixes every discovery setting; an administrator can create a profile
-that allows tuning on the **Scanner profiles** page.
+which range. The profile revision that the job is pinned to decides this, also
+when the profile has a newer revision. The job editor enables only those
+fields, shows each range, and keeps every field disabled until that revision
+has loaded. To tune a field that only a newer revision allows, select **Apply
+latest profile** first. When you archive a profile, the jobs that use it keep
+it, and the job editor shows it as archived.
+
+The built-in Naabu profile fixes every discovery setting; an administrator can
+create a profile that allows tuning on the **Scanner profiles** page.
 
 ## NSE scripts
 

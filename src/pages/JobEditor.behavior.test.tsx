@@ -6,14 +6,14 @@ import { BrowserRouter, Link, Route, Routes, useLocation } from 'react-router-do
 import { QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installPopStateGuardDispatcher } from '../hooks/useDraftNavigation'
-import { APIError, BUILTIN_NAABU_PROFILE_ID, createJob, getJob, getSession, listNotificationDestinations, listScannerProfiles, scannerCapabilities, scheduleSuggestion, updateJob } from '../api'
+import { APIError, BUILTIN_NAABU_PROFILE_ID, createJob, getJob, getSession, listNotificationDestinations, listScannerProfileRevisions, listScannerProfiles, scannerCapabilities, scheduleSuggestion, updateJob } from '../api'
 import { createTestClient, renderWithProviders, defaultUnitScope } from '../test/test-utils'
 import { setDisplayTimeZone } from '../format'
 import { JobEditor } from './JobEditor'
 
 vi.mock('../api', async () => {
   const actual = await vi.importActual<typeof import('../api')>('../api')
-  return { ...actual, createJob: vi.fn(), getJob: vi.fn(), getSession: vi.fn(), listNotificationDestinations: vi.fn(), listScannerProfiles: vi.fn(), scannerCapabilities: vi.fn(), scheduleSuggestion: vi.fn(), updateJob: vi.fn() }
+  return { ...actual, createJob: vi.fn(), getJob: vi.fn(), getSession: vi.fn(), listNotificationDestinations: vi.fn(), listScannerProfileRevisions: vi.fn(), listScannerProfiles: vi.fn(), scannerCapabilities: vi.fn(), scheduleSuggestion: vi.fn(), updateJob: vi.fn() }
 })
 
 const destinationResponse = {
@@ -35,6 +35,7 @@ describe('job editor workflow coverage', () => {
   beforeEach(() => {
     vi.mocked(listNotificationDestinations).mockResolvedValue(destinationResponse as never)
     vi.mocked(listScannerProfiles).mockResolvedValue({ profiles: [profile] } as never)
+    vi.mocked(listScannerProfileRevisions).mockResolvedValue({ revisions: [{ profile_id: profile.id, revision: 1, definition: profile.definition }] })
     vi.mocked(scannerCapabilities).mockResolvedValue(capabilities as never)
     vi.mocked(createJob).mockResolvedValue({} as never)
     vi.mocked(updateJob).mockResolvedValue({} as never)
@@ -137,7 +138,7 @@ describe('job editor workflow coverage', () => {
     vi.mocked(listScannerProfiles).mockRejectedValue(new Error('profile service unavailable'))
     const { client } = renderWithProviders(<JobEditor />, { route: ['/jobs/new'] })
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Create a monitoring job' })).toBeInTheDocument())
-    await waitFor(() => expect(client.getQueryState(['scanner-profiles'])?.status).toBe('error'))
+    await waitFor(() => expect(client.getQueryState(['scanner-profiles', true])?.status).toBe('error'))
 
     fireEvent.change(screen.getByLabelText(/^TCP engine/), { target: { value: 'nmap' } })
     fireEvent.change(screen.getByLabelText(/^TCP engine/), { target: { value: 'naabu_nmap' } })
@@ -341,6 +342,92 @@ describe('job editor workflow coverage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
     await waitFor(() => expect(updateJob).toHaveBeenCalled())
     expect(vi.mocked(updateJob).mock.calls[0][2].tcp).toMatchObject({ profile_id: BUILTIN_NAABU_PROFILE_ID, profile_revision: 2, naabu: { rate: 2500 } })
+  })
+
+  describe('with a job pinned to another revision than the current one', () => {
+    const fixed = profile.definition
+    const adjustable = { ...profile.definition, naabu: { ...profile.definition.naabu, rate: 900 }, operator_adjustable: ['rate'], operator_bounds: { rate: { min: 100, max: 2000 } } }
+
+    function openPinnedJob(pinned: typeof fixed, current: typeof fixed, archived = false) {
+      vi.mocked(getJob).mockResolvedValue({ ...approvedJob, job: { ...approvedJob.job, tcp: {
+        ports: '1-65535', mode: 'connect', service_detection: false, engine: 'naabu_nmap',
+        profile_id: 'profile-tuned', profile_revision: 1, profile_update_available: true, profile_latest_revision: 2,
+        naabu: { ...fixed.naabu },
+      } } } as never)
+      vi.mocked(listScannerProfiles).mockImplementation(async includeArchived => ({ profiles: [
+        { ...profile, id: BUILTIN_NAABU_PROFILE_ID },
+        ...(archived && !includeArchived ? [] : [{ ...profile, id: 'profile-tuned', name: 'Branch offices', built_in: false, archived, revision: 2, definition: current }]),
+      ] }) as never)
+      vi.mocked(listScannerProfileRevisions).mockResolvedValue({ revisions: [
+        { profile_id: 'profile-tuned', revision: 2, definition: current },
+        { profile_id: 'profile-tuned', revision: 1, definition: pinned },
+      ] })
+      vi.mocked(updateJob).mockResolvedValue({ ...approvedJob, revision: 5 } as never)
+      renderWithProviders(<Routes><Route path="/jobs/:id/edit" element={<JobEditor />} /></Routes>, { route: ['/jobs/job-1/edit'] })
+    }
+
+    it('keeps a setting fixed that only the current revision allows, until that revision is applied', async () => {
+      openPinnedJob(fixed, adjustable)
+      expect(await screen.findByText('Revision r1 of the scanner profile fixes every discovery setting.', {}, { timeout: 4_000 })).toBeInTheDocument()
+      expect(listScannerProfileRevisions).toHaveBeenCalledWith('profile-tuned')
+      expect(screen.getByLabelText(/^Rate/)).toBeDisabled()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Apply latest profile' }))
+      const rate = screen.getByLabelText(/^Rate/)
+      expect(rate).toBeEnabled()
+      expect(rate).toHaveValue(900)
+      expect(rate.closest('label')).toHaveTextContent('100–2000')
+      fireEvent.change(rate, { target: { value: '200' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+      await waitFor(() => expect(updateJob).toHaveBeenCalled())
+      expect(vi.mocked(updateJob).mock.calls[0][2].tcp).toMatchObject({ profile_id: 'profile-tuned', profile_revision: 2, naabu: { rate: 200 } })
+    })
+
+    it('allows a setting within the range of the pinned revision when the current one fixes it', async () => {
+      openPinnedJob(adjustable, fixed)
+      await waitFor(() => expect(screen.getByLabelText(/^Rate/)).toBeEnabled(), { timeout: 4_000 })
+      const rate = screen.getByLabelText(/^Rate/)
+      expect(rate).toHaveAttribute('min', '100')
+      expect(rate).toHaveAttribute('max', '2000')
+      expect(rate.closest('label')).toHaveTextContent('100–2000')
+      expect(screen.getByLabelText(/^Workers/)).toBeDisabled()
+      expect(screen.getByText(/^Revision r1 of the scanner profile allows the enabled fields/)).toBeInTheDocument()
+
+      fireEvent.change(rate, { target: { value: '200' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+      await waitFor(() => expect(updateJob).toHaveBeenCalled())
+      expect(vi.mocked(updateJob).mock.calls[0][2].tcp).toMatchObject({ profile_id: 'profile-tuned', profile_revision: 1, naabu: { rate: 200, workers: 25 } })
+    })
+
+    it('keeps discovery tuning disabled and offers a retry while the pinned revision is unknown', async () => {
+      openPinnedJob(adjustable, fixed)
+      vi.mocked(listScannerProfileRevisions).mockRejectedValueOnce(new Error('revisions unavailable'))
+      const alert = await screen.findByRole('alert', {}, { timeout: 4_000 })
+      expect(alert).toHaveTextContent('Revision r1 of the scanner profile could not be loaded, so discovery tuning is unavailable.')
+      expect(screen.getByLabelText(/^Rate/)).toBeDisabled()
+
+      let resolveRevisions: (value: Awaited<ReturnType<typeof listScannerProfileRevisions>>) => void = () => {}
+      vi.mocked(listScannerProfileRevisions).mockReturnValueOnce(new Promise(resolve => { resolveRevisions = resolve }))
+      fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }))
+      expect(await screen.findByText(/Loading scanner profiles/)).toBeInTheDocument()
+      expect(screen.getByLabelText(/^Rate/)).toBeDisabled()
+      await act(async () => resolveRevisions({ revisions: [{ profile_id: 'profile-tuned', revision: 1, definition: adjustable }] }))
+      await waitFor(() => expect(screen.getByLabelText(/^Rate/)).toBeEnabled(), { timeout: 4_000 })
+      expect(listScannerProfiles).toHaveBeenCalledTimes(1)
+    })
+
+    it('shows an archived profile by name and follows its pinned revision', async () => {
+      openPinnedJob(adjustable, fixed, true)
+      await waitFor(() => expect(screen.getByLabelText(/^Rate/)).toBeEnabled(), { timeout: 4_000 })
+      const select = screen.getByRole('combobox', { name: /^Scanner profile/ })
+      expect(select).toHaveDisplayValue('Branch offices (r1, archived)')
+      expect(screen.getByText(/The profile is archived: only jobs that already use it can keep it/)).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Apply latest profile' })).not.toBeInTheDocument()
+
+      fireEvent.change(select, { target: { value: BUILTIN_NAABU_PROFILE_ID } })
+      expect(within(select).queryByRole('option', { name: /Branch offices/ })).not.toBeInTheDocument()
+      expect(screen.getByLabelText(/^Rate/)).toBeDisabled()
+    })
   })
 
   it('defaults a new job to the deployment timezone from the session', async () => {

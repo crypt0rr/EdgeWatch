@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -79,6 +80,77 @@ func TestScannerProfileMutationsMapAuditUnavailableToServiceUnavailable(t *testi
 	assertAuditUnavailable("create", call(http.MethodPost, "", `{"name":"new profile","engine":"nmap","password":"administrator password"}`))
 	assertAuditUnavailable("update", call(http.MethodPut, profile.ID, `{"name":"updated profile","engine":"nmap","password":"administrator password","revision":1}`))
 	assertAuditUnavailable("archive", call(http.MethodDelete, profile.ID, `{"password":"administrator password","revision":1}`))
+}
+
+// A job keeps the revision it pins when the profile changes: its next save is
+// checked against that revision, which the revisions route lists with its
+// adjustable fields and ranges, so that the job editor can show them.
+func TestJobTuningFollowsThePinnedScannerProfileRevision(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	server, db, admin := newUsersTestServer(t)
+	operator := admin
+	operator.Role = store.RoleOperator
+	tenant := defaultTenant(db)
+	fixed := config.BuiltinNaabuProfile()
+	tunable := config.BuiltinNaabuProfile()
+	tunable.OperatorAdjustable = []string{"rate"}
+	tunable.OperatorBounds = map[string]config.NumericBound{"rate": {Min: 100, Max: 2000}}
+
+	for _, test := range []struct {
+		name            string
+		pinned, current config.ScannerProfile
+		wantRate        int
+	}{
+		{"fixed first", fixed, tunable, 1000},
+		{"adjustable first", tunable, fixed, 200},
+	} {
+		profile, err := tenant.CreateScannerProfile(ctx, test.name, "", test.pinned, "admin")
+		if err != nil {
+			t.Fatal(err)
+		}
+		job := config.NormalizeJob(config.Job{Name: test.name, Schedule: "0 * * * *", Timezone: "UTC", Targets: []string{"192.0.2.10"}, TCP: &config.Protocol{Mode: "connect", ProfileID: profile.ID}})
+		if err := server.applySelectedScannerProfile(ctx, tenant, &job, false, false); err != nil {
+			t.Fatal(err)
+		}
+		record, err := tenant.CreateJob(ctx, job)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tenant.UpdateScannerProfile(ctx, profile.ID, 1, test.name, "", test.current, "admin"); err != nil {
+			t.Fatal(err)
+		}
+
+		listed := scannerProfileRequest(server, operator, http.MethodGet, profile.ID+"/revisions", "")
+		var revisions struct {
+			Revisions []struct {
+				Revision   int64                 `json:"revision"`
+				Definition config.ScannerProfile `json:"definition"`
+			} `json:"revisions"`
+		}
+		if err := json.Unmarshal(listed.Body.Bytes(), &revisions); err != nil || listed.Code != http.StatusOK || len(revisions.Revisions) != 2 {
+			t.Fatalf("%s: revisions for an operator = %d %s, %v", test.name, listed.Code, listed.Body.String(), err)
+		}
+		if first := revisions.Revisions[1]; first.Revision != 1 || len(first.Definition.OperatorAdjustable) != len(test.pinned.OperatorAdjustable) || first.Definition.OperatorBounds["rate"] != test.pinned.OperatorBounds["rate"] {
+			t.Fatalf("%s: listed revision 1 = %+v", test.name, first)
+		}
+
+		body := fmt.Sprintf(`{"name":%q,"schedule":"0 * * * *","timezone":"UTC","targets":["192.0.2.10"],"tcp":{"ports":"1-65535","mode":"connect","engine":"naabu_nmap","profile_id":%q,"profile_revision":1,"naabu":{"rate":200}},"timeout":"1h","timing":"balanced","baseline_samples":2,"change_confirmations":1,"max_expanded_hosts":256,"revision":%d,"confirm_rebaseline":true}`, test.name, profile.ID, record.Revision)
+		request := httptest.NewRequest(http.MethodPut, "/api/v1/jobs/"+record.ID, strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		server.jobRoute(response, request, operator, defaultTenantStore(server), record.ID)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: update = %d %s", test.name, response.Code, response.Body.String())
+		}
+		saved, err := tenant.GetJob(ctx, record.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if saved.Job.TCP.ProfileRevision != 1 || saved.Job.TCP.Naabu.Rate != test.wantRate {
+			t.Errorf("%s: saved revision %d with rate %d, want revision 1 with rate %d", test.name, saved.Job.TCP.ProfileRevision, saved.Job.TCP.Naabu.Rate, test.wantRate)
+		}
+	}
 }
 
 // A job pinned to a revision with a tuning value that new profiles refuse can

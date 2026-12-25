@@ -283,6 +283,11 @@ appears in Activity as **Scan interrupted**, but sends no notification. A
 daemon that keeps stopping is still reported by the job's silence alert, which
 the daemon itself raises; to detect a daemon that stopped or hangs from
 outside, poll [`GET /healthz`](/operations/troubleshooting/#monitor-the-monitor).
+The silence alert names the time of the job's last successful scan, in the
+deployment's timezone, or says that no scan has succeeded yet. Enabling a job
+or its business unit again gives the job a new waiting time before the alert,
+but does not count as a success.
+
 Planned change windows hold only a job's change-detected, change-reminder, and
 change-recovered notifications, including pending change alerts from before
 the window that remain undelivered when it starts. They do not hold scan-health,

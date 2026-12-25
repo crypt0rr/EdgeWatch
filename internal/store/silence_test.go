@@ -427,3 +427,106 @@ func TestJobSilenceReferenceHonorsFutureEligibility(t *testing.T) {
 		t.Fatalf("reference = %s, want future eligibility marker %s", got, eligible)
 	}
 }
+
+// The watchdog waits from the last time a job was created or resumed, but the
+// alert names only a scan that succeeded.
+func TestJobSilenceAlertNamesTheLastSuccessfulScan(t *testing.T) {
+	t.Parallel()
+	const threshold = 2 * time.Hour
+	amsterdam, err := time.LoadLocation("Europe/Amsterdam")
+	if err != nil {
+		t.Fatal(err)
+	}
+	success := time.Date(2026, time.January, 1, 1, 30, 0, 0, time.UTC)
+	older := success.Add(-24 * time.Hour)
+	unit := TenantScope{id: secondTenantID}
+	scan := func(id, status string, finished time.Time) func(*testing.T, *Store, string) {
+		return func(t *testing.T, s *Store, jobID string) {
+			t.Helper()
+			result := largeSnapshotScan(id, jobID, "edge", finished)
+			result.Status = status
+			if err := s.System().SaveScan(t.Context(), result); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	marker := func(finished time.Time) func(*testing.T, *Store, string) {
+		return func(t *testing.T, s *Store, jobID string) {
+			t.Helper()
+			if _, err := s.DB.ExecContext(t.Context(), `UPDATE job_silence_state SET last_success_at=? WHERE job_id=?`, sqliteTimestamp(finished), jobID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	resumeJob := func(t *testing.T, s *Store, jobID string) {
+		t.Helper()
+		for _, enabled := range []bool{false, true} {
+			if err := s.Tenant(unit).SetJobEnabled(t.Context(), jobID, enabled); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	enableUnit := func(t *testing.T, s *Store, _ string) {
+		t.Helper()
+		record, err := s.Platform().GetTenant(t.Context(), secondTenantID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if record, err = s.Platform().DisableTenant(t.Context(), secondTenantID, record.Revision, AuditEntry{ActorKind: AuditActorHost}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Platform().EnableTenant(t.Context(), secondTenantID, record.Revision, AuditEntry{ActorKind: AuditActorHost}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const never, known = "no scan has succeeded yet", "last success 2026-01-01T02:30:00+01:00"
+	for _, tc := range []struct {
+		name  string
+		steps []func(*testing.T, *Store, string)
+		want  string
+	}{
+		{"no scan", nil, never},
+		{"only a failed scan", []func(*testing.T, *Store, string){scan("failed", "failed", success)}, never},
+		{"no scan and the job is resumed", []func(*testing.T, *Store, string){resumeJob}, never},
+		{"the job is resumed", []func(*testing.T, *Store, string){scan("ok", "success", success), resumeJob}, known},
+		{"the business unit is enabled", []func(*testing.T, *Store, string){scan("ok", "success", success), enableUnit}, known},
+		{"no scan is retained", []func(*testing.T, *Store, string){marker(success), resumeJob}, known},
+		{"the marker is newer than the scan", []func(*testing.T, *Store, string){scan("ok", "success", older), marker(success), resumeJob}, known},
+		{"the scan is newer than the marker", []func(*testing.T, *Store, string){marker(older), scan("ok", "success", success), scan("failed", "failed", success.Add(time.Hour)), enableUnit}, known},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			s := openTestStore(t)
+			insertSecondTenant(t, s)
+			job, err := s.Tenant(unit).CreateJob(ctx, testJob("edge"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			created := older.Add(-24 * time.Hour)
+			if _, err := s.DB.ExecContext(ctx, `UPDATE job_silence_state SET eligible_at=? WHERE job_id=?`, sqliteTimestamp(created), job.ID); err != nil {
+				t.Fatal(err)
+			}
+			for _, step := range tc.steps {
+				step(t, s, job.ID)
+			}
+			// The text does not move the deadline: the alert is due one
+			// threshold after the reference, and not before.
+			reference, err := s.System().JobSilenceReference(ctx, job.ID, created, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			deadline := reference.Add(threshold).In(amsterdam)
+			if _, recorded, err := s.System().RecordJobSilenceAlert(ctx, job.ID, "edge", created, deadline.Add(-time.Nanosecond), threshold, nil); err != nil || recorded {
+				t.Fatalf("alert before the deadline = %v, %v; want none", recorded, err)
+			}
+			event, recorded, err := s.System().RecordJobSilenceAlert(ctx, job.ID, "edge", created, deadline, threshold, nil)
+			if err != nil || !recorded {
+				t.Fatalf("alert at the deadline = %v, %v; want one", recorded, err)
+			}
+			if want := "No successful scan completed in 2h; " + tc.want; event.Message != want {
+				t.Fatalf("alert text = %q, want %q", event.Message, want)
+			}
+		})
+	}
+}

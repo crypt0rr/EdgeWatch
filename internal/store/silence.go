@@ -19,8 +19,10 @@ import (
 //
 // createdAt is used as the reference point for jobs that have never completed
 // a scan. A zero reference means the job is not old enough to evaluate yet.
-// The location of now selects the timezone of the human-readable last-success
-// time in the alert text; persisted timestamps remain UTC.
+// The reference is no evidence that the job ever worked, so the alert text
+// names the last successful scan, or says that no scan has succeeded yet. The
+// location of now selects the timezone of that human-readable time; persisted
+// timestamps remain UTC.
 // The returned bool reports whether a new event was committed. A job of a
 // tenant that is not active is never due, as in JobSilenceDue.
 func (ss *SystemStore) RecordJobSilenceAlert(ctx context.Context, jobID, job string, createdAt, now time.Time, threshold time.Duration, destinations []string) (model.Event, bool, error) {
@@ -43,11 +45,12 @@ func (ss *SystemStore) RecordJobSilenceAlert(ctx context.Context, jobID, job str
 	if !decision.due {
 		return model.Event{}, false, nil
 	}
-	lastReference := decision.lastReference
 
 	message := fmt.Sprintf("No successful scan completed in %s", humanSilenceDuration(threshold))
-	if !lastReference.IsZero() {
-		message += "; last success " + lastReference.In(display).Format(time.RFC3339)
+	if decision.lastSuccess.IsZero() {
+		message += "; no scan has succeeded yet"
+	} else {
+		message += "; last success " + decision.lastSuccess.In(display).Format(time.RFC3339)
 	}
 	event := model.Event{
 		Type:      "job-silent",
@@ -110,51 +113,59 @@ func (ss *SystemStore) JobSilenceReference(ctx context.Context, jobID string, cr
 	if jobID == "" {
 		return time.Time{}, nil
 	}
-	return jobSilenceReferenceQuery(ctx, ss.store.reader(), jobID, createdAt, now)
+	reference, _, err := jobSilenceReferenceQuery(ctx, ss.store.reader(), jobID, createdAt, now)
+	return reference, err
 }
 
 type jobSilenceDecision struct {
-	due           bool
-	lastReference time.Time
-	backoffLevel  int
+	due bool
+	// lastSuccess is when the job's last successful scan finished, or zero
+	// when no scan of it has succeeded.
+	lastSuccess  time.Time
+	backoffLevel int
 }
 
 func isMissingSilenceState(err error) bool {
 	return err != nil && strings.Contains(strings.ToLower(err.Error()), "no such table")
 }
 
-func jobSilenceReferenceQuery(ctx context.Context, queryer rowQueryer, jobID string, createdAt, now time.Time) (time.Time, error) {
+// jobSilenceReferenceQuery returns the time from which the watchdog measures
+// the job's silence, and the finish of the job's last successful scan. The
+// second is zero when no scan has succeeded. The first is never earlier: it
+// also counts the job's creation and the last time it was resumed.
+func jobSilenceReferenceQuery(ctx context.Context, queryer rowQueryer, jobID string, createdAt, now time.Time) (reference, lastSuccess time.Time, err error) {
 	if jobID == "" {
-		return time.Time{}, nil
+		return time.Time{}, time.Time{}, nil
 	}
 	now = now.UTC()
-	createdAt = createdAt.UTC()
-	lastReference := createdAt
-	var eligible, lastSuccess string
-	stateErr := queryer.QueryRowContext(ctx, `SELECT eligible_at,last_success_at FROM job_silence_state WHERE job_id=?`, jobID).Scan(&eligible, &lastSuccess)
+	reference = createdAt.UTC()
+	var eligible, successMarker string
+	stateErr := queryer.QueryRowContext(ctx, `SELECT eligible_at,last_success_at FROM job_silence_state WHERE job_id=?`, jobID).Scan(&eligible, &successMarker)
 	if stateErr != nil && !errors.Is(stateErr, sql.ErrNoRows) && !isMissingSilenceState(stateErr) {
-		return time.Time{}, stateErr
+		return time.Time{}, time.Time{}, stateErr
 	}
 	// Keep eligibility as a lower bound even when it is in the future. A
 	// lifecycle write may race the watchdog (or recover from a clock skew), and
 	// dropping a future marker would let a resumed job be judged against an
 	// older creation/scan timestamp before its grace period begins.
-	if parsed := scanTime(eligible); !parsed.IsZero() && parsed.After(lastReference) {
-		lastReference = parsed
+	if parsed := scanTime(eligible); !parsed.IsZero() && parsed.After(reference) {
+		reference = parsed
 	}
 	var finished string
-	err := queryer.QueryRowContext(ctx, `SELECT finished_at FROM scans WHERE job_id=? AND status='success' ORDER BY finished_at DESC,id DESC LIMIT 1`, jobID).Scan(&finished)
-	if err == nil {
-		if parsed := scanTime(finished); !parsed.IsZero() && parsed.After(lastReference) {
-			lastReference = parsed
-		}
-	} else if !errors.Is(err, sql.ErrNoRows) {
-		return time.Time{}, err
+	err = queryer.QueryRowContext(ctx, `SELECT finished_at FROM scans WHERE job_id=? AND status='success' ORDER BY finished_at DESC,id DESC LIMIT 1`, jobID).Scan(&finished)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, time.Time{}, err
 	}
-	if parsed := scanTime(lastSuccess); !parsed.IsZero() && parsed.After(lastReference) {
-		lastReference = parsed
+	// The marker outlives the scan it was written for, so it can be newer than
+	// every retained scan.
+	lastSuccess = scanTime(finished)
+	if parsed := scanTime(successMarker); parsed.After(lastSuccess) {
+		lastSuccess = parsed
 	}
-	return lastReference, nil
+	if lastSuccess.After(reference) {
+		reference = lastSuccess
+	}
+	return reference, lastSuccess, nil
 }
 
 func jobSilenceDecisionTx(ctx context.Context, tx *sql.Tx, jobID string, createdAt, now time.Time, threshold time.Duration) (jobSilenceDecision, error) {
@@ -185,17 +196,17 @@ func jobSilenceDecisionQuery(ctx context.Context, queryer rowQueryer, jobID stri
 	}
 	now = now.UTC()
 	createdAt = createdAt.UTC()
-	var eligible, nextAlert, lastSuccess string
+	var nextAlert string
 	var backoff int
-	stateErr := queryer.QueryRowContext(ctx, `SELECT eligible_at,next_alert_at,last_success_at,backoff_level FROM job_silence_state WHERE job_id=?`, jobID).Scan(&eligible, &nextAlert, &lastSuccess, &backoff)
+	stateErr := queryer.QueryRowContext(ctx, `SELECT next_alert_at,backoff_level FROM job_silence_state WHERE job_id=?`, jobID).Scan(&nextAlert, &backoff)
 	if stateErr != nil && !errors.Is(stateErr, sql.ErrNoRows) && !strings.Contains(strings.ToLower(stateErr.Error()), "no such table") {
 		return jobSilenceDecision{}, stateErr
 	}
-	lastReference, err := jobSilenceReferenceQuery(ctx, queryer, jobID, createdAt, now)
+	reference, lastSuccess, err := jobSilenceReferenceQuery(ctx, queryer, jobID, createdAt, now)
 	if err != nil {
 		return jobSilenceDecision{}, err
 	}
-	if lastReference.IsZero() || now.Sub(lastReference) < threshold {
+	if reference.IsZero() || now.Sub(reference) < threshold {
 		return jobSilenceDecision{}, nil
 	}
 	if parsed := scanTime(nextAlert); !parsed.IsZero() && now.Before(parsed) {
@@ -230,7 +241,7 @@ func jobSilenceDecisionQuery(ctx context.Context, queryer rowQueryer, jobID stri
 	}
 
 	if stateErr == nil {
-		return jobSilenceDecision{due: true, lastReference: lastReference, backoffLevel: backoff}, nil
+		return jobSilenceDecision{due: true, lastSuccess: lastSuccess, backoffLevel: backoff}, nil
 	}
 	// Databases from before migration 27 retain event-based deduplication until
 	// a lifecycle write materializes the state row.
@@ -243,7 +254,7 @@ func jobSilenceDecisionQuery(ctx context.Context, queryer rowQueryer, jobID stri
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return jobSilenceDecision{}, err
 	}
-	return jobSilenceDecision{due: true, lastReference: lastReference, backoffLevel: backoff}, nil
+	return jobSilenceDecision{due: true, lastSuccess: lastSuccess, backoffLevel: backoff}, nil
 }
 
 // jobSilenceScopeHashes loads the current persisted job definition so the

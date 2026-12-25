@@ -238,3 +238,24 @@ func TestFingerprintAndChangeSummary(t *testing.T) {
 		t.Fatalf("host summary = %q", got)
 	}
 }
+
+func TestCompleteWithoutResponse(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		status, reason string
+		want           bool
+	}{
+		{"unknown", StatusReasonScanComplete, true},
+		{"unknown", StatusReasonNoLinkResponse, true},
+		{" Unknown ", " No-Link-Response ", true},
+		{"unknown", "nmap-omitted", false},
+		{"unknown", "", false},
+		{"unreachable", StatusReasonScanComplete, false},
+		{"up", StatusReasonNoLinkResponse, false},
+		{"", StatusReasonScanComplete, false},
+	} {
+		if got := CompleteWithoutResponse(test.status, test.reason); got != test.want {
+			t.Errorf("CompleteWithoutResponse(%q, %q) = %v, want %v", test.status, test.reason, got, test.want)
+		}
+	}
+}

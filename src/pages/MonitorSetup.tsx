@@ -591,14 +591,10 @@ function defaultSelectedTCP(): Protocol {
   return { ports: '22,443', mode: 'connect', service_detection: false, engine: 'nmap' }
 }
 
+// The profile and every setting that belongs to it stay behind: the server
+// accepts those settings only together with their profile.
 function selectedTCPFromFull(protocol: Protocol): Protocol {
-  const selected = cloneProtocol(protocol)!
-  delete selected.profile_id
-  delete selected.profile_revision
-  delete selected.naabu
-  delete selected.naabu_args
-  delete selected.enrichment_args
-  return { ...selected, ports: '22,443', mode: protocol.mode ?? 'connect', service_detection: protocol.service_detection, engine: 'nmap' }
+  return { ...defaultSelectedTCP(), mode: protocol.mode ?? 'connect', service_detection: protocol.service_detection }
 }
 
 function protocolDetails(protocol: Protocol) {

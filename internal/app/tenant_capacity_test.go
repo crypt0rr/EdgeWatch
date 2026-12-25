@@ -99,7 +99,7 @@ func (s *namedGateScanner) awaitStart(t *testing.T, want string) {
 		if got != want {
 			t.Fatalf("started %s, want %s", got, want)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatalf("%s did not start", want)
 	}
 }
@@ -129,7 +129,7 @@ func awaitRun(t *testing.T, label string, done <-chan error) {
 		if err != nil {
 			t.Fatalf("%s: %v", label, err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatalf("%s did not finish", label)
 	}
 }

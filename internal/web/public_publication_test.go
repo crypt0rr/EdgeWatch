@@ -57,7 +57,7 @@ func awaitPublicResponse(t *testing.T, responses <-chan *httptest.ResponseRecord
 	select {
 	case response := <-responses:
 		return response
-	case <-time.After(5 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("anonymous public request did not finish")
 		return nil
 	}

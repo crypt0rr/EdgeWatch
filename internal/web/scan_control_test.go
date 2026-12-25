@@ -74,7 +74,7 @@ func TestActiveScanEndpointsStayInTheRequestTenant(t *testing.T) {
 	}
 	select {
 	case <-scanner.started:
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("managed scan did not start")
 	}
 	server := NewServer(a, db, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -120,7 +120,7 @@ func TestActiveScanEndpointsStayInTheRequestTenant(t *testing.T) {
 	}
 	select {
 	case <-finished:
-	case <-time.After(3 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("cancelled scan did not finish")
 	}
 
@@ -163,7 +163,7 @@ func TestActiveScanEndpointAndCancellationLifecycle(t *testing.T) {
 	}
 	select {
 	case <-scanner.started:
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("managed scan did not start")
 	}
 	active := a.ActiveScans(store.DefaultTenantScope())
@@ -194,7 +194,7 @@ func TestActiveScanEndpointAndCancellationLifecycle(t *testing.T) {
 	}
 	select {
 	case <-finished:
-	case <-time.After(3 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("cancelled scan did not finish")
 	}
 	missingRecorder := httptest.NewRecorder()
@@ -238,14 +238,14 @@ func TestActiveScanEndpointIncludesTenantScopedQueuedRuns(t *testing.T) {
 	}
 	select {
 	case <-scanner.started:
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("slot-holding scan did not start")
 	}
 	secondDone := make(chan error, 1)
 	if err := a.StartManagedRun(defaultTenant(db), second.ID, func(_ model.Scan, _ []model.Event, err error) { secondDone <- err }); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for len(a.QueuedRuns(store.DefaultTenantScope())) == 0 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -279,7 +279,7 @@ func TestActiveScanEndpointIncludesTenantScopedQueuedRuns(t *testing.T) {
 	if err := <-firstDone; err == nil {
 		t.Fatal("slot-holding scan unexpectedly succeeded after cancellation")
 	}
-	deadline = time.Now().Add(2 * time.Second)
+	deadline = time.Now().Add(20 * time.Second)
 	var secondActive []model.ActiveScan
 	for time.Now().Before(deadline) {
 		secondActive = a.ActiveScans(store.DefaultTenantScope())
@@ -335,14 +335,14 @@ func TestCancelQueuedRunRouteWithdrawsTheWaitingRun(t *testing.T) {
 	}
 	select {
 	case <-scanner.started:
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("slot-holding scan did not start")
 	}
 	secondDone := make(chan error, 1)
 	if err := a.StartManagedRun(defaultTenant(db), second.ID, func(_ model.Scan, _ []model.Event, err error) { secondDone <- err }); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for len(a.QueuedRuns(store.DefaultTenantScope())) == 0 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -361,7 +361,7 @@ func TestCancelQueuedRunRouteWithdrawsTheWaitingRun(t *testing.T) {
 		if !errors.Is(err, app.ErrQueuedRunCanceled) {
 			t.Fatalf("queued run result = %v, want ErrQueuedRunCanceled", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("canceled queued run did not return")
 	}
 	// Nothing is queued now, and the running scan is not a queued run.

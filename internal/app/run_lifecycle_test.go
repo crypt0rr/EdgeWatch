@@ -96,7 +96,7 @@ func TestRunLifecycleCancelDuringQueueHandoff(t *testing.T) {
 		var runErr error
 		select {
 		case runErr = <-result:
-		case <-time.After(10 * time.Second):
+		case <-time.After(20 * time.Second):
 			t.Fatalf("iteration %d: run did not return", i)
 		}
 		events := recorder.take()
@@ -140,7 +140,7 @@ func TestRunLifecycleCancelDuringFinalization(t *testing.T) {
 	}()
 	select {
 	case <-probe.started:
-	case <-time.After(10 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("scan did not start")
 	}
 	// Hold SQLite's only writer, so the finalization waits for it.
@@ -185,7 +185,7 @@ func TestRunLifecycleManualRunDuringScheduledRun(t *testing.T) {
 	}()
 	select {
 	case <-probe.started:
-	case <-time.After(10 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("scheduled scan did not start")
 	}
 	if err := a.StartManagedRun(defaultTenant(db), record.ID, func(model.Scan, []model.Event, error) {
@@ -255,7 +255,7 @@ func TestRunLifecycleEveryOutcomeCompletesOnce(t *testing.T) {
 			if test.scanner == nil {
 				select {
 				case <-probe.started:
-				case <-time.After(10 * time.Second):
+				case <-time.After(20 * time.Second):
 					t.Fatal("scan did not start")
 				}
 				active := waitForPhase(t, a, record.ID, "starting")
@@ -266,7 +266,7 @@ func TestRunLifecycleEveryOutcomeCompletesOnce(t *testing.T) {
 			var finished outcome
 			select {
 			case finished = <-result:
-			case <-time.After(10 * time.Second):
+			case <-time.After(20 * time.Second):
 				t.Fatal("run did not return")
 			}
 			if finished.scan.Status != test.status {
@@ -295,7 +295,7 @@ func TestRunLifecycleEveryOutcomeCompletesOnce(t *testing.T) {
 			if scan.Status != "success" {
 				t.Fatalf("web-triggered scan = %#v", scan)
 			}
-		case <-time.After(10 * time.Second):
+		case <-time.After(20 * time.Second):
 			t.Fatal("web-triggered run did not call back")
 		}
 		a.StopRun()
@@ -332,7 +332,7 @@ func TestRunLifecycleLeavesNoEntryAfterShutdown(t *testing.T) {
 		if record.ID == running.ID {
 			select {
 			case <-probe.started:
-			case <-time.After(10 * time.Second):
+			case <-time.After(20 * time.Second):
 				t.Fatal("scan did not start")
 			}
 		}

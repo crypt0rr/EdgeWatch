@@ -186,7 +186,10 @@ type Manager struct {
 	// ipv6Prefix is the prefix length by which the rate limits group IPv6
 	// client addresses; zero is defaultIPv6RateLimitPrefix.
 	ipv6Prefix int
-	argon2Sem  chan struct{}
+	// activityWriteTimeout replaces sessionActivityWriteTimeout when it is set,
+	// so that a test does not depend on a fast disk.
+	activityWriteTimeout time.Duration
+	argon2Sem            chan struct{}
 	// rateRecordSlots bounds authentication audit writes in the background.
 	// rateRecordsPending counts accepted writes for both wait methods, and
 	// rateRecordsIdle is closed once that count returns to zero.
@@ -2632,7 +2635,11 @@ func (m *Manager) RecordActivity(ctx context.Context, session store.Session) err
 	if now.Sub(session.LastSeenAt) < sessionActivityTouchInterval {
 		return nil
 	}
-	writeCtx, cancel := context.WithTimeout(ctx, sessionActivityWriteTimeout)
+	timeout := m.activityWriteTimeout
+	if timeout <= 0 {
+		timeout = sessionActivityWriteTimeout
+	}
+	writeCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	_, err := m.Store.TouchSessionIfStale(writeCtx, session.IDHash, now, session.ExpiresAt, now.Add(-sessionActivityTouchInterval))
 	return err

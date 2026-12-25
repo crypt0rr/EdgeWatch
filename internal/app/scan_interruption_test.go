@@ -68,14 +68,14 @@ func TestShutdownInterruptedScanIsRecordedWithoutNotification(t *testing.T) {
 	}()
 	select {
 	case <-blocking.started:
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("scan did not start")
 	}
 	// The daemon stopping cancels the run context, not this scan.
 	stop()
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("interrupted scan did not finish")
 	}
 	if !errors.Is(runErr, context.Canceled) || scan.Status != "canceled" || scan.Error != ScanInterruptedMessage {
@@ -118,7 +118,7 @@ func TestShutdownInterruptedResumableScanKeepsProgressWithoutNotification(t *tes
 		close(done)
 	}()
 	// The second unit blocks until its context ends; stop once it runs.
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for {
 		probe.mu.Lock()
 		started := probe.calls[1] > 0
@@ -134,7 +134,7 @@ func TestShutdownInterruptedResumableScanKeepsProgressWithoutNotification(t *tes
 	stop()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("interrupted resumable scan did not finish")
 	}
 	if scan.Status != "canceled" || scan.Error != ScanInterruptedMessage+"; progress was saved" || scan.CycleStatus != "paused" {

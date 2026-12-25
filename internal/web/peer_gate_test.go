@@ -219,6 +219,20 @@ func ownAddress(t *testing.T) string {
 	return ""
 }
 
+// waitForRefusedPeerLog waits until logs names peer as refused. The gate closes
+// a connection before it logs the refusal, so the client can see the close
+// first.
+func waitForRefusedPeerLog(t *testing.T, logs *lockedBuffer, peer string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(logs.String(), "peer="+peer) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the refused peer was not logged: %s", logs.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // With real connections, a listener on 0.0.0.0 answers a loopback peer and
 // refuses one that connects from the host's own address, while the startup
 // server has the listener and after the console took it over. It accepts IPv4
@@ -294,9 +308,7 @@ func TestRemoteListenerGatesTheStartupServerAndTheConsole(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	refused("console")
-	if output := logs.String(); !strings.Contains(output, "peer="+own) {
-		t.Errorf("the refused peer was not logged: %s", output)
-	}
+	waitForRefusedPeerLog(t, &logs, own)
 }
 
 // When the startup server could not open the listener, the console opens it,
@@ -354,9 +366,7 @@ func TestListenAndServeGatesARemoteListener(t *testing.T) {
 	if status, err := get(own); err == nil {
 		t.Errorf("console for an unlisted peer = %d, want a closed connection", status)
 	}
-	if output := logs.String(); !strings.Contains(output, "peer="+own) {
-		t.Errorf("the refused peer was not logged: %s", output)
-	}
+	waitForRefusedPeerLog(t, &logs, own)
 }
 
 // Through the proxy, the console answers only the names in web.allowed_hosts

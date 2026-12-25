@@ -216,7 +216,7 @@ func TestConsoleSetupLoginCreateAndRun(t *testing.T) {
 		t.Fatalf("run status %d", resp.StatusCode)
 	}
 	resp.Body.Close()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
 		scans, scanErr := defaultTenant(s).ListJobScans(ctx, created.ID, 5)
 		if scanErr != nil {
@@ -557,7 +557,7 @@ func TestSSEStopsDeliveringAfterSessionRevocation(t *testing.T) {
 		done <- string(body)
 	}()
 	// Wait until the initial connection has registered before revoking it.
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for {
 		server.mu.Lock()
 		registered := len(server.subscribers) == 1
@@ -583,7 +583,7 @@ func TestSSEStopsDeliveringAfterSessionRevocation(t *testing.T) {
 		if strings.Contains(body, "should-not-deliver") {
 			t.Fatalf("revoked stream delivered an event: %s", body)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("revoked SSE stream did not close")
 	}
 }
@@ -947,7 +947,7 @@ func TestSSESessionRevocationIsIsolatedBetweenBrowserSessions(t *testing.T) {
 	defer cancelB()
 	defer responseB.Body.Close()
 	waitForSSESubscribers(t, server, 2)
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for {
 		server.sseAuthMu.Lock()
 		cacheContainsA := false
@@ -998,7 +998,7 @@ func TestSSESessionRevocationIsIsolatedBetweenBrowserSessions(t *testing.T) {
 		if strings.Contains(body, "session-still-valid") {
 			t.Fatalf("revoked session received a live event: %s", body)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("revoked session stream remained open after authorization re-check")
 	}
 	select {
@@ -1006,7 +1006,7 @@ func TestSSESessionRevocationIsIsolatedBetweenBrowserSessions(t *testing.T) {
 		if !strings.Contains(body, "session-still-valid") {
 			t.Fatalf("valid session did not receive its event: %s", body)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("valid same-account session did not receive its event")
 	}
 	cancelB()

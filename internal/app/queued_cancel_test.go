@@ -45,7 +45,7 @@ func TestCancelQueuedRunEndsTheWaitAndReportsTheSkip(t *testing.T) {
 		if !errors.Is(err, ErrQueuedRunCanceled) {
 			t.Fatalf("canceled queued run result = %v, want ErrQueuedRunCanceled", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("canceled queued run did not return")
 	}
 	if queued := a.QueuedRuns(scope); len(queued) != 0 {

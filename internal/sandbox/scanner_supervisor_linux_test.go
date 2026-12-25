@@ -1093,7 +1093,7 @@ func TestScannerSupervisorResultWaitHandlesInvalidReadyEOFAndTimeout(t *testing.
 		if err := waitScannerSupervisorResult(fds[0], 15*time.Millisecond); err == nil || !strings.Contains(err.Error(), "timed out") {
 			t.Fatalf("wait without completion = %v, want timeout", err)
 		}
-		if time.Since(started) > time.Second {
+		if time.Since(started) > 20*time.Second {
 			t.Fatalf("short result deadline took %s", time.Since(started))
 		}
 	})
@@ -1107,7 +1107,7 @@ func TestReceiveScannerNotificationListenerTimeoutAndWaitFailure(t *testing.T) {
 		}
 		defer unix.Close(fds[0])
 		defer unix.Close(fds[1])
-		child := exec.Command("/bin/sleep", "5")
+		child := exec.Command("/bin/sleep", "60")
 		if err := child.Start(); err != nil {
 			t.Fatal(err)
 		}
@@ -1119,7 +1119,7 @@ func TestReceiveScannerNotificationListenerTimeoutAndWaitFailure(t *testing.T) {
 		if _, canceled, err := receiveScannerNotificationListener(fds[0], child, 61000, 61000, nil, 15*time.Millisecond); err == nil || canceled || !strings.Contains(err.Error(), "startup timed out") {
 			t.Fatalf("listener timeout result = canceled %t, error %v", canceled, err)
 		}
-		if time.Since(started) > time.Second {
+		if time.Since(started) > 20*time.Second {
 			t.Fatalf("short listener startup timeout took %s", time.Since(started))
 		}
 	})

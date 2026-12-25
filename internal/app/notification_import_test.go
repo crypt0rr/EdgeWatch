@@ -493,7 +493,7 @@ func TestDaemonStartupContextCancelsBlockedNotificationImport(t *testing.T) {
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("daemon app startup with blocked import = %v, want context deadline", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("daemon app startup did not stop after its context deadline")
 	}
 	if countRows(t, s, `SELECT COUNT(*) FROM managed_notifications`) != 0 {

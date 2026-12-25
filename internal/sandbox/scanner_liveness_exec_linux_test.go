@@ -312,7 +312,10 @@ func TestScannerLivenessReferenceSurvivesExecAndDescendantLifetime(t *testing.T)
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		state, currentStart, statErr := linuxProcessStartTime(childPID)
-		if errors.Is(statErr, os.ErrNotExist) || statErr == nil && (currentStart != childStart || state == "Z") {
+		// A process that ends between the open and the read of its record gives
+		// ESRCH instead of a missing file.
+		gone := errors.Is(statErr, os.ErrNotExist) || errors.Is(statErr, syscall.ESRCH)
+		if gone || statErr == nil && (currentStart != childStart || state == "Z") {
 			break
 		}
 		if statErr != nil {

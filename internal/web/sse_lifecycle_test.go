@@ -31,7 +31,7 @@ func startCookieSSEStream(server *Server, raw string, session store.Session) (*d
 
 func waitForSSECacheEntries(t *testing.T, server *Server, want int) {
 	t.Helper()
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
 		server.sseAuthMu.Lock()
 		got := len(server.sseAuthCache)
@@ -49,7 +49,7 @@ func waitForSSECacheEntries(t *testing.T, server *Server, want int) {
 
 func waitForSSEBody(t *testing.T, writer *deadlineTrackingWriter, want string) {
 	t.Helper()
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
 		writer.mu.Lock()
 		body := writer.body.String()
@@ -108,7 +108,7 @@ func TestSSEAuthorizationCacheLifecycleThroughStreams(t *testing.T) {
 	cancelA()
 	select {
 	case <-doneA:
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("first SSE stream did not close")
 	}
 	waitForSSESubscribers(t, server, 1)
@@ -122,7 +122,7 @@ func TestSSEAuthorizationCacheLifecycleThroughStreams(t *testing.T) {
 	server.broadcast(map[string]any{"type": "test", "token": "revoked"})
 	select {
 	case <-doneB:
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("revoked SSE stream did not close after the authorization bound")
 	}
 	writerB.mu.Lock()
@@ -151,7 +151,7 @@ func TestSSEAnonymousStreamDoesNotSeedAuthorizationCache(t *testing.T) {
 	server.broadcast(map[string]any{"type": "test", "token": "anonymous-event"})
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		cancel()
 		t.Fatal("anonymous SSE stream did not close after authorization failed")
 	}

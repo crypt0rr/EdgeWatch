@@ -131,7 +131,7 @@ func TestIncidentInboxRoutesExposeReviewAndConflictContract(t *testing.T) {
 		if strings.Contains(string(event.payload), "private follow-up note") || strings.Contains(string(event.payload), item.OccurrenceToken) || strings.Contains(string(event.payload), item.Incident.Change.Key) {
 			t.Fatalf("review update event exposed note or private fingerprint: %s", event.payload)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("review update event was not delivered to its tenant")
 	}
 	select {

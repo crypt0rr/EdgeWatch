@@ -103,8 +103,8 @@ func TestPerimeterDeclareCancellationInterruptsInheritedStdin(t *testing.T) {
 			if waitErr != nil && (killErr != nil || !perimeterHelperWasKilled(waitErr)) {
 				t.Errorf("wait for inherited-stdin helper during cleanup: %v", waitErr)
 			}
-		case <-time.After(time.Second):
-			t.Error("killed inherited-stdin helper did not exit within one second")
+		case <-time.After(20 * time.Second):
+			t.Error("killed inherited-stdin helper did not exit")
 		}
 	}()
 
@@ -131,7 +131,7 @@ func TestPerimeterDeclareCancellationInterruptsInheritedStdin(t *testing.T) {
 		if waitErr != nil && (killErr != nil || !perimeterHelperWasKilled(waitErr)) {
 			t.Fatalf("wait for inherited-stdin helper after parser return: %v", waitErr)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("inherited-stdin helper did not exit after cleanup")
 	}
 }

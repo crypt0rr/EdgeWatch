@@ -312,7 +312,7 @@ func TestDaemonLeaseFreshnessIsEvaluatedAfterWriterWait(t *testing.T) {
 
 	select {
 	case <-sampled:
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("lease acquisition did not sample freshness after obtaining the writer")
 	}
 	select {
@@ -323,7 +323,7 @@ func TestDaemonLeaseFreshnessIsEvaluatedAfterWriterWait(t *testing.T) {
 		if result.reclaimed != 0 {
 			t.Fatalf("reclaimed job leases = %d, want 0", result.reclaimed)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("daemon lease acquisition did not finish")
 	}
 	var owner, heartbeat string
@@ -375,7 +375,7 @@ func TestRevisionLeaseExpiryIsRecheckedAfterWriterWait(t *testing.T) {
 	<-started
 	select {
 	case <-firstSampled:
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("revision lease did not perform its initial expiry check")
 	}
 	select {
@@ -394,7 +394,7 @@ func TestRevisionLeaseExpiryIsRecheckedAfterWriterWait(t *testing.T) {
 		if err == nil || err.Error() != "job lease expiry must be in the future" {
 			t.Fatalf("revision lease result after expiry crossed during writer wait = %v", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("revision lease did not finish after writer release")
 	}
 	var count int

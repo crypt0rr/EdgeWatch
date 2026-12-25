@@ -327,7 +327,7 @@ func TestFTSBackfillBookkeepingWaitsForConcurrentWriter(t *testing.T) {
 		if err != nil {
 			t.Fatalf("bookkeeping after writer release: %v", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("bookkeeping did not resume after writer release")
 	}
 }

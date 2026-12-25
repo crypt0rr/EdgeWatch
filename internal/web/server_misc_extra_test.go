@@ -168,17 +168,17 @@ func TestServeListenerWriteDeadlineReleasesStalledReader(t *testing.T) {
 	}()
 	select {
 	case <-started:
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("handler did not start")
 	}
 	select {
 	case <-released:
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("stalled response did not honor the write deadline")
 	}
 	select {
 	case <-requestDone:
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("request writer did not finish")
 	}
 	_ = clientConn.Close()
@@ -189,7 +189,7 @@ func TestServeListenerWriteDeadlineReleasesStalledReader(t *testing.T) {
 		if err != nil {
 			t.Fatalf("server returned error: %v", err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("server did not shut down after stalled response")
 	}
 }
@@ -206,7 +206,7 @@ func TestStreamAppliesBoundedWriteDeadline(t *testing.T) {
 		server.stream(writer, request, session, defaultTenantStore(server))
 		close(done)
 	}()
-	deadlineAt := time.Now().Add(time.Second)
+	deadlineAt := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadlineAt) {
 		writer.mu.Lock()
 		count := len(writer.deadlines)
@@ -229,7 +229,7 @@ func TestStreamAppliesBoundedWriteDeadline(t *testing.T) {
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("SSE stream did not close after cancellation")
 	}
 }
@@ -247,12 +247,12 @@ func TestSSEWriteDeadlineReleasesStalledReader(t *testing.T) {
 	}()
 	select {
 	case <-writer.started:
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("SSE stream did not attempt its first write")
 	}
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("SSE stream did not release a stalled write")
 	}
 	waitForSSESubscribers(t, server, 0)
@@ -271,13 +271,13 @@ func TestSSEShutdownInterruptsStalledWrite(t *testing.T) {
 	}()
 	select {
 	case <-writer.started:
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("SSE stream did not attempt its first write")
 	}
 	server.signalShutdown()
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("SSE shutdown did not interrupt the stalled write")
 	}
 	waitForSSESubscribers(t, server, 0)
@@ -302,7 +302,7 @@ func TestSSEWriteHelpersRejectCanceledContext(t *testing.T) {
 
 func waitForSSESubscribers(t *testing.T, server *Server, want int) {
 	t.Helper()
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
 		server.mu.Lock()
 		got := len(server.subscribers)
@@ -348,7 +348,7 @@ func TestSSESubscriberLimits(t *testing.T) {
 	}()
 	select {
 	case <-limitedDone:
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		limitedCancel()
 		t.Fatal("global SSE limit did not refuse a new stream")
 	}
@@ -360,12 +360,12 @@ func TestSSESubscriberLimits(t *testing.T) {
 	cancelB()
 	select {
 	case <-doneA:
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("first SSE stream did not close")
 	}
 	select {
 	case <-doneB:
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("second SSE stream did not close")
 	}
 
@@ -384,7 +384,7 @@ func TestSSESubscriberLimits(t *testing.T) {
 	}()
 	select {
 	case <-perSessionDone:
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		perSessionCancel()
 		t.Fatal("per-session SSE limit did not refuse a new stream")
 	}
@@ -396,12 +396,12 @@ func TestSSESubscriberLimits(t *testing.T) {
 	cancelTwo()
 	select {
 	case <-doneOne:
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("per-session first stream did not close")
 	}
 	select {
 	case <-doneTwo:
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("per-session second stream did not close")
 	}
 }
@@ -414,7 +414,7 @@ func TestSSEAnonymousSubscriberUsesStableFallbackKeys(t *testing.T) {
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("anonymous SSE stream did not close")
 	}
 }
@@ -428,7 +428,7 @@ func TestSSEStreamsCloseOnShutdownSignal(t *testing.T) {
 	server.signalShutdown()
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("SSE stream did not close after shutdown signal")
 	}
 	server.mu.Lock()
@@ -470,7 +470,7 @@ func TestServeListenerWaitsForGracefulShutdown(t *testing.T) {
 	}()
 	select {
 	case <-started:
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("slow handler did not start")
 	}
 	cancel()
@@ -487,7 +487,7 @@ func TestServeListenerWaitsForGracefulShutdown(t *testing.T) {
 		if err != nil {
 			t.Fatalf("slow request failed: %v", err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("slow request did not finish")
 	}
 	select {
@@ -495,7 +495,7 @@ func TestServeListenerWaitsForGracefulShutdown(t *testing.T) {
 		if err != nil {
 			t.Fatalf("graceful server shutdown error: %v", err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("server did not finish after the handler drained")
 	}
 }

@@ -323,7 +323,7 @@ func TestPerimeterDeclareRejectsTenantStateChangeDuringInput(t *testing.T) {
 						if err != nil && !errors.Is(err, context.Canceled) {
 							t.Errorf("declaration cleanup: %v", err)
 						}
-					case <-time.After(time.Second):
+					case <-time.After(20 * time.Second):
 						t.Error("perimeter declaration did not stop during cleanup")
 					}
 				}
@@ -331,7 +331,7 @@ func TestPerimeterDeclareRejectsTenantStateChangeDuringInput(t *testing.T) {
 
 			select {
 			case <-started:
-			case <-time.After(time.Second):
+			case <-time.After(20 * time.Second):
 				t.Fatal("declaration did not begin reading the open input")
 			}
 			if _, err := s.DB.ExecContext(context.Background(), `UPDATE tenants SET state=? WHERE id=?`, test.state, unit.ID); err != nil {
@@ -350,7 +350,7 @@ func TestPerimeterDeclareRejectsTenantStateChangeDuringInput(t *testing.T) {
 				if !errors.Is(err, test.wantError) {
 					t.Errorf("declaration after tenant became %s = %v, want %v", test.state, err, test.wantError)
 				}
-			case <-time.After(time.Second):
+			case <-time.After(20 * time.Second):
 				t.Fatal("declaration did not finish after input closed")
 			}
 
@@ -393,7 +393,7 @@ func TestPerimeterDefaultFileInputClosesOnCancellation(t *testing.T) {
 		t.Fatalf("default file input = %T, stop=%v; want original file and cancellation callback", input, stop != nil)
 	}
 	cancel()
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
 		if _, err := file.Stat(); errors.Is(err, os.ErrClosed) {
 			return

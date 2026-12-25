@@ -1012,7 +1012,7 @@ func TestFinalizeManagedScanSerializesWithBaselineReset(t *testing.T) {
 	}()
 	select {
 	case <-entered:
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("finalization callback did not start")
 	}
 	resetDone := make(chan error, 1)

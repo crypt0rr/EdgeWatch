@@ -44,6 +44,10 @@ func (deadlineScanner) Scan(ctx context.Context, _ config.Job) (model.Snapshot, 
 type resumableTestScanner struct {
 	mu    sync.Mutex
 	calls map[int]int
+	// timesOut makes the first call for the second unit report a timeout at
+	// once, so that a test needs no short timeout that a busy machine also
+	// exceeds in the other calls. Otherwise that call waits for its context.
+	timesOut bool
 }
 
 func (s *resumableTestScanner) Version(context.Context) string { return "resumable-test" }
@@ -65,6 +69,12 @@ func (s *resumableTestScanner) ScanWorkUnit(ctx context.Context, _ config.Job, u
 	call := s.calls[unit.Sequence]
 	s.mu.Unlock()
 	if unit.Sequence == 1 && call == 1 {
+		if s.timesOut {
+			if _, ok := ctx.Deadline(); !ok {
+				return model.Snapshot{}, errors.New("the work unit runs without a deadline")
+			}
+			return model.Snapshot{}, context.DeadlineExceeded
+		}
 		<-ctx.Done()
 		return model.Snapshot{}, ctx.Err()
 	}
@@ -211,8 +221,8 @@ func TestResumableScanCheckpointsTimeoutAndRecovers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.Scanner = &resumableTestScanner{}
-	record, err := defaultTenant(s).CreateJob(ctx, config.NormalizeJob(config.Job{Name: "broad", Schedule: "0 * * * *", Timezone: "UTC", Targets: []string{"192.0.2.1"}, TCP: &config.Protocol{Ports: "1-2", Mode: "syn"}, Timeout: config.Duration(time.Second), ResumeWindow: config.Duration(time.Hour)}))
+	a.Scanner = &resumableTestScanner{timesOut: true}
+	record, err := defaultTenant(s).CreateJob(ctx, config.NormalizeJob(config.Job{Name: "broad", Schedule: "0 * * * *", Timezone: "UTC", Targets: []string{"192.0.2.1"}, TCP: &config.Protocol{Ports: "1-2", Mode: "syn"}, Timeout: config.Duration(time.Minute), ResumeWindow: config.Duration(time.Hour)}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +278,7 @@ func TestExpiredResumableCycleProducesFailureBeforeFreshCycle(t *testing.T) {
 	}
 	probe := &resumableTestScanner{}
 	a.Scanner = probe
-	record, err := defaultTenant(s).CreateJob(ctx, config.NormalizeJob(config.Job{Name: "expired", Schedule: "0 * * * *", Timezone: "UTC", Targets: []string{"192.0.2.1"}, TCP: &config.Protocol{Ports: "1-2", Mode: "syn"}, Timeout: config.Duration(time.Second), ResumeWindow: config.Duration(time.Hour)}))
+	record, err := defaultTenant(s).CreateJob(ctx, config.NormalizeJob(config.Job{Name: "expired", Schedule: "0 * * * *", Timezone: "UTC", Targets: []string{"192.0.2.1"}, TCP: &config.Protocol{Ports: "1-2", Mode: "syn"}, Timeout: config.Duration(time.Minute), ResumeWindow: config.Duration(time.Hour)}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,7 +329,7 @@ func TestCompletedCycleWithoutScanIsRecovered(t *testing.T) {
 	}
 	probe := &resumableTestScanner{}
 	a.Scanner = probe
-	record, err := defaultTenant(s).CreateJob(ctx, config.NormalizeJob(config.Job{Name: "promote", Schedule: "0 * * * *", Timezone: "UTC", Targets: []string{"192.0.2.1"}, TCP: &config.Protocol{Ports: "1-2", Mode: "syn"}, Timeout: config.Duration(time.Second), ResumeWindow: config.Duration(time.Hour)}))
+	record, err := defaultTenant(s).CreateJob(ctx, config.NormalizeJob(config.Job{Name: "promote", Schedule: "0 * * * *", Timezone: "UTC", Targets: []string{"192.0.2.1"}, TCP: &config.Protocol{Ports: "1-2", Mode: "syn"}, Timeout: config.Duration(time.Minute), ResumeWindow: config.Duration(time.Hour)}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -395,7 +405,7 @@ func TestStopRunWaitsForManualManagedRun(t *testing.T) {
 	}
 	select {
 	case <-blocking.started:
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("manual scan did not start")
 	}
 	stopped := make(chan struct{})
@@ -411,7 +421,7 @@ func TestStopRunWaitsForManualManagedRun(t *testing.T) {
 	close(blocking.release)
 	select {
 	case <-stopped:
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("shutdown did not wait for the manual scan")
 	}
 	select {
@@ -419,7 +429,7 @@ func TestStopRunWaitsForManualManagedRun(t *testing.T) {
 		if runErr != nil {
 			t.Fatalf("manual scan failed: %v", runErr)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("manual scan callback did not run")
 	}
 	scans, err := defaultTenant(s).ListJobScans(ctx, record.ID, 5)
@@ -483,7 +493,7 @@ func TestStartManagedRunAcceptsNextRunFromCompletionCallback(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %v", step.name, err)
 			}
-		case <-time.After(10 * time.Second):
+		case <-time.After(20 * time.Second):
 			t.Fatalf("%s did not finish", step.name)
 		}
 	}
@@ -513,7 +523,7 @@ func TestManagedRunReleaseKeepsNewerReservation(t *testing.T) {
 	}
 	select {
 	case <-blocking.started:
-	case <-time.After(10 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("managed scan did not start")
 	}
 	a.runs.replaceReservation(record.ID, "newer-reservation")
@@ -523,7 +533,7 @@ func TestManagedRunReleaseKeepsNewerReservation(t *testing.T) {
 		if value != "newer-reservation" {
 			t.Fatalf("reservation during completion callback = %v, want the newer reservation", value)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("completion callback did not run")
 	}
 	// StopRun waits for the earlier goroutine, including its deferred release.
@@ -546,7 +556,7 @@ func TestManagedRunReleasesReservationAfterPanic(t *testing.T) {
 	}
 	select {
 	case <-panicking.started:
-	case <-time.After(10 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("managed scan did not start")
 	}
 	a.StopRun()
@@ -571,7 +581,7 @@ func TestDaemonReturnsWhenLeaseIsLost(t *testing.T) {
 	a.heartbeatInterval = 10 * time.Millisecond
 	done := make(chan error, 1)
 	go func() { done <- a.Daemon(ctx) }()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for {
 		var owner string
 		if scanErr := s.DB.QueryRowContext(ctx, `SELECT owner FROM daemon_lease WHERE id=1`).Scan(&owner); scanErr == nil && owner != "" {
@@ -590,7 +600,7 @@ func TestDaemonReturnsWhenLeaseIsLost(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "daemon lease lost") {
 			t.Fatalf("daemon returned unexpected error: %v", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("daemon did not return after losing its lease")
 	}
 }
@@ -625,7 +635,7 @@ func TestDaemonStopsSharedManagedRunWhenLeaseIsLost(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- a.Daemon(boundCtx) }()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for {
 		var owner string
 		if scanErr := s.DB.QueryRowContext(ctx, `SELECT owner FROM daemon_lease WHERE id=1`).Scan(&owner); scanErr == nil && owner != "" {
@@ -642,7 +652,7 @@ func TestDaemonStopsSharedManagedRunWhenLeaseIsLost(t *testing.T) {
 	}
 	select {
 	case <-scanner.started:
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("managed scan did not start")
 	}
 	if _, err := s.DB.ExecContext(ctx, `UPDATE daemon_lease SET owner='other' WHERE id=1`); err != nil {
@@ -653,12 +663,12 @@ func TestDaemonStopsSharedManagedRunWhenLeaseIsLost(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "daemon lease lost") {
 			t.Fatalf("daemon returned unexpected error: %v", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("daemon did not stop the shared managed run after losing its lease")
 	}
 	select {
 	case <-completed:
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("managed scan callback did not run after daemon shutdown")
 	}
 	var owner string
@@ -691,7 +701,7 @@ func TestDaemonStartupPreservesLiveJobLease(t *testing.T) {
 	a.heartbeatInterval = 10 * time.Millisecond
 	done := make(chan error, 1)
 	go func() { done <- a.Daemon(ctx) }()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for {
 		var owner string
 		if scanErr := s.DB.QueryRowContext(ctx, `SELECT owner FROM daemon_lease WHERE id=1`).Scan(&owner); scanErr == nil && owner != "" {
@@ -719,7 +729,7 @@ func TestDaemonStartupPreservesLiveJobLease(t *testing.T) {
 		if err != nil {
 			t.Fatalf("daemon returned unexpected error: %v", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("daemon did not stop after cancellation")
 	}
 }
@@ -750,7 +760,7 @@ func TestManagedScanLeaseBlocksScopeEditUntilScanCompletes(t *testing.T) {
 	}()
 	select {
 	case <-blocking.started:
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("scan did not start")
 	}
 	changed := record.Job
@@ -764,7 +774,7 @@ func TestManagedScanLeaseBlocksScopeEditUntilScanCompletes(t *testing.T) {
 		if runErr != nil {
 			t.Fatalf("scan failed: %v", runErr)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("scan did not complete")
 	}
 }
@@ -795,7 +805,7 @@ func TestActiveScansReportsInFlightManagedScan(t *testing.T) {
 	}()
 	select {
 	case <-blocking.started:
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("scan did not start")
 	}
 	active := a.ActiveScans(store.DefaultTenantScope())
@@ -808,7 +818,7 @@ func TestActiveScansReportsInFlightManagedScan(t *testing.T) {
 		if runErr != nil {
 			t.Fatalf("scan failed: %v", runErr)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("scan did not complete")
 	}
 	if active := a.ActiveScans(store.DefaultTenantScope()); len(active) != 0 {
@@ -843,7 +853,7 @@ func TestHighCostManagedScanReportsProgressAndCanBeCanceled(t *testing.T) {
 	}()
 	select {
 	case <-blocking.started:
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("high-cost scan did not start")
 	}
 	active := a.ActiveScans(store.DefaultTenantScope())
@@ -855,7 +865,7 @@ func TestHighCostManagedScanReportsProgressAndCanBeCanceled(t *testing.T) {
 	}
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("canceled scan did not finish")
 	}
 	if scan.Status != "canceled" || scan.Error != "scan canceled" {
@@ -923,7 +933,7 @@ func TestManagedTerminalOutcomesQueueNotifications(t *testing.T) {
 	}()
 	select {
 	case <-blocking.started:
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("cancellable scan did not start")
 	}
 	active := a.ActiveScans(store.DefaultTenantScope())
@@ -935,7 +945,7 @@ func TestManagedTerminalOutcomesQueueNotifications(t *testing.T) {
 	}
 	select {
 	case <-canceledDone:
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("canceled scan did not finish")
 	}
 	if !errors.Is(canceledErr, context.Canceled) || canceled.Status != "canceled" || len(canceledEvents) != 1 || canceledEvents[0].Type != "scan-canceled" {

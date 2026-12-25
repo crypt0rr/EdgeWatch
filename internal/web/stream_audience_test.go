@@ -176,7 +176,7 @@ func TestSSEStreamReplaysAndDeliversOnlyItsAudience(t *testing.T) {
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("SSE stream did not close")
 	}
 

@@ -398,7 +398,7 @@ func TestRestoreStagingCleanupWaitsForActiveRestore(t *testing.T) {
 		if err != nil {
 			t.Fatalf("dry run after active restore released guard: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("dry run did not proceed after active restore released guard")
 	}
 	if _, err := os.Stat(activeDir); !errors.Is(err, os.ErrNotExist) {

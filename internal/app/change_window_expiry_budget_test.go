@@ -46,7 +46,8 @@ func TestExpireChangeWindowsStopsAtHeartbeatBudgetWhenWriterIsBusy(t *testing.T)
 	start := time.Now()
 	a.expireChangeWindows(ctx, db.System(), false)
 	elapsed := time.Since(start)
-	if elapsed > time.Second {
+	// Without the budget, the pass waits for SQLite's busy timeout of 5 s.
+	if elapsed > 4*time.Second {
 		t.Fatalf("expiry pass with a held writer took %s; want it bounded by the 100 ms heartbeat budget", elapsed)
 	}
 	if _, err := writer.ExecContext(ctx, `ROLLBACK`); err != nil {

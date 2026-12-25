@@ -400,7 +400,7 @@ func TestScanSlotsAreKeyedByTheJobsTenant(t *testing.T) {
 	case <-sc.started:
 	case err := <-doneB:
 		t.Fatalf("tenant B's run returned before it scanned: %v", err)
-	case <-time.After(10 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("tenant B's run did not start")
 	}
 	go func() {
@@ -421,7 +421,7 @@ func TestScanSlotsAreKeyedByTheJobsTenant(t *testing.T) {
 	}
 	select {
 	case <-sc.started:
-	case <-time.After(10 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("tenant A's run did not start")
 	}
 	sc.finish <- struct{}{}

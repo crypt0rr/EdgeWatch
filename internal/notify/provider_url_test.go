@@ -340,7 +340,7 @@ func TestProviderTimeoutCoversInitialization(t *testing.T) {
 	go func() { result <- RunSendChild(strings.NewReader(string(payload))) }()
 	select {
 	case err = <-result:
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("the notification child did not return after its provider timeout")
 	}
 	var childErr *ChildExitError

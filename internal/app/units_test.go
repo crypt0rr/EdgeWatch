@@ -126,7 +126,7 @@ func TestDisableUnitPausesTheUnitsWork(t *testing.T) {
 	runningB := run(f.jobB)
 	select {
 	case <-sc.started:
-	case <-time.After(10 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("tenant B's scan did not start")
 	}
 	queuedB := run(second)
@@ -147,7 +147,7 @@ func TestDisableUnitPausesTheUnitsWork(t *testing.T) {
 	}
 	select {
 	case <-sc.started:
-	case <-time.After(10 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("tenant A's queued run did not start after tenant B's scan was cancelled")
 	}
 	sc.finish <- struct{}{}

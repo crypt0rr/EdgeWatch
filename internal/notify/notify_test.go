@@ -443,7 +443,7 @@ func TestConcurrentDrainsDoNotDuplicateDelivery(t *testing.T) {
 	go func() { firstDone <- notifier.Drain(context.Background()) }()
 	select {
 	case <-entered:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("first drain did not reach webhook")
 	}
 	secondDone := make(chan error, 1)
@@ -725,7 +725,7 @@ func TestSafeSendContextWaitsForInFlightSendAfterCancellation(t *testing.T) {
 	go func() { done <- safeSendContext(ctx, destination, "test") }()
 	select {
 	case <-entered:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("notification send did not reach the provider")
 	}
 	cancel()
@@ -738,7 +738,7 @@ func TestSafeSendContextWaitsForInFlightSendAfterCancellation(t *testing.T) {
 		if errors.Is(err, context.Canceled) {
 			t.Fatalf("cancelled in-flight send returned context cancellation: %v", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("in-flight notification send did not settle")
 	}
 }
@@ -764,7 +764,7 @@ func TestSafeSendContextBoundsProviderThatIgnoresCancellation(t *testing.T) {
 	go func() { done <- safeSendContext(context.Background(), "generic://ignored", "test") }()
 	select {
 	case <-entered:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("provider was not invoked")
 	}
 	select {
@@ -774,7 +774,7 @@ func TestSafeSendContextBoundsProviderThatIgnoresCancellation(t *testing.T) {
 		if !errors.Is(err, ErrNotificationSendIndeterminate) || !errors.Is(err, ErrNotificationProviderTimeout) {
 			t.Fatalf("bounded provider error = %v, want an indeterminate provider timeout", err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("provider timeout did not return")
 	}
 }

@@ -23,11 +23,11 @@ func startTestDaemon(t *testing.T, a *App, db *store.Store) (context.CancelFunc,
 		cancel()
 		select {
 		case <-done:
-		case <-time.After(10 * time.Second):
+		case <-time.After(20 * time.Second):
 			t.Error("daemon did not stop")
 		}
 	})
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for a.currentDaemonOwner() == "" {
 		if time.Now().After(deadline) {
 			t.Fatal("daemon did not acquire its lease")
@@ -102,7 +102,7 @@ func TestManagedFinalizationRenewsTheDaemonLeaseForItsWorkBudget(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("managed scan did not finish")
 	}
 	lease, err := db.System().DaemonLeaseStatus(context.Background())
@@ -143,7 +143,7 @@ func TestDaemonLoopKeepsServingWhileAFinalizationHoldsTheWriter(t *testing.T) {
 		defer a.scheduleMu.Unlock()
 		return a.scheduleSpecs[record.ID]
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for scheduleSpec() != initialSpec && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -164,7 +164,7 @@ func TestDaemonLoopKeepsServingWhileAFinalizationHoldsTheWriter(t *testing.T) {
 		now := time.Now().UTC()
 		scan := model.Scan{ID: "held-finalization", JobID: record.ID, JobRevision: record.Revision, Job: record.Job.Name, StartedAt: now, FinishedAt: now, Status: "canceled", Error: "scan canceled", ConfigHash: record.Job.SecurityHash()}
 		_, err := db.System().FinalizeManagedScanWithOptions(ctx, &scan, record.ID, scan.ConfigHash, nil, store.ManagedScanFinalizationOptions{
-			WriterWaitTimeout: 5 * time.Second, WorkTimeout: workBudget, DaemonOwner: a.currentDaemonOwner(),
+			WriterWaitTimeout: 20 * time.Second, WorkTimeout: workBudget, DaemonOwner: a.currentDaemonOwner(),
 		}, func(*model.JobState, *model.Scan, store.IncidentReminderSettings) ([]model.Event, error) {
 			close(holding)
 			<-release
@@ -174,7 +174,9 @@ func TestDaemonLoopKeepsServingWhileAFinalizationHoldsTheWriter(t *testing.T) {
 	}()
 	select {
 	case <-holding:
-	case <-time.After(10 * time.Second):
+	case err := <-finalized:
+		t.Fatalf("the simulated finalization ended without the writer: %v", err)
+	case <-time.After(20 * time.Second):
 		t.Fatal("the simulated finalization did not take the writer")
 	}
 	released := false
@@ -191,7 +193,7 @@ func TestDaemonLoopKeepsServingWhileAFinalizationHoldsTheWriter(t *testing.T) {
 		t.Fatalf("health while the finalization holds the writer = %#v, %v", health, err)
 	}
 	a.RefreshSchedules()
-	deadline = time.Now().Add(5 * time.Second)
+	deadline = time.Now().Add(20 * time.Second)
 	for scheduleSpec() != updatedSpec && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -199,7 +201,7 @@ func TestDaemonLoopKeepsServingWhileAFinalizationHoldsTheWriter(t *testing.T) {
 		t.Fatalf("the daemon loop schedule while the writer was held = %q, want %q", got, updatedSpec)
 	}
 	// Several heartbeats time out meanwhile; none counts as a miss.
-	deadline = time.Now().Add(5 * time.Second)
+	deadline = time.Now().Add(20 * time.Second)
 	for strings.Count(logs.String(), "daemon heartbeat waits while a scan finalization holds the database writer") < 4 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -221,7 +223,7 @@ func TestDaemonLoopKeepsServingWhileAFinalizationHoldsTheWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Once the writer is free the regular heartbeat records the current time.
-	deadline = time.Now().Add(5 * time.Second)
+	deadline = time.Now().Add(20 * time.Second)
 	for {
 		lease, err := db.System().DaemonLeaseStatus(ctx)
 		if err != nil {
@@ -312,7 +314,7 @@ func TestDaemonLoopRetriesExternalSQLiteBusyHeartbeats(t *testing.T) {
 			release()
 		}
 	}()
-	deadline := time.Now().Add(4 * time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for strings.Count(logs.String(), "daemon heartbeat timed out waiting for the database writer") < 4 && time.Now().Before(deadline) {
 		select {
 		case err := <-done:
@@ -333,7 +335,7 @@ func TestDaemonLoopRetriesExternalSQLiteBusyHeartbeats(t *testing.T) {
 	}
 	release()
 	released = true
-	deadline = time.Now().Add(4 * time.Second)
+	deadline = time.Now().Add(20 * time.Second)
 	for {
 		lease, err := db.System().DaemonLeaseStatus(ctx)
 		if err != nil {

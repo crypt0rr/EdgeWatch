@@ -1087,7 +1087,7 @@ func TestExpireChangeWindowSamplesClockAfterWriterAndIsIdempotent(t *testing.T) 
 		if sample.Before(end) {
 			t.Fatalf("expiry clock sample %s precedes the stored end %s", sample, end)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("expiry never sampled its clock after the writer was released")
 	}
 	if err := <-done; err != nil {

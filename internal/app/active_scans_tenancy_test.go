@@ -33,7 +33,7 @@ func TestActiveScansAndCancelStayInTheirUnit(t *testing.T) {
 		}()
 		select {
 		case <-sc.started:
-		case <-time.After(10 * time.Second):
+		case <-time.After(20 * time.Second):
 			t.Fatalf("the scan of job %s did not start", record.ID)
 		}
 		scope := f.a

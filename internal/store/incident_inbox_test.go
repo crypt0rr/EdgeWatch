@@ -1035,7 +1035,7 @@ func TestIncidentInboxSnapshotDecodesAreSerializedAcrossRequests(t *testing.T) {
 	go func() { completed <- classify(firstKey) }()
 	select {
 	case <-firstDecode:
-	case <-time.After(5 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("first snapshot decode did not start")
 	}
 	go func() { completed <- classify(secondKey) }()
@@ -1102,7 +1102,7 @@ func TestIncidentInboxSnapshotDecodeYieldsBetweenKeys(t *testing.T) {
 		}()
 		select {
 		case <-firstDecodeStarted:
-		case <-time.After(5 * time.Second):
+		case <-time.After(20 * time.Second):
 			t.Fatal("first request did not start its snapshot decode")
 		}
 		go func() {

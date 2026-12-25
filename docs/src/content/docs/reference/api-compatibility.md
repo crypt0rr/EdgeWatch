@@ -454,6 +454,17 @@ Providing either replaces them. Responses remain write-only and contain
 provider metadata, never the URL or fields. Existing clients can continue to
 send `url` unchanged.
 
+## Host inventory
+
+`GET /api/v1/hosts` returns one row for each address: its newest successful
+result across all jobs. From v0.48.0 a row can also carry `other_jobs`, the
+newest successful results that up to five other jobs have for the address, with
+`job_id`, `job`, `scan_id`, `scanned_at`, and for each covered protocol its
+`open_ports` and `open_filtered_ports`. `other_jobs_total` counts all of those
+jobs. Both fields are absent when no other job that is not archived covers the
+address. The `q`, `protocol`, and `has_open_ports` parameters still read only
+the row's own result.
+
 ## Job and scanner profile limits
 
 `GET /api/v1/scanner/capabilities` includes `max_job_hosts` from v0.36.0: the

@@ -82,6 +82,34 @@ describe('global hosts explorer', () => {
     return Array.from(container.querySelectorAll('h2')).find(heading => heading.textContent === 'Scanned hosts') ?? null
   }
 
+  it('names the other jobs that cover an address below its row', async () => {
+    const [host, archived] = response.hosts
+    const jobs = [
+      { job_id: 'job-udp', job: 'udp weekly', scan_id: 'scan/udp', scanned_at: '2026-09-11T07:00:00Z', protocols: [{ protocol: 'udp', open_ports: 1, open_filtered_ports: 2 }] },
+      { job_id: 'job-both', job: 'full monthly', scan_id: 'scan-both', scanned_at: '2026-09-10T07:00:00Z', protocols: [{ protocol: 'tcp', open_ports: 0, open_filtered_ports: 0 }, { protocol: 'udp', open_ports: 1, open_filtered_ports: 0 }] },
+    ]
+    vi.mocked(listHosts).mockResolvedValue({ ...response, hosts: [{ ...host, other_jobs: jobs, other_jobs_total: 7 }, { ...archived, other_jobs: jobs.slice(0, 1), other_jobs_total: 1 }] })
+    await renderPage('/hosts?protocol=tcp')
+    const [active, retired] = Array.from(container.querySelectorAll('.host-other-jobs'))
+    expect(active.textContent).toContain('Also covered by 7 other jobs')
+    expect(active.textContent).toContain('UDP 1 open and 2 open|filtered')
+    expect(active.textContent).toContain('TCP 0 open · UDP 1 open')
+    expect(active.textContent).toContain('and 5 more')
+    expect(retired.textContent).toContain('Also covered by 1 other job')
+    expect(retired.textContent).not.toContain('more')
+    const links = Array.from(active.querySelectorAll('a'))
+    expect(links.map(link => link.getAttribute('href'))).toEqual(['/scans/scan%2Fudp/hosts/198.51.100.10', '/scans/scan-both/hosts/198.51.100.10'])
+    expect(links[0].textContent).toBe('udp weekly result for 198.51.100.10')
+    // A link must not sit inside the row, which is a link itself.
+    expect(container.querySelector('a a')).toBeNull()
+  })
+
+  it('shows nothing below the row of an address that one job covers', async () => {
+    await renderPage()
+    expect(container.querySelectorAll('.host-row')).toHaveLength(2)
+    expect(container.querySelector('.host-other-jobs')).toBeNull()
+  })
+
   it('focuses the reloaded panel heading after Go to first page', async () => {
     let releaseFirstPage!: () => void
     const firstPage = new Promise<GlobalHostsResponse>(resolve => { releaseFirstPage = () => resolve(response) })

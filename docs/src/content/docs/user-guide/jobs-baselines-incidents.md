@@ -467,6 +467,15 @@ IP. A host detail page shows configured-target relationships, TCP/UDP coverage,
 positive ports, services, scanner provenance, and summarized closed/filtered
 results. Opening a public host may load normalized RDAP information from the
 authoritative registry; raw responses and contact records are not retained.
+
+When several jobs scan the same address, for example an hourly TCP job and a
+weekly UDP job, its row shows the newest result of all of them. Below the row,
+**Also covered by** names up to five other jobs whose newest successful scan
+has a result for the address, with their open ports and a link to that result,
+and counts any others. Archived jobs are not named. The search and the filters
+read only the result in the row: a host whose newest result comes from a UDP
+job does not match the TCP filter, although a TCP job covers it too.
+
 Host searches cover partial IP addresses, DNS names, targets, job names, and
 service names or products. Enter at least 3 and no more than 256 characters;
 searches stay on the indexed path and service names/products are prioritized

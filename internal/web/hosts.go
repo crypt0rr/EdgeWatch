@@ -48,11 +48,35 @@ type allHostSummary struct {
 	ScanID      string    `json:"scan_id"`
 	ScannedAt   time.Time `json:"scanned_at"`
 	DataQuality string    `json:"data_quality"`
+	// OtherJobs names the newest of the other jobs that cover the address
+	// now, and OtherJobsTotal counts all of them. The filters, the search and
+	// the counts above read only the newest result of the address.
+	OtherJobs      []hostJobSummary `json:"other_jobs,omitempty"`
+	OtherJobsTotal int              `json:"other_jobs_total,omitempty"`
 	// host keeps the complete evidence for compatibility merges. It is not
 	// serialized; the regular indexed path already returns the summary from
 	// SQLite, while the mixed legacy path needs service/hostname fields for the
 	// same search semantics.
 	host model.HostObservation
+}
+
+// maxHostOtherJobs bounds the jobs that a host of the inventory names.
+const maxHostOtherJobs = 5
+
+// hostJobSummary is what the newest successful scan of another job found at
+// the address of a host.
+type hostJobSummary struct {
+	JobID     string                `json:"job_id"`
+	Job       string                `json:"job"`
+	ScanID    string                `json:"scan_id"`
+	ScannedAt time.Time             `json:"scanned_at"`
+	Protocols []hostJobPortsSummary `json:"protocols"`
+}
+
+type hostJobPortsSummary struct {
+	Protocol          string `json:"protocol"`
+	OpenPorts         int    `json:"open_ports"`
+	OpenFilteredPorts int    `json:"open_filtered_ports"`
 }
 
 type hostProtocolSummary struct {
@@ -85,6 +109,45 @@ func allSummaryFromIndexedHost(item store.LatestScanHost) allHostSummary {
 		DataQuality: item.DataQuality,
 		host:        item.Host,
 	}
+}
+
+// addOtherJobs names, for each host of one page of the inventory, the other
+// jobs that cover its address.
+func addOtherJobs(ctx context.Context, ts *store.TenantStore, hosts []allHostSummary) error {
+	addresses := make([]string, 0, len(hosts))
+	for _, host := range hosts {
+		addresses = append(addresses, host.Address)
+	}
+	coverage, err := ts.ListHostJobCoverage(ctx, addresses)
+	if err != nil {
+		return err
+	}
+	for index := range hosts {
+		host := &hosts[index]
+		for _, job := range coverage[host.Address] {
+			if job.JobID == host.JobID {
+				continue
+			}
+			host.OtherJobsTotal++
+			if len(host.OtherJobs) < maxHostOtherJobs {
+				host.OtherJobs = append(host.OtherJobs, hostJobSummaryFromCoverage(job))
+			}
+		}
+	}
+	return nil
+}
+
+func hostJobSummaryFromCoverage(job store.HostJobCoverage) hostJobSummary {
+	summary := hostJobSummary{JobID: job.JobID, Job: job.Job, ScanID: job.ScanID, ScannedAt: job.ScannedAt, Protocols: []hostJobPortsSummary{}}
+	for _, protocol := range []struct {
+		name  string
+		ports *store.HostPortCounts
+	}{{"tcp", job.TCP}, {"udp", job.UDP}} {
+		if protocol.ports != nil {
+			summary.Protocols = append(summary.Protocols, hostJobPortsSummary{Protocol: protocol.name, OpenPorts: protocol.ports.Open, OpenFilteredPorts: protocol.ports.OpenFiltered})
+		}
+	}
+	return summary
 }
 
 func parseHostPagination(r *http.Request) (int, int, error) {
@@ -666,6 +729,10 @@ func (s *Server) listHosts(w http.ResponseWriter, r *http.Request, ts *store.Ten
 		for _, item := range indexed.Items {
 			items = append(items, allSummaryFromIndexedHost(item))
 		}
+		if err := addOtherJobs(r.Context(), ts, items); err != nil {
+			s.writeInternalError(w, r, "store", err)
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"hosts": items, "pagination": paginationJSON(offset, limit, indexed.Total)})
 		return
 	}
@@ -747,6 +814,10 @@ func (s *Server) listHosts(w http.ResponseWriter, r *http.Request, ts *store.Ten
 	}
 	if filtered == nil {
 		filtered = []allHostSummary{}
+	}
+	if err := addOtherJobs(r.Context(), ts, filtered); err != nil {
+		s.writeInternalError(w, r, "store", err)
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"hosts": filtered, "pagination": paginationJSON(offset, limit, total)})
 }

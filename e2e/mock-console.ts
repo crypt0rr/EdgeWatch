@@ -789,7 +789,7 @@ export async function mockConsole(page: Page, role: ConsoleRole = 'administrator
     if (path === '/incidents/summary' && method === 'GET') { await json<IncidentInboxSummary>({ active_count: incidents.length }); return }
     if (routeAuditFixtures && path === '/events' && method === 'GET') { await json({ events: [activityEvent], pagination: pagination(1, 20) }); return }
     if (path === '/hosts' && method === 'GET') {
-      const hosts = [{ ...host, job_id: 'job-1', job: 'fixture-job', scan_id: 'scan-1', scanned_at: scan.finished_at, open_ports: 1, open_filtered_ports: 0, has_open_ports: true, data_quality: 'detailed' }]
+      const hosts = [{ ...host, job_id: 'job-1', job: 'fixture-job', scan_id: 'scan-1', scanned_at: scan.finished_at, open_ports: 1, open_filtered_ports: 0, has_open_ports: true, data_quality: 'detailed', other_jobs: [{ job_id: 'job-2', job: 'fixture-udp-job', scan_id: 'scan-2', scanned_at: scan.finished_at, protocols: [{ protocol: 'udp', open_ports: 1, open_filtered_ports: 2 }] }], other_jobs_total: 1 }]
       await json({ hosts, pagination: pagination(hosts.length) }); return
     }
     if (path === '/jobs' && method === 'GET') { await json({ jobs: createdJob ? [unitJob, createdJob] : [unitJob] }); return }

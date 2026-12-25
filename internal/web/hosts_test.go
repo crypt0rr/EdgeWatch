@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -402,6 +403,99 @@ func TestAllHostsReturnsLatestSuccessfulResultPerAddress(t *testing.T) {
 		if host.Job != "global-hosts" {
 			t.Fatalf("job search returned a different job: %#v", response.Hosts)
 		}
+	}
+}
+
+func TestAllHostsNamesTheOtherJobsThatCoverAnAddress(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db, err := store.Open(storetest.FreshPath(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	cfg := &config.Config{Version: 1, Database: db.Path, Retention: config.Duration(24 * time.Hour), Scheduler: config.Scheduler{MaxConcurrent: 1}, Web: config.Web{Listen: "127.0.0.1:8080"}}
+	a, err := app.New(cfg, db, "missing-nmap", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := NewServer(a, db, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	const shared, alone, legacy = "198.51.100.40", "198.51.100.41", "198.51.100.42"
+	now := time.Now().UTC().Truncate(time.Second)
+	jobIDs := map[string]string{}
+	// The newest scan is the UDP job's. The jobs behind it are older by one
+	// minute each, and there are more of them than a host names.
+	names := []string{"udp-hourly", "tcp-daily", "third", "fourth", "fifth", "sixth", "seventh"}
+	for age, name := range names {
+		record, err := defaultTenant(db).CreateJob(ctx, config.NormalizeJob(config.Job{Name: name, Schedule: "0 * * * *", Timezone: "UTC", Targets: []string{"198.51.100.40/30"}, TCP: &config.Protocol{Ports: "22", Mode: "syn"}}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		jobIDs[name] = record.ID
+		protocols := []model.ProtocolObservation{{Protocol: "tcp", ScannedPorts: "22,443", ScannedPortCount: 2, Ports: []model.PortObservation{{Port: 22, State: "open"}, {Port: 443, State: "open"}}}}
+		hosts := []model.HostObservation{}
+		switch name {
+		case "udp-hourly":
+			protocols = []model.ProtocolObservation{{Protocol: "udp", ScannedPorts: "53", ScannedPortCount: 1, Ports: []model.PortObservation{{Port: 53, State: "open|filtered"}}}}
+			hosts = append(hosts, model.HostObservation{Address: alone, Protocols: protocols})
+		case "tcp-daily":
+			hosts = append(hosts, model.HostObservation{Address: legacy, Protocols: protocols})
+		}
+		finished := now.Add(-time.Duration(age) * time.Minute)
+		scan := model.Scan{ID: name + "-scan", JobID: record.ID, JobRevision: record.Revision, Job: name, StartedAt: finished, FinishedAt: finished, Status: "success", Snapshot: model.Snapshot{Hosts: append(hosts, model.HostObservation{Address: shared, Protocols: protocols})}}
+		if err := db.System().SaveScan(ctx, scan); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list := func(query string) map[string]allHostSummary {
+		t.Helper()
+		recorder := httptest.NewRecorder()
+		server.listHosts(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/hosts"+query, nil), defaultTenantStore(server))
+		var response struct {
+			Hosts []allHostSummary `json:"hosts"`
+		}
+		if err := json.Unmarshal(recorder.Body.Bytes(), &response); recorder.Code != http.StatusOK || err != nil {
+			t.Fatalf("host list = %d, %v: %s", recorder.Code, err, recorder.Body.String())
+		}
+		byAddress := map[string]allHostSummary{}
+		for _, host := range response.Hosts {
+			byAddress[host.Address] = host
+		}
+		return byAddress
+	}
+	check := func(hosts map[string]allHostSummary) {
+		t.Helper()
+		host := hosts[shared]
+		if host.Job != "udp-hourly" || host.OtherJobsTotal != 6 || len(host.OtherJobs) != maxHostOtherJobs {
+			t.Fatalf("shared address = job %q with %d of %d other jobs", host.Job, len(host.OtherJobs), host.OtherJobsTotal)
+		}
+		for index, job := range host.OtherJobs {
+			name := names[index+1]
+			want := hostJobSummary{JobID: jobIDs[name], Job: name, ScanID: name + "-scan", ScannedAt: now.Add(-time.Duration(index+1) * time.Minute), Protocols: []hostJobPortsSummary{{Protocol: "tcp", OpenPorts: 2}}}
+			if !reflect.DeepEqual(job, want) {
+				t.Errorf("other job %d = %+v, want %+v", index, job, want)
+			}
+		}
+	}
+
+	hosts := list("")
+	check(hosts)
+	if host := hosts[alone]; host.Job != "udp-hourly" || host.OtherJobsTotal != 0 || host.OtherJobs != nil {
+		t.Fatalf("an address of one job names other jobs: %+v", host)
+	}
+	// The filter reads the newest result, which has no TCP coverage.
+	if filtered := list("?protocol=tcp"); len(filtered) != 1 || filtered[legacy].Job != "tcp-daily" {
+		t.Fatalf("TCP hosts = %+v", filtered)
+	}
+
+	// The list also names them when it merges scans from before the host
+	// index, which it builds from the snapshots in memory.
+	if _, err := db.DB.ExecContext(ctx, `DELETE FROM scan_hosts WHERE scan_id='seventh-scan'`); err != nil {
+		t.Fatal(err)
+	}
+	merged := list("")
+	if host := merged[shared]; host.OtherJobsTotal != 5 || len(host.OtherJobs) != maxHostOtherJobs || host.OtherJobs[0].Job != "tcp-daily" {
+		t.Fatalf("merged list = %+v", host)
 	}
 }
 

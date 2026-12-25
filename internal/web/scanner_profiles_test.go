@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -78,4 +79,39 @@ func TestScannerProfileMutationsMapAuditUnavailableToServiceUnavailable(t *testi
 	assertAuditUnavailable("create", call(http.MethodPost, "", `{"name":"new profile","engine":"nmap","password":"administrator password"}`))
 	assertAuditUnavailable("update", call(http.MethodPut, profile.ID, `{"name":"updated profile","engine":"nmap","password":"administrator password","revision":1}`))
 	assertAuditUnavailable("archive", call(http.MethodDelete, profile.ID, `{"password":"administrator password","revision":1}`))
+}
+
+// A job pinned to a revision with a tuning value that new profiles refuse can
+// still be edited, and keeps the value.
+func TestJobPinnedToRefusedTuningCanStillBeSaved(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	server, db, _ := newUsersTestServer(t)
+	tenant := defaultTenant(db)
+	tuning := func(timeout string) config.ScannerProfile {
+		return config.ScannerProfile{Engine: config.EngineNmap, NmapArgs: []string{config.PlaceholderAddress, config.PlaceholderPorts, config.PlaceholderStructuredOutput, "--host-timeout", timeout}}
+	}
+	profile, err := tenant.CreateScannerProfile(ctx, "Stored before the check", "", tuning("9999"), "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(config.NormalizeScannerProfile(tuning("10800")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{`UPDATE scanner_profiles SET definition_json=? WHERE id=?`, `UPDATE scanner_profile_revisions SET definition_json=? WHERE profile_id=?`} {
+		if _, err := db.DB.ExecContext(ctx, statement, raw, profile.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	job := config.NormalizeJob(config.Job{Name: "pinned", Schedule: "0 * * * *", Timezone: "UTC", Targets: []string{"192.0.2.10"}, TCP: &config.Protocol{Ports: "443", Mode: "connect", ProfileID: profile.ID, ProfileRevision: 1}})
+	if err := server.applySelectedScannerProfile(ctx, tenant, &job, true, true); err != nil {
+		t.Fatalf("resolving the pinned revision = %v", err)
+	}
+	if _, err := tenant.CreateJob(ctx, job); err != nil {
+		t.Fatalf("saving the job = %v", err)
+	}
+	if args := strings.Join(job.TCP.NmapArgs, " "); !strings.HasSuffix(args, "--host-timeout 10800") {
+		t.Fatalf("arguments of the job = %q", args)
+	}
 }

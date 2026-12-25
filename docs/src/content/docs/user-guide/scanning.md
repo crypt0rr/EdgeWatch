@@ -253,6 +253,27 @@ working for the jobs that use it, and the daemon logs a warning naming those
 arguments each time such a job scans. Saving the profile again requires
 removing them; then update the jobs to the new revision.
 
+## Nmap tuning values
+
+A scanner profile can set Nmap's timing options, such as `--host-timeout` or
+`--max-rate`. Nmap itself refuses some values, and then a scan that uses the
+profile fails. EdgeWatch refuses them when you validate or save a profile:
+
+| Option | Refused | Use instead |
+| --- | --- | --- |
+| `--host-timeout` | a number of 10000 or more without a unit | `10800s` or `3h` |
+| `--initial-rtt-timeout`, `--min-rtt-timeout`, `--max-rtt-timeout` | a number of 50 or more without a unit | `500ms` or `50s` |
+| `--max-rtt-timeout` | less than 5 milliseconds | `5ms` or more |
+| Every option that takes a time | the units `us` and `ns` | `ms`, `s`, `m`, or `h` |
+| `--min-rate`, `--min-hostgroup`, `--min-parallelism` | a value above the matching `--max-` option | a value up to that maximum |
+
+A number without a unit means seconds.
+
+A profile revision that was saved with such a value before EdgeWatch refused it
+does not change. You can still open the profile, and the jobs that use the
+revision fail with the same Nmap error as before. To repair them, correct the
+value, save the profile, and select **Apply latest profile** in each job.
+
 ## Scanner output
 
 Nmap's terminal status stream is only a progress hint while Nmap writes its

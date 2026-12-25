@@ -141,6 +141,14 @@ func testScannerProfileRouteLifecycle(t *testing.T, base string) {
 			t.Fatalf("%s with a library NSE argument = %d: %s", endpoint, got.Code, got.Body.String())
 		}
 	}
+	// The same holds for tuning values that Nmap refuses.
+	refusedTuning := `{"engine":"nmap","nmap_args":["{address}","{ports}","{structured_output}","--host-timeout","10800"]}`
+	if got := request(admin, http.MethodPost, "validate", refusedTuning); got.Code != http.StatusBadRequest || !strings.Contains(got.Body.String(), "nmap_args") || !strings.Contains(got.Body.String(), "needs a unit") {
+		t.Fatalf("validate with a host timeout that Nmap refuses = %d: %s", got.Code, got.Body.String())
+	}
+	if got := request(admin, http.MethodPost, "preview", refusedTuning); got.Code != http.StatusOK {
+		t.Fatalf("preview with a host timeout that Nmap refuses = %d: %s", got.Code, got.Body.String())
+	}
 
 	if got := request(admin, http.MethodPut, createdJSON.ID, `{"name":"missing revision","engine":"nmap","password":"administrator password"}`); got.Code != http.StatusBadRequest {
 		t.Fatalf("missing revision status = %d", got.Code)

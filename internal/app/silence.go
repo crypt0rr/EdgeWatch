@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -53,7 +54,7 @@ func (a *App) checkJobSilence(ctx context.Context, now time.Time) {
 	}
 	scopes, err := a.Store.System().ActiveTenantScopes(ctx)
 	if err != nil {
-		a.silenceLogger().Warn("job silence watchdog could not list jobs", "error", err)
+		a.warnUnlessStopping(ctx, "job silence watchdog could not list jobs", err)
 		return
 	}
 	parser := cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
@@ -69,7 +70,7 @@ func (a *App) checkTenantJobSilence(ctx context.Context, scope store.TenantScope
 	ts := a.Store.Tenant(scope)
 	jobs, err := ts.ListJobs(ctx, false)
 	if err != nil {
-		a.silenceLogger().Warn("job silence watchdog could not list jobs", "error", err)
+		a.warnUnlessStopping(ctx, "job silence watchdog could not list jobs", err)
 		return
 	}
 	system := a.Store.System()
@@ -79,7 +80,7 @@ func (a *App) checkTenantJobSilence(ctx context.Context, scope store.TenantScope
 		}
 		reference, err := system.JobSilenceReference(ctx, record.ID, record.CreatedAt, now)
 		if err != nil {
-			a.silenceLogger().Warn("job silence watchdog could not determine reference", "job", record.Job.Name, "error", err)
+			a.warnUnlessStopping(ctx, "job silence watchdog could not determine reference", err, "job", record.Job.Name)
 			continue
 		}
 		if reference.IsZero() {
@@ -98,7 +99,7 @@ func (a *App) checkTenantJobSilence(ctx context.Context, scope store.TenantScope
 		}
 		due, err := system.JobSilenceDue(ctx, record.ID, record.CreatedAt, now, threshold)
 		if err != nil {
-			a.silenceLogger().Warn("job silence watchdog failed", "job", record.Job.Name, "error", err)
+			a.warnUnlessStopping(ctx, "job silence watchdog failed", err, "job", record.Job.Name)
 			continue
 		}
 		if !due {
@@ -108,7 +109,7 @@ func (a *App) checkTenantJobSilence(ctx context.Context, scope store.TenantScope
 		if a.Notifier != nil {
 			destinations, err = a.Notifier.Tenant(ts).QueueDestinationsForJob(ctx, record.Job)
 			if err != nil {
-				a.silenceLogger().Warn("job silence notification destinations unavailable", "job", record.Job.Name, "error", err)
+				a.warnUnlessStopping(ctx, "job silence notification destinations unavailable", err, "job", record.Job.Name)
 				// Do not advance the durable watchdog state when destinations
 				// cannot be resolved. Recording the event would also advance its
 				// exponential backoff without creating an outbox row, delaying
@@ -119,7 +120,7 @@ func (a *App) checkTenantJobSilence(ctx context.Context, scope store.TenantScope
 		}
 		event, created, err := system.RecordJobSilenceAlert(ctx, record.ID, record.Job.Name, record.CreatedAt, now.In(a.displayLocation()), threshold, destinations)
 		if err != nil {
-			a.silenceLogger().Warn("job silence watchdog failed", "job", record.Job.Name, "error", err)
+			a.warnUnlessStopping(ctx, "job silence watchdog failed", err, "job", record.Job.Name)
 			continue
 		}
 		if created {
@@ -143,6 +144,15 @@ func (a *App) checkJobSilenceBounded(ctx context.Context, now time.Time) {
 	maintenanceCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	a.checkJobSilence(maintenanceCtx, now)
+}
+
+// warnUnlessStopping logs err of a check that runs with the heartbeat. A
+// check that the stopping daemon interrupted did not fail, so it logs nothing.
+func (a *App) warnUnlessStopping(ctx context.Context, message string, err error, attributes ...any) {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return
+	}
+	a.silenceLogger().Warn(message, append(attributes, "error", err)...)
 }
 
 func (a *App) silenceLogger() *slog.Logger {

@@ -616,6 +616,37 @@ func TestLegacyNotificationMaterializationRollsBackWhenHashMigrationFails(t *tes
 	}
 }
 
+// Startup skips a job that cannot be read. Adding a destination does not: the
+// job could follow the new destination once it is repaired.
+func TestLegacyNotificationMaterializationWithAnUnreadableJob(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openTestStore(t)
+	legacy, _ := createLegacyNotificationJob(ctx, t, s, "legacy")
+	damaged, err := defaultTenant(s).CreateJob(ctx, testJob("damaged"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.ExecContext(ctx, `UPDATE jobs SET definition_json=? WHERE id=?`, `{"name":42}`, damaged.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = defaultTenant(s).CreateManagedNotificationWithLegacySelection(ctx, "", "Ops", "generic", []byte("sealed"), []byte("nonce"), true, []string{})
+	var decodeErr JobDecodeError
+	if !errors.As(err, &decodeErr) || decodeErr.ID != damaged.ID || decodeErr.Unwrap() == nil {
+		t.Fatalf("adding a destination next to an unreadable job = %v; want the job's ID", err)
+	}
+	if count := countRows(t, s.DB, `SELECT COUNT(*) FROM managed_notifications`); count != 0 {
+		t.Fatalf("destinations after the refusal = %d", count)
+	}
+	if count, err := defaultTenant(s).MaterializeLegacyNotificationSelections(ctx, []string{}); err != nil || count != 1 {
+		t.Fatalf("frozen jobs at startup = %d, %v; want the readable one", count, err)
+	}
+	stored, err := defaultTenant(s).GetJob(ctx, legacy.ID)
+	if err != nil || stored.Job.NotificationDestinations == nil {
+		t.Fatalf("readable job = %#v, %v", stored.Job.NotificationDestinations, err)
+	}
+}
+
 func TestManagedScopeEditIsBlockedWhileScanning(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

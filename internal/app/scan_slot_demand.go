@@ -332,7 +332,7 @@ func historyDemandRuns(samples []store.ScanDurationSample, timeout float64) []sc
 // unit, reads the recent run durations of the scheduled ones, and queues
 // them on work for projection.
 func (a *App) collectScheduledScanDemand(ctx context.Context, ts *store.TenantStore, unit *ScanSlotDemand, work *scanDemandWork) error {
-	jobs, err := ts.ListJobs(ctx, false)
+	jobs, _, err := ts.ListSchedulableJobs(ctx)
 	if err != nil {
 		return err
 	}
@@ -341,9 +341,6 @@ func (a *App) collectScheduledScanDemand(ctx context.Context, ts *store.TenantSt
 	for _, record := range jobs {
 		if err := ctx.Err(); err != nil {
 			return err
-		}
-		if !record.Enabled || record.Archived {
-			continue
 		}
 		unit.EnabledJobs++
 		if strings.TrimSpace(record.Job.Schedule) == "" {

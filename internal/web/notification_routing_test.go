@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"github.com/crypt0rr/edgewatch/internal/app"
 	"github.com/crypt0rr/edgewatch/internal/config"
 	"github.com/crypt0rr/edgewatch/internal/store"
+	"github.com/crypt0rr/edgewatch/internal/store/storetest"
 )
 
 type routingJobResponse struct {
@@ -279,5 +281,144 @@ func TestJobAPIShowsLegacyDeploymentDigestAsCurrentSelector(t *testing.T) {
 	}
 	if err := json.Unmarshal(listed.Body.Bytes(), &destinations); err != nil || strings.Join(destinations.UpdateRouting.Destinations, ",") != currentSelector {
 		t.Fatalf("update routing with legacy digest = %s (%v)", listed.Body.String(), err)
+	}
+}
+
+func deploymentDigestSelector(url string) string {
+	digest := sha256.Sum256([]byte(url))
+	return "file:" + hex.EncodeToString(digest[:])
+}
+
+var digestSelector = regexp.MustCompile(`file:[0-9a-fA-F]{64}`)
+
+// Saved routing can name a deployment destination by the digest of its URL.
+// Responses show the destination's ID instead, also when config.yaml no longer
+// lists the URL, or a placeholder when it never had an ID. The destination is
+// still reported as missing.
+func TestAPIShowsNoDeploymentURLDigest(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	_, db, admin := newUsersTestServer(t)
+	const current = "generic://localhost/hook?token=current&disabletls=yes&template=json"
+	const removed = "generic://localhost/hook?token=removed&disabletls=yes&template=json"
+	const older = "generic://localhost/hook?token=older&disabletls=yes&template=json"
+	saved := []string{deploymentDigestSelector(current), deploymentDigestSelector(removed), deploymentDigestSelector(older)}
+	record, err := defaultTenant(db).CreateJob(ctx, config.NormalizeJob(config.Job{Name: "routed", Schedule: "0 * * * *", Timezone: "UTC", Targets: []string{"127.0.0.1"}, TCP: &config.Protocol{Ports: "1", Mode: "connect", Engine: "nmap"}, Timeout: config.Duration(time.Minute), Timing: "balanced", Baseline: config.Baseline{Samples: 1}, Change: config.Change{Confirmations: 1}, NotificationDestinations: saved}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := defaultTenant(db).SetApplicationUpdateDestinations(ctx, saved, store.AuditEntry{}); err != nil {
+		t.Fatal(err)
+	}
+	removedID := legacySelection(t, newRoutingTestServer(t, db, removed))[0]
+	server := newRoutingTestServer(t, db, current)
+	currentID := legacySelection(t, server)[0]
+	missing := []string{removedID, "file:removed"}
+	slices.Sort(missing)
+	shown := append([]string{currentID}, missing...)
+	slices.Sort(shown)
+
+	now := time.Now().UTC()
+	users := map[string]string{store.RoleAdministrator: admin.UserID}
+	for _, role := range []string{store.RoleOperator, store.RoleViewer} {
+		user, err := storetest.CreateUser(ctx, db, store.DefaultTenantScope(), store.User{Username: "routing-" + role, DisplayName: role, Role: role, PasswordHash: "unused-hash", Enabled: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		users[role] = user.ID
+	}
+	for role, userID := range users {
+		if err := storetest.CreateSession(ctx, db, userID, digest("routing-"+role), "csrf", now, now.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	enrollAdministratorsInTOTP(t, db)
+	call := func(role, method, path, body string, status int, into any) {
+		t.Helper()
+		request := routingRequest(t, method, path, body)
+		addTestSessionCookie(request, "routing-"+role)
+		request.Header.Set("X-CSRF-Token", "csrf")
+		response := httptest.NewRecorder()
+		server.api(response, request)
+		if response.Code != status || digestSelector.MatchString(response.Body.String()) {
+			t.Fatalf("%s: %s %s = %d %s; want %d without a digest", role, method, path, response.Code, response.Body.String(), status)
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), into); err != nil {
+			t.Fatalf("%s: %s %s: %v", role, method, path, err)
+		}
+	}
+	type routing struct {
+		Destinations  []string `json:"destinations"`
+		UpdateRouting struct {
+			Destinations []string `json:"destinations"`
+		} `json:"update_routing"`
+	}
+	type jobList struct {
+		Jobs []routingJobResponse `json:"jobs"`
+	}
+	checkJob := func(role string, job routingJobResponse, wantShown, wantMissing []string) {
+		t.Helper()
+		if !slices.Equal(job.Job.NotificationDestinations, wantShown) || !slices.Equal(job.MissingNotificationDestinations, wantMissing) {
+			t.Fatalf("%s: job routing = %v, missing %v; want %v, missing %v", role, job.Job.NotificationDestinations, job.MissingNotificationDestinations, wantShown, wantMissing)
+		}
+	}
+	for role := range users {
+		var job routingJobResponse
+		call(role, http.MethodGet, "/api/v1/jobs/"+record.ID, "", http.StatusOK, &job)
+		checkJob(role, job, shown, missing)
+		var list jobList
+		call(role, http.MethodGet, "/api/v1/jobs", "", http.StatusOK, &list)
+		if len(list.Jobs) != 1 {
+			t.Fatalf("%s: jobs = %#v", role, list)
+		}
+		checkJob(role, list.Jobs[0], shown, missing)
+		if role == store.RoleViewer {
+			continue // may not read the destinations
+		}
+		var options struct {
+			UpdateRouting struct {
+				Destinations []string `json:"destinations"`
+			} `json:"update_routing"`
+		}
+		call(role, http.MethodGet, "/api/v1/notifications/options", "", http.StatusOK, &options)
+		if !slices.Equal(options.UpdateRouting.Destinations, shown) {
+			t.Fatalf("%s: update routing = %v, want %v", role, options.UpdateRouting.Destinations, shown)
+		}
+	}
+
+	// A client that still sends a digest gets the ID back, and the destination
+	// that it names is the one that changes.
+	const password = `"password":"administrator password"`
+	var saving routing
+	updateRouting := "/api/v1/notifications/update-routing"
+	call(store.RoleAdministrator, http.MethodPut, updateRouting, fmt.Sprintf(`{"destinations":[%q],%s}`, saved[0], password), http.StatusOK, &saving)
+	if !slices.Equal(saving.Destinations, []string{currentID}) {
+		t.Fatalf("saved update routing = %v, want %v", saving.Destinations, currentID)
+	}
+	call(store.RoleAdministrator, http.MethodPatch, updateRouting, fmt.Sprintf(`{"destination_id":%q,"enabled":false,%s}`, saved[0], password), http.StatusOK, &saving)
+	if len(saving.Destinations) != 0 {
+		t.Fatalf("update routing after its last destination was turned off = %v", saving.Destinations)
+	}
+	var refused any
+	call(store.RoleAdministrator, http.MethodPut, updateRouting, fmt.Sprintf(`{"destinations":[%q],%s}`, saved[1], password), http.StatusBadRequest, &refused)
+	call(store.RoleAdministrator, http.MethodPatch, updateRouting, fmt.Sprintf(`{"destination_id":%q,"enabled":true,%s}`, saved[2], password), http.StatusBadRequest, &refused)
+
+	// The saved routing is shown without digests when the destinations cannot
+	// be read, or when there is no notifier.
+	unread := []string{"file:removed"}
+	value := (&Server{}).addNotificationRouting(ctx, nil, map[string]any{"job": fromConfig(record.Job)})
+	if selection := value["job"].(jobPayload).NotificationDestinations; selection == nil || !slices.Equal(*selection, unread) {
+		t.Fatalf("job routing without a notifier = %v, want %v", selection, unread)
+	}
+	if _, err := db.DB.Exec(`DROP TABLE managed_notifications`); err != nil {
+		t.Fatal(err)
+	}
+	for role := range users {
+		var job routingJobResponse
+		call(role, http.MethodGet, "/api/v1/jobs/"+record.ID, "", http.StatusOK, &job)
+		checkJob(role, job, unread, nil)
+		var list jobList
+		call(role, http.MethodGet, "/api/v1/jobs", "", http.StatusOK, &list)
+		checkJob(role, list.Jobs[0], unread, nil)
 	}
 }

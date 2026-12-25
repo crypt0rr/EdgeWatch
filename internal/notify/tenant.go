@@ -2,7 +2,10 @@ package notify
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -21,6 +24,9 @@ type destinationSet struct {
 	managed    map[string]managedDestination
 	fileURLs   map[string]string
 	fileLegacy map[string]string
+	// fileKnown maps the digest of every deployment URL that ever had an
+	// opaque ID to that ID, also after the URL left config.yaml.
+	fileKnown map[string]string
 	// deployment reports whether the tenant owns the deployment
 	// destinations, and with them the config.yaml import state.
 	deployment bool
@@ -41,7 +47,7 @@ func (n *Notifier) defaultSetLocked() destinationSet {
 			managed[id] = entry
 		}
 	}
-	return destinationSet{managed: managed, fileURLs: n.fileURLs, fileLegacy: n.fileLegacy, deployment: true, keyErr: n.keyErr}
+	return destinationSet{managed: managed, fileURLs: n.fileURLs, fileLegacy: n.fileLegacy, fileKnown: n.fileKnown, deployment: true, keyErr: n.keyErr}
 }
 
 // defaultSet is defaultSetLocked for a caller that does not hold n.mu.
@@ -110,6 +116,8 @@ func (n *Notifier) tenantSet(ctx context.Context, ts *store.TenantStore) (destin
 	if deployment {
 		n.mu.RLock()
 		set.fileURLs, set.fileLegacy = cloneStrings(n.fileURLs), cloneStrings(n.fileLegacy)
+		// Nothing changes this map after the notifier is made.
+		set.fileKnown = n.fileKnown
 		n.mu.RUnlock()
 	}
 	return set, nil
@@ -361,10 +369,65 @@ func (set destinationSet) validate(selection []string) error {
 		}
 		seen[selector] = struct{}{}
 		if !set.selectorExists(selector) {
-			return fmt.Errorf("%w: notification destination %q was not found", ErrInvalidDestinationSelection, selector)
+			return fmt.Errorf("%w: notification destination %q was not found", ErrInvalidDestinationSelection, redactSelector(selector))
 		}
 	}
 	return nil
+}
+
+// removedDeploymentSelector stands for a deployment destination whose URL
+// left config.yaml before deployment destinations had opaque IDs. It never
+// identifies a destination.
+const removedDeploymentSelector = "file:removed"
+
+// publicSelector returns selector as a reader may see it. The digest of a
+// deployment URL becomes the opaque ID of that destination, also when
+// config.yaml no longer lists the URL, or removedDeploymentSelector when it
+// never had one.
+func (set destinationSet) publicSelector(selector string) string {
+	id, deployment := strings.CutPrefix(selector, "file:")
+	if !deployment {
+		return selector
+	}
+	if _, current := set.fileURLs[id]; current {
+		return selector
+	}
+	for _, known := range []map[string]string{set.fileLegacy, set.fileKnown} {
+		if opaque := known[id]; opaque != "" {
+			return "file:" + opaque
+		}
+	}
+	return redactSelector(selector)
+}
+
+// redactSelector replaces a selector that holds the digest of a deployment
+// URL with removedDeploymentSelector.
+func redactSelector(selector string) string {
+	id, deployment := strings.CutPrefix(selector, "file:")
+	if !deployment || len(id) != hex.EncodedLen(sha256.Size) {
+		return selector
+	}
+	if _, err := hex.DecodeString(id); err != nil {
+		return selector
+	}
+	return removedDeploymentSelector
+}
+
+// RedactSelection prepares a saved routing selection for display while the
+// destinations cannot be read. It keeps the selectors in their order, without
+// the digest of a URL. CanonicalSelection says more when they can be read.
+func RedactSelection(selection []string) []string {
+	if selection == nil {
+		return nil
+	}
+	redacted := make([]string, 0, len(selection))
+	for _, selector := range selection {
+		selector = redactSelector(strings.TrimSpace(selector))
+		if selector != removedDeploymentSelector || !slices.Contains(redacted, selector) {
+			redacted = append(redacted, selector)
+		}
+	}
+	return redacted
 }
 
 // canonical prepares a saved routing selection for display; see
@@ -380,13 +443,7 @@ func (set destinationSet) canonical(selection []string) (canonical, missing []st
 		if selector == "" {
 			continue
 		}
-		if id, ok := strings.CutPrefix(selector, "file:"); ok {
-			if _, current := set.fileURLs[id]; !current {
-				if opaque := set.fileLegacy[id]; opaque != "" {
-					selector = "file:" + opaque
-				}
-			}
-		}
+		selector = set.publicSelector(selector)
 		if _, duplicate := seen[selector]; duplicate {
 			continue
 		}
@@ -566,7 +623,8 @@ func (tn *TenantNotifier) ValidateDestinationSelection(ctx context.Context, sele
 // CanonicalSelection prepares a saved routing selection for display against
 // the tenant's destinations. A legacy deployment digest is replaced by the
 // opaque ID of the same destination, so the console can match it against
-// the destination list without seeing the digest. Selectors that no longer
+// the destination list without seeing the digest. A digest without an ID is
+// replaced by a fixed placeholder. Selectors that no longer
 // identify a destination of the tenant are kept in the selection and also
 // returned in missing. That happens when a deployment URL changes, because
 // the changed URL is a new destination, and for a selector of another

@@ -167,13 +167,14 @@ func (s *Server) updateNotificationRouting(w http.ResponseWriter, r *http.Reques
 	// The routing may select only the tenant's own destinations; another
 	// tenant's destination is refused as an unknown one. The store checks
 	// the selection again when it writes it.
-	if err := s.App.Notifier.Tenant(ts).ValidateDestinationSelection(r.Context(), input.Destinations); err != nil {
+	selection, err := validatedUpdateSelection(r.Context(), s.App.Notifier.Tenant(ts), input.Destinations)
+	if err != nil {
 		if !writeDestinationSelectionError(w, err) {
 			writeError(w, http.StatusInternalServerError, "notification", "notification destinations could not be loaded", nil)
 		}
 		return
 	}
-	if err := ts.SetApplicationUpdateDestinations(r.Context(), input.Destinations, store.AuditEntry{Action: "notifications.update_routing", Detail: "application update notification routing changed", ActorUserID: session.UserID, ActorUsername: session.Username}); err != nil {
+	if err := ts.SetApplicationUpdateDestinations(r.Context(), selection, store.AuditEntry{Action: "notifications.update_routing", Detail: "application update notification routing changed", ActorUserID: session.UserID, ActorUsername: session.Username}); err != nil {
 		if writeDestinationSelectionError(w, err) || s.writeAuditUnavailable(w, err, "notifications.update_routing") {
 			return
 		}
@@ -184,7 +185,7 @@ func (s *Server) updateNotificationRouting(w http.ResponseWriter, r *http.Reques
 	// Return the normalized, deterministic selector order persisted by the
 	// store so the client and any other administrator sessions converge on the
 	// same representation.
-	destinations := input.Destinations
+	destinations := selection
 	if current, err := ts.ApplicationUpdateRouting(r.Context()); err == nil {
 		destinations = current.Destinations
 	}
@@ -249,13 +250,16 @@ func (s *Server) toggleNotificationUpdateRouting(w http.ResponseWriter, r *http.
 		writeError(w, http.StatusInternalServerError, "notification_failed", "notification state could not be loaded", nil)
 		return
 	}
-	if err := notifier.ValidateDestinationSelection(r.Context(), []string{input.DestinationID}); err != nil {
+	toggled, err := validatedUpdateSelection(r.Context(), notifier, []string{input.DestinationID})
+	if err != nil {
 		if !writeDestinationSelectionError(w, err) {
 			writeError(w, http.StatusInternalServerError, "notification", "notification destinations could not be loaded", nil)
 		}
 		return
 	}
-	selection = toggleUpdateDestination(selection, input.DestinationID, *input.Enabled)
+	for _, id := range toggled {
+		selection = toggleUpdateDestination(selection, id, *input.Enabled)
+	}
 	if err := ts.SetApplicationUpdateDestinations(r.Context(), selection, store.AuditEntry{Action: "notifications.update_routing", Detail: "application update notification routing changed", ActorUserID: session.UserID, ActorUsername: session.Username}); err != nil {
 		if writeDestinationSelectionError(w, err) || s.writeAuditUnavailable(w, err, "notifications.update_routing") {
 			return
@@ -265,6 +269,17 @@ func (s *Server) toggleNotificationUpdateRouting(w http.ResponseWriter, r *http.
 	}
 	s.broadcastTo(context.WithoutCancel(r.Context()), audienceTenant(ts), map[string]any{"type": "notification.changed"})
 	writeJSON(w, http.StatusOK, map[string]any{"configured": true, "destinations": selection})
+}
+
+// validatedUpdateSelection checks an update routing selection against the
+// tenant's destinations and returns it with the current ID of each one, so
+// the older ID of a deployment destination is neither saved nor returned.
+func validatedUpdateSelection(ctx context.Context, notifier *notify.TenantNotifier, selection []string) ([]string, error) {
+	if err := notifier.ValidateDestinationSelection(ctx, selection); err != nil {
+		return nil, err
+	}
+	canonical, _, err := notifier.CanonicalSelection(ctx, selection)
+	return canonical, err
 }
 
 func toggleUpdateDestination(selection []string, destinationID string, enabled bool) []string {

@@ -950,7 +950,9 @@ text, which held a digest of the URL; such stored fingerprints are no longer
 returned, and drop events recorded before the upgrade keep theirs in the
 activity history until retention removes them. Raw provider responses, URLs,
 their digests, and credentials are not included in API responses, logs, or
-system events. A unit administrator can list a destination's terminally
+system events. Saved routing that still names a deployment destination by a
+digest is shown with the destination's ID, or with a fixed placeholder when it
+has none. A unit administrator can list a destination's terminally
 failed alerts, by event, job, time, attempts, and error code only, and
 redeliver those queued for its current credentials; each redelivery is
 audited with a count. Once a destination's URL replacement is saved, an

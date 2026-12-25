@@ -156,6 +156,7 @@ type Notifier struct {
 	drainMu       sync.Mutex
 	fileURLs      map[string]string
 	fileLegacy    map[string]string // legacy digest -> opaque selector
+	fileKnown     map[string]string // the same for every URL that ever had one
 	managed       map[string]managedDestination
 	keyPath       string
 	keyErr        error
@@ -238,6 +239,10 @@ func newWithKeyFileContext(ctx context.Context, s *store.Store, urls []string, k
 		opaqueIDs, err = s.System().EnsureDeploymentNotificationIDs(ctx, sortedKeys(legacyURLs))
 		if err != nil {
 			return nil, fmt.Errorf("persist deployment notification IDs: %w", err)
+		}
+		n.fileKnown, err = s.System().DeploymentNotificationIDs(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("load deployment notification IDs: %w", err)
 		}
 	}
 	for legacy, raw := range legacyURLs {

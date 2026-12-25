@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"maps"
 	"testing"
 )
 
@@ -43,6 +44,15 @@ func TestEnsureDeploymentNotificationIDsIsStableAndSkipsBlankHashes(t *testing.T
 	if rows != 2 {
 		t.Fatalf("stored mapping rows = %d, want 2", rows)
 	}
+
+	// Every ID can be read, whatever config.yaml lists now.
+	known, err := s.System().DeploymentNotificationIDs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(known, first) {
+		t.Fatalf("stored IDs = %#v, want %#v", known, first)
+	}
 }
 
 func TestEnsureDeploymentNotificationIDsReturnsProjectionErrors(t *testing.T) {
@@ -58,5 +68,8 @@ func TestEnsureDeploymentNotificationIDsReturnsProjectionErrors(t *testing.T) {
 	}
 	if _, err := s.System().EnsureDeploymentNotificationIDs(context.Background(), []string{"missing-table"}); err == nil {
 		t.Fatal("missing projection unexpectedly succeeded")
+	}
+	if _, err := s.System().DeploymentNotificationIDs(context.Background()); err == nil {
+		t.Fatal("reading a missing projection unexpectedly succeeded")
 	}
 }

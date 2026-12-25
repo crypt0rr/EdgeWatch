@@ -478,6 +478,8 @@ creates a new destination at the next restart, and alerts still queued for the
 old URL are not delivered. Jobs do not follow that change: EdgeWatch logs a
 warning that names the jobs whose routing selects a destination that no longer
 exists, each affected job shows a notice in the console, and saving the job
-editor removes the missing selection. After the import, change a URL by
+editor removes the missing selection. The editor lists the missing destination
+by the ID that it had, or as `file:removed` when it was removed before
+EdgeWatch gave such destinations an ID. After the import, change a URL by
 replacing it on the **Notifications** page instead; a changed URL in
 `config.yaml` only adds another destination.

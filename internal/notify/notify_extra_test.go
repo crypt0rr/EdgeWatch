@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -275,6 +276,62 @@ func TestCanonicalSelectionReportsMissingDestinations(t *testing.T) {
 	}
 	if canonical, missing := defaultCanonical(t, notifier, []string{}); canonical == nil || len(canonical) != 0 || missing != nil {
 		t.Fatalf("explicit empty selection = %#v, %#v", canonical, missing)
+	}
+}
+
+// A saved digest of a URL that config.yaml no longer lists is shown as the ID
+// that the destination had, and as a placeholder when it had none. Both are
+// missing.
+func TestCanonicalSelectionShowsNoDigestOfARemovedURL(t *testing.T) {
+	t.Parallel()
+	db := storetest.OpenFresh(t)
+	const removedURL = "generic://localhost/removed?disabletls=yes&template=json"
+	before, err := New(db, []string{removedURL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	removedID := defaultLegacySelection(t, before)[0]
+	notifier, err := New(db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	removed := "file:" + hashURL(removedURL)
+	unknown, other := "file:"+hashURL("generic://localhost/first"), "file:"+strings.ToUpper(hashURL("generic://localhost/second"))
+	want := []string{removedID, "deleted", "file:" + strings.Repeat("z", 64), removedDeploymentSelector}
+	sort.Strings(want)
+	canonical, missing := defaultCanonical(t, notifier, []string{removed, unknown, "deleted", other, "file:" + strings.Repeat("z", 64)})
+	if !slices.Equal(canonical, want) || !slices.Equal(missing, want) {
+		t.Fatalf("canonical = %v, missing = %v; want both %v", canonical, missing, want)
+	}
+	if canonical, _ := defaultCanonical(t, notifier, []string{removed, removedID}); !slices.Equal(canonical, []string{removedID}) {
+		t.Fatalf("canonical of both IDs of one destination = %v, want %v", canonical, removedID)
+	}
+	if keys, err := defaultNotifier(notifier).QueueDestinationsForSelection(context.Background(), canonical); err != nil || len(keys) != 0 {
+		t.Fatalf("removed destinations queue %v, %v", keys, err)
+	}
+
+	// The alerts of config.yaml jobs use the set of the last reload.
+	if canonical, _ := notifier.defaultSet().canonical([]string{removed}); !slices.Equal(canonical, []string{removedID}) {
+		t.Fatalf("canonical in the set of the last reload = %v, want %v", canonical, removedID)
+	}
+	err = defaultNotifier(notifier).ValidateDestinationSelection(context.Background(), []string{unknown})
+	if !errors.Is(err, ErrInvalidDestinationSelection) || !strings.Contains(err.Error(), removedDeploymentSelector) || strings.Contains(err.Error(), hashURL("generic://localhost/first")) {
+		t.Fatalf("validation of an unknown digest = %v", err)
+	}
+}
+
+func TestRedactSelectionRemovesDigestsOnly(t *testing.T) {
+	t.Parallel()
+	digest := "file:" + hashURL("generic://localhost/hook")
+	got := RedactSelection([]string{"managed-b", digest, " managed-a ", "file:" + hashURL("generic://localhost/other"), "file:0b1f5b6e-8c8a-4a52-9f0e-2f8f5a3f5a10"})
+	if want := []string{"managed-b", removedDeploymentSelector, "managed-a", "file:0b1f5b6e-8c8a-4a52-9f0e-2f8f5a3f5a10"}; !slices.Equal(got, want) {
+		t.Fatalf("redacted selection = %v, want %v", got, want)
+	}
+	if got := RedactSelection(nil); got != nil {
+		t.Fatalf("redacted nil selection = %v", got)
+	}
+	if got := RedactSelection([]string{}); got == nil || len(got) != 0 {
+		t.Fatalf("redacted empty selection = %#v", got)
 	}
 }
 

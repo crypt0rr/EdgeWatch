@@ -29,6 +29,7 @@ It uses a Go backend, SQLite storage, and a React/TypeScript web console.
 | `internal/apitypes/` | TypeScript declarations of the API response structs that `ResponseTypes` in `internal/web/api_types.go` lists |
 | `internal/notify/` | Notification delivery and secret handling |
 | `internal/rdap/`, `internal/updatecheck/` | Network metadata and release checks |
+| `internal/workdir/` | Private temporary directories of scans, backups, and verifications, and the removal of those that a killed process left |
 | `src/` | React pages, components, API client, types, and frontend tests |
 | `src/generated/` | API types that `go run ./scripts/gen-api-types` writes from the Go response structs; generated but committed |
 | `internal/webui/` | Embedded frontend assets |

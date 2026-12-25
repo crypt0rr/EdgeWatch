@@ -505,6 +505,7 @@ func run(args []string) error {
 		auditHostCommand(ctx, s, store.AuditEntry{Action: "database.backup", Detail: hostAuditDetail("output", *outPath, err)})
 		return err
 	case "verify":
+		store.RemoveAbandonedCopies(nil, os.TempDir(), cfg.Backup.Directory, filepath.Dir(cfg.Database))
 		err := verify(ctx, s, *output)
 		return err
 	case "health":

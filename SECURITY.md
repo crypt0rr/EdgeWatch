@@ -1255,6 +1255,15 @@ private `0700` directory below `TMPDIR`, checks that copy, which holds the
 encrypted secrets of every unit, and removes it; it never opens the configured
 database or its lease, and leaves the backup file unchanged.
 
+A process that is killed outright, or a host crash, leaves the private
+directory of a backup, export, or verification with its copy. The next backup,
+verification, or daemon start removes it from the places it uses. It removes
+only a directory with EdgeWatch's name and a random number, mode `0700`, and
+the same owner, that holds nothing but the copy and its SQLite companions,
+never a symbolic link, and never one that a running process holds: each
+process keeps an advisory lock on its directory, which the kernel releases
+when the process ends. Where no such lock can be taken, nothing is removed.
+
 Scheduled backups are off unless `backup.directory` is set. The daemon then
 writes a checked backup there on `backup.schedule` as
 `edgewatch-scheduled-YYYYMMDDTHHMMSSZ.db` with mode `0600`, and keeps the

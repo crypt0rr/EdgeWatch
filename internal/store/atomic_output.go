@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/crypt0rr/edgewatch/internal/workdir"
 )
 
 // AtomicWriteFile creates a new owner-only file without ever replacing an
@@ -15,6 +17,8 @@ import (
 // operation. A normal os.Rename would replace a file created between the
 // initial existence check and publication, so it is deliberately not used.
 // The parent directory is synced so the directory entry survives a host crash.
+// The private directory that a killed process left beside an earlier
+// destination there is removed first; see RemoveAbandonedCopies.
 //
 // afterRename is optional and runs after the destination becomes visible; when
 // it fails, the published file is removed unless another file has replaced
@@ -33,7 +37,7 @@ func AtomicWriteFile(path, tempPrefix string, writer func(string) error, afterRe
 		return "", err
 	}
 	if strings.TrimSpace(tempPrefix) == "" {
-		tempPrefix = ".edgewatch-output-"
+		tempPrefix = outputDirPrefix
 	}
 	parent := filepath.Dir(path)
 	info, err := os.Stat(parent)
@@ -52,15 +56,13 @@ func AtomicWriteFile(path, tempPrefix string, writer func(string) error, afterRe
 		return "", err
 	}
 
-	tempDir, err := os.MkdirTemp(parent, tempPrefix)
+	RemoveAbandonedCopies(nil, parent)
+	tempDir, err := workdir.Create(parent, tempPrefix)
 	if err != nil {
 		return "", err
 	}
-	defer os.RemoveAll(tempDir)
-	if err := os.Chmod(tempDir, 0o700); err != nil {
-		return "", err
-	}
-	tempPath := filepath.Join(tempDir, "payload")
+	defer func() { _ = tempDir.Remove() }()
+	tempPath := filepath.Join(tempDir.Path, temporaryCopyName)
 	if err := writer(tempPath); err != nil {
 		return "", err
 	}

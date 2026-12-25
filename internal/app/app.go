@@ -1263,6 +1263,7 @@ func (a *App) Daemon(ctx context.Context) error {
 	defer heartbeat.Stop()
 	defer scheduleRetry.Stop()
 	defer updates.Stop()
+	a.removeAbandonedCopies()
 	workerCtx, workerCancel := context.WithCancel(ctx)
 	deliveryDone := a.startDeliveryWorker(workerCtx)
 	purgeDone := a.startUnitPurgeWorker(workerCtx)

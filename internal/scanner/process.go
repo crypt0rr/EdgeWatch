@@ -18,8 +18,8 @@ import (
 const scannerWaitDelay = 5 * time.Second
 
 // The platform hooks. Unix installs them; elsewhere a scanner starts without a
-// process group of its own or a pseudo-terminal, stopping it stops it alone,
-// and the directory of a process's scan files is neither checked nor locked.
+// process group of its own or a pseudo-terminal, and stopping it stops it
+// alone.
 var (
 	// processGroupAttributes returns a copy of attrs that starts the
 	// process as the leader of a new process group: of a new session whose
@@ -36,15 +36,6 @@ var (
 	openTerminal = func(*pty.Winsize) (*os.File, *os.File, error) {
 		return nil, nil, errors.New("pseudo-terminals require Unix")
 	}
-	// ownedByCurrentUser reports whether this process's effective user owns
-	// the file info describes.
-	ownedByCurrentUser = func(os.FileInfo) bool { return true }
-	// lockDirectory takes an exclusive lock on the directory dir, which it
-	// holds until the returned file is closed or the process exits.
-	lockDirectory = os.Open
-	// directoryLocked reports whether another process holds the lock that
-	// lockDirectory takes on dir.
-	directoryLocked = func(string) (bool, error) { return true, nil }
 )
 
 // startInProcessGroup makes cmd start its scanner as the leader of a process

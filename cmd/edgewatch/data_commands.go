@@ -208,7 +208,7 @@ func exportBaseline(ctx context.Context, ts *store.TenantStore, job, output, for
 // destination must not already exist; refusing replacement prevents a typo in
 // a scheduled backup/export command from destroying an older archive.
 func writeJSONFile(output string, value any) (string, error) {
-	return store.AtomicWriteJSON(output, ".edgewatch-export-", func(writer io.Writer) error {
+	return store.AtomicWriteJSON(output, store.ExportDirPrefix, func(writer io.Writer) error {
 		encoder := json.NewEncoder(writer)
 		encoder.SetIndent("", "  ")
 		return encoder.Encode(value)

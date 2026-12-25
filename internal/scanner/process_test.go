@@ -17,6 +17,7 @@ import (
 
 	"github.com/creack/pty"
 	"github.com/crypt0rr/edgewatch/internal/config"
+	"github.com/crypt0rr/edgewatch/internal/workdir"
 )
 
 // xmlOutputScript is a stand-in Nmap prologue that sets $out to the path
@@ -363,7 +364,7 @@ func TestSetTemporaryDirectoryRemovesOnlyAbandonedRuns(t *testing.T) {
 	if err := os.Chmod(base, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	old := time.Now().Add(-2 * staleRunAge)
+	old := time.Now().Add(-2 * workdir.StaleAge)
 	makeRun := func(name string, modified time.Time) string {
 		path := filepath.Join(base, name)
 		if err := os.MkdirAll(path, 0o700); err != nil {
@@ -381,7 +382,7 @@ func TestSetTemporaryDirectoryRemovesOnlyAbandonedRuns(t *testing.T) {
 	starting := makeRun(scanRunPrefix+"starting", time.Now())
 	running := makeRun(scanRunPrefix+"running", old)
 	other := makeRun("other", old)
-	lock, err := lockDirectory(running)
+	lock, err := workdir.Lock(running)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -402,7 +403,7 @@ func TestSetTemporaryDirectoryRemovesOnlyAbandonedRuns(t *testing.T) {
 	if info, err := os.Stat(base); err != nil || info.Mode().Perm() != 0o700 {
 		t.Fatalf("scanner temporary directory = %v, %v; want it restricted to 0700", info, err)
 	}
-	if locked, err := directoryLocked(n.workDir); err != nil || !locked {
+	if locked, err := workdir.Locked(n.workDir); err != nil || !locked {
 		t.Fatalf("this process's run is not locked: %v, %v", locked, err)
 	}
 	// A second call replaces the run and releases the first one's lock. A
@@ -412,10 +413,10 @@ func TestSetTemporaryDirectoryRemovesOnlyAbandonedRuns(t *testing.T) {
 	if err := n.SetTemporaryDirectory(base); err != nil {
 		t.Fatal(err)
 	}
-	locked, err := directoryLocked(first)
+	locked, err := workdir.Locked(first)
 	for deadline := time.Now().Add(5 * time.Second); err == nil && locked && time.Now().Before(deadline); {
 		time.Sleep(10 * time.Millisecond)
-		locked, err = directoryLocked(first)
+		locked, err = workdir.Locked(first)
 	}
 	if err != nil || locked || n.workDir == first {
 		t.Fatalf("the replaced run = %v, %v", locked, err)

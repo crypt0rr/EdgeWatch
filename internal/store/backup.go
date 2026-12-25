@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/crypt0rr/edgewatch/internal/workdir"
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 )
@@ -341,11 +342,14 @@ func (s *Store) BackupWithOptions(ctx context.Context, output string, options Ba
 	if options.FullIntegrityCheck {
 		check = IntegrityCheck
 	}
+	// AtomicWriteFile removes what killed backups left beside the output; a
+	// killed verification left its copy in the temporary directory.
+	RemoveAbandonedCopies(nil, os.TempDir())
 	// The private modes are set, and the checks run, on the temporary file
 	// inside the private directory, before it is published. Nothing is done
 	// to the published path afterwards: SQLite sidecar names next to it
 	// belong to whatever else uses that directory, never to this backup.
-	path, err = AtomicWriteFile(path, ".edgewatch-backup-", func(tempPath string) error {
+	path, err = AtomicWriteFile(path, backupDirPrefix, func(tempPath string) error {
 		if _, err := backupSource.DB.ExecContext(ctx, `VACUUM INTO ?`, tempPath); err != nil {
 			return fmt.Errorf("create SQLite backup: %w", err)
 		}
@@ -517,15 +521,13 @@ func verifyBackupFileContents(ctx context.Context, source string, options Backup
 		}
 		return report, markBackupFileInvalid(&RestoreSidecarError{Paths: paths})
 	}
-	dir, err := os.MkdirTemp("", ".edgewatch-verify-")
+	RemoveAbandonedCopies(nil, os.TempDir(), filepath.Dir(sourcePath))
+	dir, err := workdir.Create(os.TempDir(), verifyDirPrefix)
 	if err != nil {
 		return report, fmt.Errorf("create backup verification directory: %w", err)
 	}
-	defer os.RemoveAll(dir)
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return report, err
-	}
-	staged := filepath.Join(dir, "payload")
+	defer func() { _ = dir.Remove() }()
+	staged := filepath.Join(dir.Path, temporaryCopyName)
 	if _, err := copyRestoreFile(ctx, sourcePath, staged); err != nil {
 		return report, err
 	}

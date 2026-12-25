@@ -62,6 +62,35 @@ backup sets its private file mode on its temporary file before it is
 published, and never changes another file in the output directory, such as a
 file that happens to be named like a SQLite companion of the backup.
 
+### Copies of an interrupted backup or verification
+
+A backup and a `baseline export` prepare their file in a private directory
+next to the output, named `.edgewatch-backup-*` or `.edgewatch-export-*`, and
+a verification checks its copy in `.edgewatch-verify-*` below the temporary
+directory (`TMPDIR`). They remove the directory themselves, also when they
+fail or are interrupted with `SIGINT` or `SIGTERM`. When the process is killed
+outright or the host crashes, the directory stays, with a complete or partial
+copy of the database.
+
+EdgeWatch removes such a directory later:
+
+- a start of the daemon and `edgewatch verify` look in the temporary
+  directory, in `backup.directory`, and next to the database;
+- a backup looks next to its output and in the temporary directory;
+- `edgewatch verify --from` looks in the temporary directory and next to the
+  checked file;
+- `edgewatch baseline export` looks next to its output.
+
+They remove only what EdgeWatch made: a directory with exactly such a name
+and a random number, mode `0700`, and the same owner, that holds nothing but
+the copy and its SQLite companions. They never follow a symbolic link. A
+running backup or verification holds a lock on its directory, so another
+process leaves it alone, and a directory that changed less than a minute ago
+stays too. Each removal is logged. The lock works between the processes of one
+host. Let two hosts write their backups to different directories of a shared
+disk. When the file system has no such lock, nothing is removed; then delete
+the directories by hand while no backup or verification runs.
+
 ## Verify a backup
 
 `edgewatch verify` checks the configured live database. Add `--from` to check
@@ -79,7 +108,8 @@ directory below the temporary directory (`TMPDIR`, which the bundled
 `compose.yaml` sets to `/var/lib/edgewatch/tmp`), checks that copy, and
 removes it, so the backup file stays byte for byte as it was and no SQLite
 companion appears next to it. The private copy needs as much free space as
-the backup. It runs the checks that a restore runs on its source: the SQLite
+the backup. When the command is killed, the copy stays until it is
+[removed later](#copies-of-an-interrupted-backup-or-verification). It runs the checks that a restore runs on its source: the SQLite
 header, no `-wal`, `-shm`, or `-journal` companions next to the file, SQLite's
 full `integrity_check`, the foreign-key check, and a supported EdgeWatch
 schema. It then opens the copy with the configured keys and reports, in

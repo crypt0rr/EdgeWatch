@@ -108,6 +108,9 @@ Jobs are configured in the console, which enforces these limits:
   explicitly listed in `web.trusted_proxies`. By default, EdgeWatch reads only
   `web.forwarded_header: x-forwarded-for`; set it to `forwarded` only when your
   trusted proxy controls that header, or `none` to ignore forwarded client IPs.
+  Each entry of the header is one hop. A hop without a readable address, such as
+  an element of `Forwarded` without `for`, ends the chain: EdgeWatch then uses
+  the address of the proxy after it, and the clients of that proxy share it.
   EdgeWatch never combines the two conventions, so configure the header that
   your proxy sanitizes or constructs for the trusted proxy chain.
 - Session cookies use the same trusted-proxy boundary for forwarded HTTPS

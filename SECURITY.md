@@ -412,7 +412,10 @@ only lies in a trusted network keeps the limits below when the proxy overwrites
 the forwarding header. When the proxy appends to it, on any listener, such a
 client counts as a proxy and can name another address as its own. For per-client
 rate limits and audit identities, configure only the actual proxy addresses in
-`web.trusted_proxies` and the sanitized `web.forwarded_header`.
+`web.trusted_proxies` and the sanitized `web.forwarded_header`. An entry of that
+header that names no readable address, such as an element of `Forwarded` without
+`for`, keeps its place as a hop: EdgeWatch uses the address of the proxy after it
+and reads no entry before it.
 A client identified by its own address has a budget of five failed sign-ins
 in five minutes. Every failed sign-in costs it the same, whether the username
 is unknown, the account is disabled or its unit is not active, or the

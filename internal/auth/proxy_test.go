@@ -162,6 +162,55 @@ func TestClientIPUsesConfiguredForwardedHeaderOnly(t *testing.T) {
 	}
 }
 
+// An element of the Forwarded header without a "for" parameter is a hop that
+// names no address. It keeps its place in the chain, so the client address is
+// that of the trusted proxy next to it, as for a hop of X-Forwarded-For that
+// cannot be read.
+func TestClientIPKeepsForwardedHopsWithoutAnAddress(t *testing.T) {
+	t.Parallel()
+	m := NewManager(nil)
+	if err := m.SetTrustedProxies([]string{"10.0.0.5/32", "10.0.0.6/32"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetForwardedHeader("forwarded"); err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range []struct {
+		name   string
+		values []string
+		want   string
+	}{
+		{"the last element has no address", []string{"for=198.51.100.7, proto=https"}, "10.0.0.5"},
+		{"the last element names only the proxy", []string{`for=198.51.100.7;proto=https, by="[2001:db8::5]:443";host=edgewatch.example.test;proto=https`}, "10.0.0.5"},
+		{"the last header line has no address", []string{"for=198.51.100.7", "proto=https"}, "10.0.0.5"},
+		{"the last element is empty", []string{"for=198.51.100.7,"}, "10.0.0.5"},
+		{"the last address is empty", []string{"for=198.51.100.7, for=;proto=https"}, "10.0.0.5"},
+		{"an element behind a second trusted proxy has no address", []string{"for=198.51.100.7, proto=https, for=10.0.0.6"}, "10.0.0.6"},
+		{"an element before the client has no address", []string{"proto=https, for=203.0.113.9"}, "203.0.113.9"},
+		{"an empty element before the client", []string{", for=203.0.113.9;proto=https"}, "203.0.113.9"},
+		{"an empty header line before the client", []string{"", "for=203.0.113.9"}, "203.0.113.9"},
+		{"an empty element before a trusted proxy", []string{", for=10.0.0.6"}, "10.0.0.6"},
+		{"an empty element between the client and the proxy", []string{"for=203.0.113.9, , for=10.0.0.6"}, "10.0.0.6"},
+		{"only empty elements", []string{" , "}, "10.0.0.5"},
+		{"one element with an address", []string{"for=198.51.100.7;proto=https"}, "198.51.100.7"},
+		{"the address is not the first parameter", []string{`proto=https;host=edgewatch.example.test;FOR="198.51.100.7:4711"`}, "198.51.100.7"},
+		{"every element has an address", []string{`for=192.0.2.4, for="[2001:db8::10]:443";proto=https, for=10.0.0.6;by=10.0.0.5`}, "2001:db8::10"},
+		{"every header line has an address", []string{"for=192.0.2.4", "for=198.51.100.7", "for=10.0.0.6"}, "198.51.100.7"},
+		{"only trusted proxies have an address", []string{"for=10.0.0.6"}, "10.0.0.6"},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "/", nil)
+			request.RemoteAddr = "10.0.0.5:8080"
+			for _, value := range check.values {
+				request.Header.Add("Forwarded", value)
+			}
+			if got := m.ClientIP(request); got != check.want {
+				t.Fatalf("client address of Forwarded %q = %q, want %q", check.values, got, check.want)
+			}
+		})
+	}
+}
+
 func TestClientIPUsesXForwardedForWhenForwardedHasNoForParameter(t *testing.T) {
 	t.Parallel()
 	m := NewManager(nil)

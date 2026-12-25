@@ -262,8 +262,8 @@ func TestForwardedAddressAndLimiterHelpers(t *testing.T) {
 	}
 	request = httptest.NewRequest(http.MethodGet, "/", nil)
 	request.Header.Set("Forwarded", "proto=https;host=edgewatch.example")
-	if got := forwardedCandidatesFor(request, forwardedHeaderForwarded); len(got) != 0 {
-		t.Fatalf("Forwarded entries without a for parameter = %#v", got)
+	if got := forwardedCandidatesFor(request, forwardedHeaderForwarded); len(got) != 1 || got[0] != "" {
+		t.Fatalf("Forwarded entry without a for parameter = %#v, want one empty hop", got)
 	}
 	request = httptest.NewRequest(http.MethodGet, "/", nil)
 	if got := forwardedCandidates(request); got != nil {

@@ -1,20 +1,19 @@
 package scanner
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/crypt0rr/edgewatch/internal/workdir"
 )
 
 // scanRunPrefix names the directory each EdgeWatch process keeps its scan
 // files in, below the scanner's temporary directory.
 const scanRunPrefix = "run-"
-
-// staleRunAge keeps a process from removing the directory of a process that
-// created it a moment ago and has not locked it yet.
-const staleRunAge = time.Minute
 
 // SetTemporaryDirectory makes the scanner create the private files of its
 // scans, Nmap's XML output and Naabu's target list, below dir instead of the
@@ -36,19 +35,18 @@ func (n *Nmap) SetTemporaryDirectory(dir string) error {
 		return err
 	}
 	removeStaleScanRuns(dir, time.Now())
-	run, err := os.MkdirTemp(dir, scanRunPrefix)
+	run, err := workdir.Create(dir, scanRunPrefix)
 	if err != nil {
 		return fmt.Errorf("create the scanner temporary directory: %w", err)
 	}
-	lock, err := lockDirectory(run)
-	if err != nil {
-		_ = os.Remove(run)
-		return fmt.Errorf("lock the scanner temporary directory: %w", err)
+	// Without locks, no process removes another one's directory.
+	if run.LockErr != nil && !errors.Is(run.LockErr, errors.ErrUnsupported) {
+		return fmt.Errorf("lock the scanner temporary directory: %w", errors.Join(run.LockErr, run.Remove()))
 	}
 	if n.workDirLock != nil {
-		_ = n.workDirLock.Close()
+		_ = n.workDirLock.Release()
 	}
-	n.workDir, n.workDirLock = run, lock
+	n.workDir, n.workDirLock = run.Path, run
 	return nil
 }
 
@@ -62,7 +60,7 @@ func requirePrivateDirectory(dir string) error {
 	if !info.IsDir() {
 		return fmt.Errorf("the scanner temporary directory %s is not a directory", dir)
 	}
-	if !ownedByCurrentUser(info) {
+	if !workdir.OwnedByCurrentUser(info) {
 		return fmt.Errorf("the scanner temporary directory %s belongs to another user", dir)
 	}
 	if info.Mode().Perm()&0o077 != 0 {
@@ -74,7 +72,7 @@ func requirePrivateDirectory(dir string) error {
 }
 
 // removeStaleScanRuns removes the scan directories below dir whose process
-// no longer holds their lock. A directory modified within staleRunAge is
+// no longer holds their lock. A directory modified within workdir.StaleAge is
 // kept, because its process may not have locked it yet.
 func removeStaleScanRuns(dir string, now time.Time) {
 	entries, err := os.ReadDir(dir)
@@ -87,10 +85,10 @@ func removeStaleScanRuns(dir string, now time.Time) {
 		}
 		path := filepath.Join(dir, entry.Name())
 		info, err := entry.Info()
-		if err != nil || now.Sub(info.ModTime()) < staleRunAge {
+		if err != nil || now.Sub(info.ModTime()) < workdir.StaleAge {
 			continue
 		}
-		if locked, err := directoryLocked(path); err == nil && !locked {
+		if locked, err := workdir.Locked(path); err == nil && !locked {
 			_ = os.RemoveAll(path)
 		}
 	}

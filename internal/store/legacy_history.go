@@ -462,7 +462,7 @@ func (ts *TenantStore) ListJobIncidentsPage(ctx context.Context, jobID string, l
 	limit, offset = normalizePage(limit, offset)
 	var page Page[model.Incident]
 	readDB := ts.store.reader()
-	const from = `FROM runtime_incidents AS i JOIN jobs AS j ON j.id=i.job_id AND j.tenant_id=? WHERE i.job_id=?`
+	const from = `FROM runtime_incidents AS i JOIN jobs AS j ON j.id=i.job_id AND j.tenant_id=? WHERE i.job_id=? AND NOT EXISTS (SELECT 1 FROM job_history_purges AS purge WHERE purge.tenant_id=j.tenant_id AND purge.job_id=j.id)`
 	if err := readDB.QueryRowContext(ctx, `SELECT COUNT(*) `+from, ts.scope.id, jobID).Scan(&page.Total); err != nil {
 		return page, err
 	}
@@ -494,7 +494,7 @@ func (ts *TenantStore) ListIncidentsPage(ctx context.Context, limit, offset int)
 	limit, offset = normalizePage(limit, offset)
 	var page Page[JobIncident]
 	readDB := ts.store.reader()
-	const from = `FROM runtime_incidents JOIN jobs ON jobs.id=runtime_incidents.job_id AND jobs.tenant_id=?`
+	const from = `FROM runtime_incidents JOIN jobs ON jobs.id=runtime_incidents.job_id AND jobs.tenant_id=? WHERE NOT EXISTS (SELECT 1 FROM job_history_purges AS purge WHERE purge.tenant_id=jobs.tenant_id AND purge.job_id=jobs.id)`
 	if err := readDB.QueryRowContext(ctx, `SELECT COUNT(*) `+from, ts.scope.id).Scan(&page.Total); err != nil {
 		return page, err
 	}

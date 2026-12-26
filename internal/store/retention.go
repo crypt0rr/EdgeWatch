@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -143,8 +144,8 @@ func (ss *SystemStore) pruneWithStats(ctx context.Context, before time.Time, opt
 	// A projection row is a copy rather than a foreign-key child of its source
 	// scan. Repair on every pass, even when this pass removed no scans, so a row
 	// left dangling by an interrupted/older retention run cannot survive until
-	// another deletion happens to trigger cleanup. Each repair transaction is
-	// bounded by retentionBatchSize.
+	// another deletion happens to trigger cleanup. Each repair transaction ends
+	// after latestHostRepairTime.
 	if err := ss.store.repairLatestScanHosts(ctx); err != nil {
 		return stats, err
 	}
@@ -284,24 +285,11 @@ func (ss *SystemStore) deleteIncidentReviewRetentionBatches(ctx context.Context,
 		if err := ctx.Err(); err != nil {
 			return total, err
 		}
-		tx, err := ss.store.DB.BeginTx(ctx, nil)
-		if err != nil {
-			return total, err
-		}
-		result, err := tx.ExecContext(ctx, statement, cutoff, parentBatch)
-		if err != nil {
-			_ = tx.Rollback()
-			return total, fmt.Errorf("incident review retention batch: %w", err)
-		}
-		count, err := result.RowsAffected()
-		if err != nil {
-			_ = tx.Rollback()
-			return total, err
-		}
-		if err := tx.Commit(); err != nil {
-			return total, err
-		}
+		count, _, err := ss.retentionTurn(ctx, statement, cutoff, parentBatch)
 		total += count
+		if err != nil {
+			return total, fmt.Errorf("incident reviews: %w", err)
+		}
 		if count < parentBatch {
 			return total, nil
 		}
@@ -331,7 +319,10 @@ func (s *Store) maintainSearchIndexes(ctx context.Context) (searchMaintenanceSta
 		// this operation incremental prevents a large index from consuming the
 		// entire maintenance budget on every retention pass.
 		statement := "INSERT INTO " + table + "(" + table + ",rank) VALUES('merge',?)"
-		if _, err := s.DB.ExecContext(maintenanceCtx, statement, ftsMergePageLimit); err != nil {
+		if err := s.maintenance.write(maintenanceCtx, func() error {
+			_, err := s.DB.ExecContext(maintenanceCtx, statement, ftsMergePageLimit)
+			return err
+		}); err != nil {
 			return stats, maintenanceError(ctx, maintenanceCtx, &stats, "fts merge", err)
 		}
 	}
@@ -360,12 +351,13 @@ func maintenanceError(ctx, maintenanceCtx context.Context, stats *searchMaintena
 // that the purge owns are never candidates.
 //
 // Each batch lists the oldest expired scans that are not protected, deletes
-// their host rows in transactions of options.childBatchSize rows, and then
-// deletes the scans in one more transaction, which checks each scan again. A
-// scan's host rows, and the search rows that their trigger deletes, would
-// otherwise cascade from the scan's deletion, so a batch of broad scans held
-// the writer for every host they had. An interrupted batch leaves expired
-// scans without host rows, which the next pass deletes.
+// their host rows in transactions of at most options.childBatchSize rows, and
+// then deletes the scans in further transactions, of a few scans when each
+// takes long. Every transaction checks its scans again. A scan's host rows,
+// and the search rows that their trigger deletes, would otherwise cascade
+// from the scan's deletion, so a batch of broad scans held the writer for
+// every host they had. An interrupted batch leaves expired scans without host
+// rows, which the next pass deletes.
 func (ss *SystemStore) deleteScanRetentionBatches(ctx context.Context, cutoff string, options retentionOptions) (int64, error) {
 	if _, err := ss.store.DB.ExecContext(ctx, "CREATE TEMP TABLE IF NOT EXISTS "+retentionProtectedScans+" (scan_id TEXT PRIMARY KEY); DELETE FROM "+retentionProtectedScans); err != nil {
 		return 0, fmt.Errorf("prepare retention protection: %w", err)
@@ -414,16 +406,19 @@ func (ss *SystemStore) deleteScanRetentionBatches(ctx context.Context, cutoff st
 		if count, err := listed.RowsAffected(); err != nil || count == 0 {
 			return total, err
 		}
-		if _, err := ss.retentionBatches(ctx, options, "scan_hosts", `DELETE FROM scan_hosts WHERE rowid IN (SELECT host.rowid FROM `+retentionExpiredScans+` AS expired JOIN scan_hosts AS host ON host.scan_id=expired.scan_id LIMIT ?)`, options.childBatchSize); err != nil {
+		// Every transaction checks its scans again. A scan that a user
+		// approved as the baseline since it was listed keeps its rows, or
+		// those that are left when some of its host rows were already gone;
+		// its stored result is complete either way. A tenant whose deletion
+		// began meanwhile keeps its scans for the purge.
+		if _, err := ss.retentionBatches(ctx, options, "scan_hosts", options.childBatchSize, retentionScanHostsSQL, cutoff); err != nil {
 			return total, err
 		}
-		// The scans' host rows are gone, so this transaction deletes at most
-		// parentBatchSize scans and their backfill checkpoints. It checks each
-		// scan again, so a tenant whose deletion began meanwhile keeps its
-		// scans for the purge.
-		deleted, err := ss.retentionBatch(ctx, options, "scans", `DELETE FROM scans AS candidate WHERE candidate.id IN (SELECT scan_id FROM `+retentionExpiredScans+`) AND `+retentionExpiredScanSQL, cutoff)
+		// The scans' host rows are gone, so these transactions delete at most
+		// parentBatchSize scans and their backfill checkpoints.
+		deleted, err := ss.retentionBatches(ctx, options, "scans", options.parentBatchSize, retentionScansSQL, cutoff)
 		total += deleted
-		if err != nil || deleted == 0 {
+		if err != nil {
 			return total, err
 		}
 	}
@@ -456,11 +451,11 @@ func (ss *SystemStore) deleteCycleRetentionBatches(ctx context.Context, cutoff s
 			return total, err
 		}
 		for _, child := range []string{"scan_cycle_discovery_checkpoints", "scan_cycle_units"} {
-			if _, err := ss.retentionBatches(ctx, options, child, `DELETE FROM `+child+` WHERE rowid IN (SELECT child.rowid FROM `+retentionExpiredCycles+` AS expired JOIN `+child+` AS child ON child.cycle_id=expired.cycle_id LIMIT ?)`, options.childBatchSize); err != nil {
+			if _, err := ss.retentionBatches(ctx, options, child, options.childBatchSize, `DELETE FROM `+child+` WHERE rowid IN (SELECT child.rowid FROM `+retentionExpiredCycles+` AS expired JOIN `+child+` AS child ON child.cycle_id=expired.cycle_id LIMIT ?)`); err != nil {
 				return total, err
 			}
 		}
-		deleted, err := ss.retentionBatch(ctx, options, "scan_cycles", `DELETE FROM scan_cycles AS candidate WHERE candidate.id IN (SELECT cycle_id FROM `+retentionExpiredCycles+`) AND `+retentionExpiredCycleSQL, cutoff)
+		deleted, _, err := ss.retentionBatch(ctx, options, "scan_cycles", `DELETE FROM scan_cycles AS candidate WHERE candidate.id IN (SELECT cycle_id FROM `+retentionExpiredCycles+`) AND `+retentionExpiredCycleSQL, cutoff)
 		total += deleted
 		if err != nil || deleted == 0 {
 			return total, err
@@ -479,11 +474,26 @@ const retentionExpiredCycleSQL = `candidate.finished_at <> '' AND candidate.fini
 
 // retentionExpiredScanSQL is the predicate of an expired scan that retention
 // deletes, on the alias candidate; its argument is the cutoff. The scan is
-// older than the cutoff, not protected, and not of a tenant that the purge
-// owns.
+// older than the cutoff, not protected, not its job's baseline now, and not
+// of a tenant that the purge owns. The protected scans are listed once for
+// each pass, and a user can approve another scan while the pass runs, so the
+// current baseline is read for each scan.
 const retentionExpiredScanSQL = `candidate.finished_at < ?
 		AND NOT EXISTS (SELECT 1 FROM ` + retentionProtectedScans + ` AS protected WHERE protected.scan_id = candidate.id)
+		AND NOT EXISTS (SELECT 1 FROM job_runtime_meta AS live WHERE live.job_id = candidate.job_id AND live.baseline_scan_id = candidate.id)
 		AND NOT EXISTS (SELECT 1 FROM tenants WHERE tenants.id = candidate.tenant_id AND tenants.state IN ` + purgedTenantStates + `)`
+
+// retentionScanHostsSQL and retentionScansSQL delete the host rows of the
+// listed scans, and then the scans. Their arguments are the cutoff and the
+// number of rows. The CROSS JOINs keep the list in front, so a transaction
+// reads the listed scans only.
+const (
+	retentionScanHostsSQL = `DELETE FROM scan_hosts WHERE rowid IN (SELECT host.rowid FROM ` + retentionExpiredScans + ` AS expired
+		CROSS JOIN scans AS candidate ON candidate.id = expired.scan_id CROSS JOIN scan_hosts AS host ON host.scan_id = candidate.id
+		WHERE ` + retentionExpiredScanSQL + ` LIMIT ?)`
+	retentionScansSQL = `DELETE FROM scans WHERE rowid IN (SELECT candidate.rowid FROM ` + retentionExpiredScans + ` AS expired
+		CROSS JOIN scans AS candidate ON candidate.id = expired.scan_id WHERE ` + retentionExpiredScanSQL + ` LIMIT ?)`
+)
 
 // retentionNewestJobScanSQL protects the newest successful scan of each
 // job. A job's scans all belong to the job's tenant, which neither can
@@ -501,50 +511,67 @@ const retentionNewestUnmanagedScanSQL = `INSERT OR IGNORE INTO ` + retentionProt
 		SELECT id FROM (SELECT id,tenant_id,ROW_NUMBER() OVER (PARTITION BY tenant_id,job ORDER BY finished_at DESC,id DESC) AS newest FROM scans WHERE COALESCE(job_id,'')='' AND status='success')
 		WHERE newest=1 AND tenant_id IN (SELECT id FROM tenants WHERE state IN ('active','disabled'))`
 
-// retentionBatches repeats the bounded statement of retentionBatch until a
-// transaction affects fewer rows than limit, and returns how many rows the
-// transactions affected.
-func (ss *SystemStore) retentionBatches(ctx context.Context, options retentionOptions, table, statement string, limit int) (int64, error) {
+// retentionBatches repeats the statement of retentionBatch, whose last
+// argument is the number of rows it may affect, at most limit, until a
+// transaction affects fewer. It returns how many rows the transactions
+// affected.
+func (ss *SystemStore) retentionBatches(ctx context.Context, options retentionOptions, table string, limit int, statement string, args ...any) (int64, error) {
 	var total int64
-	for {
+	for sizer := newBatchSizer(table, limit); ; {
 		if err := ctx.Err(); err != nil {
 			return total, err
 		}
-		count, err := ss.retentionBatch(ctx, options, table, statement, limit)
+		size := sizer.size
+		count, held, err := ss.retentionBatch(ctx, options, table, statement, append(slices.Clone(args), size)...)
 		total += count
-		if err != nil || count < int64(limit) {
+		if err != nil || count < int64(size) {
 			return total, err
 		}
+		sizer.committed(held)
 	}
 }
 
-// retentionBatch runs one statement of the scan retention in a transaction
-// of its own and returns how many rows it affected. options.afterBatch runs
-// after the commit.
-func (ss *SystemStore) retentionBatch(ctx context.Context, options retentionOptions, table, statement string, args ...any) (int64, error) {
-	tx, err := ss.store.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
+// retentionBatch runs one statement of the scan retention with
+// retentionTurn, and then options.afterBatch.
+func (ss *SystemStore) retentionBatch(ctx context.Context, options retentionOptions, table, statement string, args ...any) (int64, time.Duration, error) {
+	count, held, err := ss.retentionTurn(ctx, statement, args...)
+	if err == nil && options.afterBatch != nil {
+		err = options.afterBatch(ctx, table)
 	}
-	defer func() { _ = tx.Rollback() }()
-	result, err := tx.ExecContext(ctx, statement, args...)
-	if err != nil {
-		// Like deleteRetentionBatches, keep the statement out of the error.
-		return 0, fmt.Errorf("retention batch: %w", err)
-	}
-	count, err := result.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	if options.afterBatch != nil {
-		if err := options.afterBatch(ctx, table); err != nil {
-			return count, err
+	return count, held, err
+}
+
+// retentionTurn runs one statement in a transaction and a maintenance turn of
+// its own. It returns how many rows the committed transaction affected, also
+// when the context ends the pause after it, and how long it held the write
+// lock.
+func (ss *SystemStore) retentionTurn(ctx context.Context, statement string, args ...any) (count int64, held time.Duration, err error) {
+	err = ss.store.maintenance.turn(ctx, func() (time.Duration, error) {
+		tx, err := beginWriteTx(ctx, ss.store.DB)
+		if err != nil {
+			return 0, err
 		}
-	}
-	return count, nil
+		defer func() { _ = tx.Rollback() }()
+		started := time.Now()
+		result, err := tx.ExecContext(ctx, statement, args...)
+		if err != nil {
+			// Do not echo SQL text into logs or API errors: retention statements
+			// contain implementation details and may include deployment-specific
+			// expressions. Keep the wrapped database error useful without leaking
+			// the query itself.
+			return time.Since(started), fmt.Errorf("retention batch: %w", err)
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return time.Since(started), err
+		}
+		if err := tx.Commit(); err != nil {
+			return time.Since(started), err
+		}
+		count, held = affected, time.Since(started)
+		return held, nil
+	})
+	return count, held, err
 }
 
 // deleteRetentionBatches repeatedly executes one bounded DELETE transaction.
@@ -552,36 +579,16 @@ func (ss *SystemStore) retentionBatch(ctx context.Context, options retentionOpti
 // each statement and therefore never interpolates data values into SQL.
 func (ss *SystemStore) deleteRetentionBatches(ctx context.Context, statement string, args ...any) (int64, error) {
 	var total int64
-	for {
+	for sizer := newBatchSizer("", retentionBatchSize); ; {
 		if err := ctx.Err(); err != nil {
 			return total, err
 		}
-		tx, err := ss.store.DB.BeginTx(ctx, nil)
-		if err != nil {
-			return total, err
-		}
-		batchArgs := append(append([]any(nil), args...), retentionBatchSize)
-		result, execErr := tx.ExecContext(ctx, statement, batchArgs...)
-		if execErr != nil {
-			_ = tx.Rollback()
-			// Do not echo SQL text into logs or API errors: retention statements
-			// contain implementation details and may include deployment-specific
-			// expressions. Keep the wrapped database error useful without leaking
-			// the query itself.
-			return total, fmt.Errorf("retention batch: %w", execErr)
-		}
-		count, countErr := result.RowsAffected()
-		if countErr != nil {
-			_ = tx.Rollback()
-			return total, countErr
-		}
-		if err := tx.Commit(); err != nil {
-			return total, err
-		}
+		count, held, err := ss.retentionTurn(ctx, statement, append(slices.Clone(args), sizer.size)...)
 		total += count
-		if count == 0 {
-			return total, nil
+		if err != nil || count == 0 {
+			return total, err
 		}
+		sizer.committed(held)
 	}
 }
 
@@ -598,86 +605,55 @@ func (s *Store) rebuildLatestScanHosts(ctx context.Context) error {
 }
 
 // repairLatestScanHosts restores only projection rows whose source scan was
-// removed by retention. The tenant and address keys are selected and repaired
-// in one bounded transaction at a time, so the writer lock and rollback cost
-// stay independent of total retained history. Keys with no retained
-// successful observation are intentionally left absent.
+// removed by retention. The rows are found outside a write transaction, and
+// repaired in transactions that end after latestHostRepairTime, so the
+// writer lock and rollback cost stay independent of total retained history.
+// Keys with no retained successful observation are intentionally left absent.
 func (s *Store) repairLatestScanHosts(ctx context.Context) error {
+	return s.repairLatestScanHostsInSteps(ctx, latestHostRepairTime)
+}
+
+func (s *Store) repairLatestScanHostsInSteps(ctx context.Context, limit time.Duration) error {
+	var after latestScanHostKey
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		tx, err := s.DB.BeginTx(ctx, nil)
-		if err != nil {
+		keys, err := danglingLatestScanHostKeys(ctx, s.reader(), after)
+		if err != nil || len(keys) == 0 {
 			return err
 		}
-		keys, err := danglingLatestScanHostKeys(ctx, tx)
-		if err != nil {
-			_ = tx.Rollback()
-			return err
-		}
-		if len(keys) == 0 {
-			if err := tx.Commit(); err != nil {
+		after = keys[len(keys)-1]
+		for len(keys) > 0 {
+			if err := s.maintenance.turn(ctx, func() (time.Duration, error) {
+				// A scan that another writer saved since the keys were read is
+				// part of the history that the repair reads here.
+				tx, err := beginWriteTx(ctx, s.DB)
+				if err != nil {
+					return 0, err
+				}
+				defer func() { _ = tx.Rollback() }()
+				started := time.Now()
+				repaired, err := repairLatestScanHostsTx(ctx, tx, keys, started, limit)
+				if err != nil {
+					return time.Since(started), err
+				}
+				if err := tx.Commit(); err != nil {
+					return time.Since(started), err
+				}
+				keys = keys[repaired:]
+				return time.Since(started), nil
+			}); err != nil {
 				return err
 			}
-			return nil
-		}
-
-		deleteSQL, insertSQL, args := latestScanHostRepairQueries(keys)
-		if _, err := tx.ExecContext(ctx, deleteSQL, args...); err != nil {
-			_ = tx.Rollback()
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, insertSQL, args...); err != nil {
-			_ = tx.Rollback()
-			return err
-		}
-		if err := tx.Commit(); err != nil {
-			return err
 		}
 	}
 }
 
-// latestScanHostKey is the primary key of a latest_scan_hosts row.
-type latestScanHostKey struct {
-	tenantID string
-	address  string
-}
-
-// latestScanHostRepairQueries returns the statements that delete the given
-// projection rows and insert them again from the retained history, with the
-// arguments of both. The projection columns intentionally mirror
-// saveScanHostsExec. The window rank preserves the same finished-at/id
-// tie-breaker as the full rebuild while restricting work to the affected
-// keys. The CROSS JOINs keep the lookup driven by each affected address
-// through scan_hosts_address: the planner could otherwise read every scan
-// of the tenant for each key. A tenant that is being deleted gets no rows.
-func latestScanHostRepairQueries(keys []latestScanHostKey) (deleteSQL, insertSQL string, args []any) {
-	values := make([]string, len(keys))
-	args = make([]any, 0, 2*len(keys))
-	for i, key := range keys {
-		values[i] = "(?,?)"
-		args = append(args, key.tenantID, key.address)
-	}
-	affected := strings.Join(values, ",")
-	deleteSQL = `DELETE FROM latest_scan_hosts WHERE (tenant_id,address) IN (VALUES ` + affected + `)`
-	insertSQL = `WITH affected(tenant_id,address) AS (VALUES ` + affected + `)
-INSERT INTO latest_scan_hosts(tenant_id,address,scan_id,job_id,job,finished_at,data_quality,address_family,source_targets_json,dns_names_json,host_json,search_text,open_ports,open_filtered_ports,tcp_present,udp_present,tcp_open_ports,tcp_open_filtered_ports,udp_open_ports,udp_open_filtered_ports)
-SELECT tenant_id,address,scan_id,COALESCE(job_id,''),job,finished_at,data_quality,address_family,source_targets_json,dns_names_json,host_json,search_text,open_ports,open_filtered_ports,tcp_present,udp_present,tcp_open_ports,tcp_open_filtered_ports,udp_open_ports,udp_open_filtered_ports
-FROM (
- SELECT s.tenant_id,h.address,h.scan_id,s.job_id,s.job,s.finished_at,h.data_quality,h.address_family,h.source_targets_json,h.dns_names_json,h.host_json,h.search_text,h.open_ports,h.open_filtered_ports,h.tcp_present,h.udp_present,h.tcp_open_ports,h.tcp_open_filtered_ports,h.udp_open_ports,h.udp_open_filtered_ports,
-        ROW_NUMBER() OVER (PARTITION BY s.tenant_id,h.address ORDER BY s.finished_at DESC,s.id DESC) AS rn
- FROM affected
- CROSS JOIN scan_hosts h ON h.address=affected.address
- CROSS JOIN scans s ON s.id=h.scan_id
- WHERE s.tenant_id=affected.tenant_id AND s.status='success' AND s.tenant_id IN (SELECT id FROM tenants WHERE state IN ('active','disabled'))
-   AND NOT EXISTS (SELECT 1 FROM job_history_purges AS purge WHERE purge.tenant_id=s.tenant_id AND purge.job_id=s.job_id)
-) ranked WHERE rn=1`
-	return deleteSQL, insertSQL, args
-}
-
-func danglingLatestScanHostKeys(ctx context.Context, tx *sql.Tx) ([]latestScanHostKey, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT tenant_id,address FROM latest_scan_hosts AS current WHERE NOT EXISTS (SELECT 1 FROM scans WHERE scans.id=current.scan_id) ORDER BY tenant_id,address LIMIT ?`, retentionBatchSize)
+// danglingLatestScanHostKeys returns the next keys, after the given one, of
+// projection rows whose scan is gone.
+func danglingLatestScanHostKeys(ctx context.Context, db *sql.DB, after latestScanHostKey) ([]latestScanHostKey, error) {
+	rows, err := db.QueryContext(ctx, `SELECT tenant_id,address FROM latest_scan_hosts AS current WHERE (tenant_id,address)>(?,?) AND NOT EXISTS (SELECT 1 FROM scans WHERE scans.id=current.scan_id) ORDER BY tenant_id,address LIMIT ?`, after.tenantID, after.address, retentionBatchSize)
 	if err != nil {
 		return nil, err
 	}
@@ -710,7 +686,7 @@ func (ss *SystemStore) clearFinishedCyclePayloads(ctx context.Context) error {
 		`UPDATE scan_cycle_units SET snapshot_json='{}' WHERE rowid IN (SELECT unit.rowid FROM scan_cycle_units AS unit WHERE unit.snapshot_json <> '{}' AND unit.cycle_id IN (SELECT cycle.id FROM scan_cycles AS cycle WHERE cycle.status='discarded'
 		` + notPurged + `) ORDER BY unit.rowid LIMIT ?)`,
 	} {
-		if _, err := ss.deleteRetentionBatches(ctx, statement); err != nil {
+		if _, err := ss.retentionBatches(ctx, retentionOptions{}, "scan_cycle_units", retentionBatchSize, statement); err != nil {
 			return err
 		}
 	}

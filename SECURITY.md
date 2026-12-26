@@ -1255,6 +1255,15 @@ private `0700` directory below `TMPDIR`, checks that copy, which holds the
 encrypted secrets of every unit, and removes it; it never opens the configured
 database or its lease, and leaves the backup file unchanged.
 
+A process that is killed outright, or a host crash, leaves the private
+directory of a backup, export, or verification with its copy. The next backup,
+verification, or daemon start removes it from the places it uses. It removes
+only a directory with EdgeWatch's name and a random number, mode `0700`, and
+the same owner, that holds nothing but the copy and its SQLite companions,
+never a symbolic link, and never one that a running process holds: each
+process keeps an advisory lock on its directory, which the kernel releases
+when the process ends. Where no such lock can be taken, nothing is removed.
+
 Scheduled backups are off unless `backup.directory` is set. The daemon then
 writes a checked backup there on `backup.schedule` as
 `edgewatch-scheduled-YYYYMMDDTHHMMSSZ.db` with mode `0600`, and keeps the
@@ -1350,10 +1359,16 @@ special-use addresses; disable RDAP where only a proxy reaches the internet.
 Retention pruning deliberately keeps the security audit log indefinitely.
 Only completed scans, historical events, sent or terminally failed outbox
 deliveries, and superseded job revisions are eligible for automatic removal;
-active baselines, current revisions, and pending deliveries are protected.
-Each retention transaction deletes at most 500 rows of one kind: the host rows
-and search entries of expired scans, and the units and discovery checkpoints of
-expired scan cycles, are deleted in their own transactions before the scans
-and cycles, so other writers are not held behind a broad scan's history.
+active baselines, current revisions, and pending deliveries are protected. A
+scan that is approved as the baseline while a pass runs is protected from then
+on, with the host rows that the pass has not deleted yet.
+Each retention transaction deletes at most 500 rows of one kind, and fewer
+when they take long to delete. The host rows and search entries of expired
+scans, and the units and discovery checkpoints of expired scan cycles, are
+deleted in their own transactions before the scans and cycles, so other
+writers are not held behind a broad scan's history. The pass, the erasure of
+deleted jobs and units, and the return of free space to the file system take
+turns, one transaction at a time, and all of them pause together after a short
+while, so that other processes can write.
 The pass also empties the saved progress of resumable scan cycles that expired
 or were discarded, which never resume.

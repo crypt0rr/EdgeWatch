@@ -64,20 +64,20 @@ func TestPerimeterDeclareCancellationInterruptsInheritedStdin(t *testing.T) {
 	cmd.Stdin = stdin
 	cmd.Env = perimeterStdinHelperEnvironment()
 	cmd.Stderr = os.Stderr
-	stdout, err := cmd.StdoutPipe()
+	// The test owns this pipe: Cmd.Wait closes the reader of a StdoutPipe as
+	// soon as the child exits, which can be before the last marker was read.
+	stdoutFile, stdoutWriter, err := os.Pipe()
 	if err != nil {
 		stdin.Close()
 		t.Fatalf("open helper stdout: %v", err)
 	}
-	defer stdout.Close()
-	stdoutFile, ok := stdout.(*os.File)
-	if !ok {
+	defer stdoutFile.Close()
+	cmd.Stdout = stdoutWriter
+	startErr := cmd.Start()
+	_ = stdoutWriter.Close()
+	if startErr != nil {
 		stdin.Close()
-		t.Fatalf("helper stdout has type %T, want *os.File", stdout)
-	}
-	if err := cmd.Start(); err != nil {
-		stdin.Close()
-		t.Fatalf("start inherited-stdin helper: %v", err)
+		t.Fatalf("start inherited-stdin helper: %v", startErr)
 	}
 	if err := stdin.Close(); err != nil {
 		_ = cmd.Process.Kill()

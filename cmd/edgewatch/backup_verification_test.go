@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -464,4 +465,54 @@ func containsWarning(warnings []string, fragment string) bool {
 		}
 	}
 	return false
+}
+
+// The backup, verify and baseline export commands remove the temporary copies
+// that a killed command left, wherever the command that runs next would put
+// its own.
+func TestCommandsRemoveAbandonedCopies(t *testing.T) {
+	temp := t.TempDir()
+	t.Setenv("TMPDIR", temp)
+	database, configPath := keyDeployment(t)
+	dir := filepath.Dir(database)
+	backups := t.TempDir()
+	if err := os.WriteFile(configPath, []byte("database: "+database+"\nbackup:\n  directory: "+backups+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	backup := filepath.Join(backups, "backup.db")
+	old := time.Now().Add(-time.Hour)
+	verifyCopy := filepath.Join(temp, ".edgewatch-verify-1")
+	backupCopy := filepath.Join(backups, ".edgewatch-backup-2")
+	besideDatabase := filepath.Join(dir, ".edgewatch-backup-3")
+	for _, step := range []struct {
+		args []string
+		gone []string
+	}{
+		{[]string{"backup", "--out", backup}, []string{verifyCopy, backupCopy}},
+		{[]string{"verify"}, []string{verifyCopy, backupCopy, besideDatabase}},
+		{[]string{"verify", "--from", backup}, []string{verifyCopy, backupCopy}},
+		{[]string{"baseline", "export", "--out", filepath.Join(backups, "baselines.json")}, []string{backupCopy}},
+	} {
+		for _, path := range step.gone {
+			if err := os.MkdirAll(path, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(path, "payload"), []byte("copy"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(path, old, old); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, stderr, err := captureCLIOutput(t, func() error {
+			return run(append(slices.Clone(step.args), "--config", configPath))
+		}); err != nil {
+			t.Fatalf("%v: %v\n%s", step.args, err, stderr)
+		}
+		for _, path := range step.gone {
+			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("%s after %v = %v, want it gone", path, step.args, err)
+			}
+		}
+	}
 }

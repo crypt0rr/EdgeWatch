@@ -27,6 +27,7 @@ import (
 	"github.com/crypt0rr/edgewatch/internal/config"
 	"github.com/crypt0rr/edgewatch/internal/model"
 	"github.com/crypt0rr/edgewatch/internal/sandbox"
+	"github.com/crypt0rr/edgewatch/internal/workdir"
 )
 
 type Resolver interface {
@@ -54,7 +55,7 @@ type Nmap struct {
 	// from being removed as stale. Empty uses the system's temporary
 	// directory.
 	workDir     string
-	workDirLock *os.File
+	workDirLock *workdir.Dir
 	// maxJobHosts is scanner.max_job_hosts; see SetMaxJobHosts.
 	maxJobHosts int
 	// routeCheck reports whether the host has a route to an address; see

@@ -200,6 +200,9 @@ type TenantPurgeResult struct {
 // tenantPurgeOptions tune a purge pass for tests.
 type tenantPurgeOptions struct {
 	batchSize int
+	// pacer gives each write of a pass its turn, its maintenance included. A
+	// pass sets the pacer of its store.
+	pacer *writerPacer
 	// afterBatch, when set, runs on the purge connection after each
 	// committed batch, with the step the batch worked on.
 	afterBatch func(ctx context.Context, conn *sql.Conn, phase string) error
@@ -270,6 +273,7 @@ func (ss *SystemStore) deletingTenantIDs(ctx context.Context) ([]string, error) 
 func (ss *SystemStore) purgeTenant(ctx context.Context, id string, options tenantPurgeOptions) (TenantPurgeResult, error) {
 	result := TenantPurgeResult{TenantID: id}
 	db := ss.store.DB
+	options.pacer = &ss.store.maintenance
 	var name, slug string
 	if err := db.QueryRowContext(ctx, `SELECT name,slug,purge_phase,purge_rows FROM tenants WHERE id=? AND state=? AND is_default=0`, id, TenantStateDeleting).Scan(&name, &slug, &result.Phase, &result.TotalRows); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -278,13 +282,17 @@ func (ss *SystemStore) purgeTenant(ctx context.Context, id string, options tenan
 		}
 		return result, err
 	}
-	leased, err := tenantHoldsLiveLease(ctx, db, id)
-	if err != nil || leased {
-		result.Deferred = leased
+	err := options.pacer.write(ctx, func() (err error) {
+		result.Deferred, err = tenantHoldsLiveLease(ctx, db, id)
+		return err
+	})
+	if err != nil || result.Deferred {
 		return result, err
 	}
-	result.Phase, err = rewindTenantPurgeForOutbox(ctx, db, id, result.Phase)
-	if err != nil {
+	if err := options.pacer.write(ctx, func() (err error) {
+		result.Phase, err = rewindTenantPurgeForOutbox(ctx, db, id, result.Phase)
+		return err
+	}); err != nil {
 		return result, err
 	}
 	start := 0
@@ -310,7 +318,10 @@ func (ss *SystemStore) purgeTenant(ctx context.Context, id string, options tenan
 		// A row was written after its step finished. Start over; each step
 		// that has nothing left to erase finishes at once.
 		first := tenantPurgeSteps[0].table
-		if _, err := db.ExecContext(ctx, `UPDATE tenants SET purge_phase=? WHERE id=? AND state=?`, first, id, TenantStateDeleting); err != nil {
+		if err := options.pacer.write(ctx, func() error {
+			_, err := db.ExecContext(ctx, `UPDATE tenants SET purge_phase=? WHERE id=? AND state=?`, first, id, TenantStateDeleting)
+			return err
+		}); err != nil {
 			return result, err
 		}
 		result.Phase = first
@@ -324,10 +335,8 @@ func (ss *SystemStore) purgeTenant(ctx context.Context, id string, options tenan
 		result.MaintenancePending = true
 		return result, nil
 	}
-	if err := finishTenantPurge(ctx, db, id, name, slug, &result); err != nil {
-		return result, err
-	}
-	return result, nil
+	err = options.pacer.write(ctx, func() error { return finishTenantPurge(ctx, db, id, name, slug, &result) })
+	return result, err
 }
 
 // purgeTenantStep erases the tenant's rows of step i in batches, each with
@@ -400,56 +409,75 @@ func purgeTenantStep(ctx context.Context, db *sql.DB, id string, i int, options 
 	if i+1 < len(tenantPurgeSteps) {
 		next = tenantPurgeSteps[i+1].table
 	}
-	for {
+	for sizer := newBatchSizer(step.table, options.batchSize); ; {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		var erased int64
-		err := withSecureDelete(ctx, db, func(conn *sql.Conn) error {
-			// The transaction is not bound to ctx: a cancelled context would
-			// roll it back from another goroutine while the connection's
-			// setting is being restored. A batch is bounded, and ctx is
-			// checked before the next one.
-			tx, err := conn.BeginTx(context.WithoutCancel(ctx), nil)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = tx.Rollback() }()
-			if step.rowids != "" {
-				if erased, err = execCount(ctx, tx, `DELETE FROM `+step.table+` WHERE rowid IN (`+step.rowids+` LIMIT ?2)`, id, options.batchSize); err != nil {
-					return err
-				}
-			}
-			phase := step.table
-			if erased < int64(options.batchSize) {
-				phase = next
-			}
-			updated, err := execCount(ctx, tx, `UPDATE tenants SET purge_phase=?,purge_rows=purge_rows+? WHERE id=? AND state=?`, phase, erased, id, TenantStateDeleting)
-			if err != nil {
-				return err
-			}
-			if updated != 1 {
-				return fmt.Errorf("%w: the tenant is no longer being deleted", ErrConflict)
-			}
-			if err := tx.Commit(); err != nil {
-				return err
-			}
-			if options.afterBatch != nil {
-				return options.afterBatch(ctx, conn, step.table)
-			}
-			return nil
+		var held time.Duration
+		size := sizer.size
+		err := options.pacer.turn(ctx, func() (_ time.Duration, err error) {
+			erased, held, err = purgeTenantBatch(ctx, db, id, step, next, size, options, result)
+			return held, err
 		})
-		if err != nil {
-			return fmt.Errorf("%s: %w", step.table, err)
+		if err != nil || erased < int64(size) {
+			return err
 		}
-		result.Rows += erased
-		result.TotalRows += erased
-		if erased < int64(options.batchSize) {
-			result.Phase = next
-			return nil
-		}
-		result.Phase = step.table
+		sizer.committed(held)
 	}
+}
+
+// purgeTenantBatch erases up to size of the tenant's rows of a step in one
+// transaction, with the progress in the tenant's row and in result. It
+// returns how many rows it erased, fewer than size when none are left, and
+// how long it held the write lock.
+func purgeTenantBatch(ctx context.Context, db *sql.DB, id string, step tenantPurgeStep, next string, size int, options tenantPurgeOptions, result *TenantPurgeResult) (erased int64, held time.Duration, err error) {
+	err = withSecureDelete(ctx, db, func(conn *sql.Conn) error {
+		// The transaction is not bound to ctx: a cancelled context would
+		// roll it back from another goroutine while the connection's
+		// setting is being restored. A batch is bounded, and ctx is
+		// checked before the next one.
+		tx, err := beginWriteTx(context.WithoutCancel(ctx), conn)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+		started := time.Now()
+		if step.rowids != "" {
+			if erased, err = execCount(ctx, tx, `DELETE FROM `+step.table+` WHERE rowid IN (`+step.rowids+` LIMIT ?2)`, id, size); err != nil {
+				return err
+			}
+		}
+		phase := step.table
+		if erased < int64(size) {
+			phase = next
+		}
+		updated, err := execCount(ctx, tx, `UPDATE tenants SET purge_phase=?,purge_rows=purge_rows+? WHERE id=? AND state=?`, phase, erased, id, TenantStateDeleting)
+		if err != nil {
+			return err
+		}
+		if updated != 1 {
+			return fmt.Errorf("%w: the tenant is no longer being deleted", ErrConflict)
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		held = time.Since(started)
+		if options.afterBatch != nil {
+			return options.afterBatch(ctx, conn, step.table)
+		}
+		return nil
+	})
+	if err != nil {
+		return erased, held, fmt.Errorf("%s: %w", step.table, err)
+	}
+	result.Rows += erased
+	result.TotalRows += erased
+	result.Phase = step.table
+	if erased < int64(size) {
+		result.Phase = next
+	}
+	return erased, held, nil
 }
 
 // withSecureDelete runs fn on the store's writer connection with PRAGMA
@@ -616,8 +644,10 @@ func runSearchMaintenance(ctx context.Context, db *sql.DB, record recordMaintena
 	if err != nil && (ctx.Err() != nil || budgetCtx.Err() == nil) {
 		return false, false, err
 	}
-	busy, err = checkpointTruncate(ctx, db)
-	if err != nil {
+	if err := options.pacer.write(ctx, func() (err error) {
+		busy, err = checkpointTruncate(ctx, db)
+		return err
+	}); err != nil {
 		return false, false, fmt.Errorf("checkpoint: %w", err)
 	}
 	return compacted && !busy, busy, nil
@@ -642,10 +672,15 @@ func compactSearchIndexes(ctx context.Context, db *sql.DB, record recordMaintena
 	}
 	for _, index := range tenantPurgeSearchIndexes[first:] {
 		if !started {
-			if err := startSearchIndexCompaction(ctx, db, record, index); err != nil {
+			if err := options.pacer.write(ctx, func() error {
+				err := startSearchIndexCompaction(ctx, db, record, index)
+				if err == nil {
+					*phase = tenantPurgePhaseCompact + index
+				}
+				return err
+			}); err != nil {
 				return false, fmt.Errorf("%s merge: %w", index, err)
 			}
-			*phase = tenantPurgePhaseCompact + index
 			if err := options.merged(ctx, index, -ftsMergePageLimit); err != nil {
 				return false, err
 			}
@@ -660,7 +695,7 @@ func compactSearchIndexes(ctx context.Context, db *sql.DB, record recordMaintena
 			return false, err
 		}
 	}
-	if err := incrementalVacuum(ctx, db); err != nil {
+	if err := incrementalVacuum(ctx, db, options.pacer); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -738,20 +773,22 @@ func startSearchIndexCompaction(ctx context.Context, db *sql.DB, record recordMa
 // segment into one again, the output of the unfinished merge included.
 func continueSearchIndexCompaction(ctx context.Context, db *sql.DB, index string, options tenantPurgeOptions) error {
 	for {
-		pages := ftsMergePageLimit
-		merged, err := mergeSearchIndex(ctx, db, index, pages)
-		if err != nil {
-			return err
-		}
-		if !merged {
+		pages, finished := ftsMergePageLimit, false
+		if err := options.pacer.write(ctx, func() error {
+			merged, err := mergeSearchIndex(ctx, db, index, pages)
+			if err != nil || merged {
+				return err
+			}
 			merging, err := searchIndexMerging(ctx, db, index)
 			if err != nil || !merging {
+				finished = true
 				return err
 			}
 			pages = -ftsMergePageLimit
-			if _, err := mergeSearchIndex(ctx, db, index, pages); err != nil {
-				return err
-			}
+			_, err = mergeSearchIndex(ctx, db, index, pages)
+			return err
+		}); err != nil || finished {
+			return err
 		}
 		if err := options.merged(ctx, index, pages); err != nil {
 			return err
@@ -892,22 +929,24 @@ func (r *ftsStructureReader) next() uint64 {
 
 // incrementalVacuum returns the free pages to the file system, with
 // secure_delete on, when the database uses incremental auto-vacuum.
-func incrementalVacuum(ctx context.Context, db *sql.DB) error {
+func incrementalVacuum(ctx context.Context, db *sql.DB, pacer *writerPacer) error {
 	var autoVacuum int
 	if err := db.QueryRowContext(ctx, `PRAGMA auto_vacuum`).Scan(&autoVacuum); err != nil {
 		return fmt.Errorf("read auto-vacuum mode: %w", err)
 	}
 	for vacuum := autoVacuum == 2; vacuum; {
-		if err := withSecureDelete(ctx, db, func(conn *sql.Conn) error {
-			var free int64
-			if err := conn.QueryRowContext(ctx, `PRAGMA freelist_count`).Scan(&free); err != nil {
-				return err
-			}
-			if vacuum = free > 0; vacuum {
-				_, err := conn.ExecContext(ctx, fmt.Sprintf(`PRAGMA incremental_vacuum(%d)`, incrementalVacuumPageLimit))
-				return err
-			}
-			return nil
+		if err := pacer.write(ctx, func() error {
+			return withSecureDelete(ctx, db, func(conn *sql.Conn) error {
+				var free int64
+				if err := conn.QueryRowContext(ctx, `PRAGMA freelist_count`).Scan(&free); err != nil {
+					return err
+				}
+				if vacuum = free > 0; vacuum {
+					_, err := conn.ExecContext(ctx, fmt.Sprintf(`PRAGMA incremental_vacuum(%d)`, incrementalVacuumPageLimit))
+					return err
+				}
+				return nil
+			})
 		}); err != nil {
 			return fmt.Errorf("incremental vacuum: %w", err)
 		}

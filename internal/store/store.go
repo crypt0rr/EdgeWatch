@@ -52,6 +52,9 @@ type Store struct {
 	targetExclusions []string
 	// alertWake is the hook that SetAlertWake installs.
 	alertWake atomic.Pointer[func()]
+	// maintenance lets the purges and the retention pass take turns with the
+	// writer, and pauses between them for other processes.
+	maintenance writerPacer
 }
 
 // SetAlertWake installs the hook that the store calls after it has

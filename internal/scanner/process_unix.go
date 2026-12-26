@@ -15,9 +15,6 @@ func init() {
 	processGroupAttributes = unixProcessGroupAttributes
 	killProcessGroup = killUnixProcessGroup
 	openTerminal = openPseudoTerminal
-	ownedByCurrentUser = ownedByEffectiveUser
-	lockDirectory = flockDirectory
-	directoryLocked = flockedDirectory
 }
 
 // setParentDeathSignal makes the kernel kill the process once the thread
@@ -78,37 +75,4 @@ func openPseudoTerminal(size *pty.Winsize) (master, terminal *os.File, err error
 		return nil, nil, err
 	}
 	return os.NewFile(uintptr(fd), ptmx.Name()), tty, nil
-}
-
-// ownedByEffectiveUser is ownedByCurrentUser.
-func ownedByEffectiveUser(info os.FileInfo) bool {
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	return ok && int(stat.Uid) == os.Geteuid()
-}
-
-// flockDirectory is lockDirectory, with flock.
-func flockDirectory(dir string) (*os.File, error) {
-	file, err := os.Open(dir)
-	if err != nil {
-		return nil, err
-	}
-	if err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		_ = file.Close()
-		return nil, err
-	}
-	return file, nil
-}
-
-// flockedDirectory is directoryLocked.
-func flockedDirectory(dir string) (bool, error) {
-	file, err := os.Open(dir)
-	if err != nil {
-		return false, err
-	}
-	defer file.Close()
-	err = unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
-	if errors.Is(err, unix.EWOULDBLOCK) {
-		return true, nil
-	}
-	return false, err
 }

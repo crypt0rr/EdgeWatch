@@ -188,7 +188,6 @@ func TestScanHistoryReadsUseCoveringIndexes(t *testing.T) {
 	tenantPage := tenantScansPageQueries(tenant, "", scanSummaryColumnsSQL, 50, 2000)
 	namedPage := tenantScansPageQueries(tenant, job, scanSummaryColumnsSQL, 50, 2000)
 	hostPage := scanHostsPageQueries(tenant, "evidence-000001", "", "", nil, 50, 0)
-	_, repairSQL, repairArgs := latestScanHostRepairQueries([]latestScanHostKey{{tenant, "10.0.0.1"}})
 	trigger := strings.NewReplacer("NEW.tenant_id", "?", "NEW.scan_id", "?").Replace(latestScanHostScanTenantSQL)
 	incidentInboxPlanSQL := `WITH page(job_id,tenant_id,last_seen_at_sort,incident_json) AS (VALUES(?,?,?,?))
 SELECT opening.id,newer.id,newer.finished_at,newer.status,newer.comparison
@@ -210,17 +209,23 @@ FROM page
 		// A successful scan writes one latest observation per host; the
 		// statement takes the scan's tenant as an argument and reads no scan.
 		{label: "latest host upsert", statement: upsertLatestScanHostSQL, args: []any{tenant, "10.0.0.1", "evidence-000001", job, job, "2026-10-01T00:00:00.000000000Z", "detailed", "IPv4", "[]", "[]", "{}", "", 0, 0, 1, 0, 0, 0, 0, 0}},
-		{label: "latest host repair", statement: repairSQL, args: repairArgs, aliases: []string{"s"}, index: scansIdentityIndex, sorts: true},
+		// The repair of a latest host sorts the few scans of a rare address,
+		// and reads the tenant's newest scans in the order of the index.
+		{label: "latest host repair by address", statement: latestHostByAddressSQL, args: []any{"10.0.0.1", tenant}, aliases: []string{"s"}, index: scansIdentityIndex, sorts: true},
+		{label: "latest host repair window", statement: latestHostWindowEndSQL, args: []any{tenant, "~", "", 31}, aliases: []string{"s"}, index: scansTenantHistoryIndex},
+		{label: "latest host repair by scan", statement: latestHostByScanSQL, args: []any{tenant, "~", "", "", "", "10.0.0.1"}, aliases: []string{"s"}, index: scansTenantHistoryIndex},
+		{label: "latest host repair copy", statement: latestHostInsertSQL, args: []any{"evidence-000001", "10.0.0.1", tenant}, aliases: []string{"s"}, index: scansIdentityIndex},
 		{label: "cycle promotion", statement: scanCycleHasScanQuery, args: []any{"cycle", tenant}, index: scansCycleOutcomeIndex},
 		{label: "retention protection of each job's newest scan", statement: strings.TrimPrefix(retentionNewestJobScanSQL, `INSERT OR IGNORE INTO `+retentionProtectedScans+`(scan_id)`), index: scansJobHistoryIndex},
 		// The scans without a job ID, which only earlier releases saved,
 		// are few, and the window sorts them alone.
 		{label: "retention protection of each unmanaged job's newest scan", statement: strings.TrimPrefix(retentionNewestUnmanagedScanSQL, `INSERT OR IGNORE INTO `+retentionProtectedScans+`(scan_id)`), sorts: true},
 	}
-	// A job purge step orders the rowids of the job's rows that it deletes.
+	// A job purge step sorts nothing: each of its transactions would
+	// otherwise read and sort every row that is left.
 	for _, step := range jobHistoryPurgeSteps {
 		if strings.Contains(step.rowids, " scans ") {
-			cases = append(cases, planCase{label: "job purge " + step.phase, statement: step.rowids + " LIMIT 500", args: []any{tenant, job}, aliases: []string{"scans", "s"}, index: scansJobHistoryIndex, sorts: true})
+			cases = append(cases, planCase{label: "job purge " + step.phase, statement: step.rowids + " LIMIT 500", args: []any{tenant, job}, aliases: []string{"scans", "s"}, index: scansJobHistoryIndex})
 		}
 	}
 	assertScanPlans(t, s.DB, cases)

@@ -247,9 +247,10 @@ func exportManagedBaselineForQuery(ctx context.Context, queryer exportQueryer, t
 	return entry, nil
 }
 
-// listJobsForExport lists the tenant's jobs, the active ones first.
+// listJobsForExport lists the tenant's jobs, the active ones first. A deleted
+// job whose history is still being purged is not among them.
 func listJobsForExport(ctx context.Context, queryer exportQueryer, tenantID string, includeArchived bool) ([]JobRecord, error) {
-	query := `SELECT id,name,definition_json,enabled,archived,revision,created_at,updated_at FROM jobs WHERE tenant_id=?`
+	query := `SELECT id,name,definition_json,enabled,archived,revision,created_at,updated_at FROM jobs WHERE tenant_id=? AND NOT EXISTS (SELECT 1 FROM job_history_purges AS purge WHERE purge.tenant_id=jobs.tenant_id AND purge.job_id=jobs.id)`
 	if !includeArchived {
 		query += ` AND archived=0`
 	}

@@ -350,6 +350,20 @@ func (a *App) backupLogger() *slog.Logger {
 	return a.Logger
 }
 
+// removeAbandonedCopies removes what a backup, an export or a verification
+// that was killed left in the temporary directory, the backup directory and
+// the directory of the database.
+func (a *App) removeAbandonedCopies() {
+	dirs := []string{os.TempDir()}
+	if a.Config != nil {
+		dirs = append(dirs, a.Config.Backup.Directory)
+		if a.Config.Database != "" {
+			dirs = append(dirs, filepath.Dir(a.Config.Database))
+		}
+	}
+	store.RemoveAbandonedCopies(a.backupLogger(), dirs...)
+}
+
 // startBackupWorker takes the scheduled backups that config.yaml configures,
 // until ctx ends. It does nothing when they are off.
 func (a *App) startBackupWorker(ctx context.Context) <-chan struct{} {

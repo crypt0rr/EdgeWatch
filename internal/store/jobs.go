@@ -732,7 +732,9 @@ func (ts *TenantStore) deleteJobWithAudits(ctx context.Context, id string, expec
 	if err := startJobHistoryPurgeTx(ctx, tx, ts.scope.id, id, time.Now().UTC()); err != nil {
 		return err
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE jobs SET enabled=0,archived=1,updated_at=? WHERE id=? AND tenant_id=?`, sqliteTimestamp(time.Now().UTC()), id, ts.scope.id)
+	// The hidden row gives up the job's name, which is unique in the tenant,
+	// so another job can take it at once.
+	result, err := tx.ExecContext(ctx, `UPDATE jobs SET enabled=0,archived=1,name=`+purgedJobNameSQL+`,updated_at=? WHERE id=? AND tenant_id=?`, sqliteTimestamp(time.Now().UTC()), id, ts.scope.id)
 	if err != nil {
 		return err
 	}

@@ -905,3 +905,55 @@ func TestPruneScheduledBackupsReportsAMissingDirectory(t *testing.T) {
 		t.Fatalf("pruning within keep = %v, %v", removed, err)
 	}
 }
+
+// A daemon start removes the temporary copies that a killed backup or
+// verification left in the temporary directory, the backup directory and the
+// directory of the database, before its workers start.
+func TestDaemonStartRemovesAbandonedCopies(t *testing.T) {
+	temp := t.TempDir()
+	t.Setenv("TMPDIR", temp)
+	a, backups, _ := backupTestApp(t, 3, io.Discard)
+	a.ReleaseChecker = nil
+	old := time.Now().Add(-time.Hour)
+	var abandoned []string
+	for _, path := range []string{
+		filepath.Join(temp, ".edgewatch-verify-1"),
+		filepath.Join(backups, ".edgewatch-backup-2"),
+		filepath.Join(filepath.Dir(a.Config.Database), ".edgewatch-backup-3"),
+	} {
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeBackupTestFile(t, filepath.Join(path, "payload"), 0o600)
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+		abandoned = append(abandoned, path)
+	}
+	other := filepath.Join(backups, ".edgewatch-backup-notes")
+	if err := os.Mkdir(other, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(other, old, old); err != nil {
+		t.Fatal(err)
+	}
+	maintaining := make(chan struct{})
+	a.pruneHistory = func(context.Context, time.Time) (store.PruneStats, error) {
+		close(maintaining)
+		return store.PruneStats{}, nil
+	}
+	startTestDaemon(t, a, a.Store)
+	select {
+	case <-maintaining:
+	case <-time.After(time.Minute):
+		t.Fatal("the maintenance worker did not start")
+	}
+	for _, path := range abandoned {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s after the start = %v, want it gone", path, err)
+		}
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Errorf("a directory with another name was removed: %v", err)
+	}
+}

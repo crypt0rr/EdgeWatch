@@ -931,39 +931,6 @@ func TestCurrentSchemaOpenIsANoOpWhenRepeated(t *testing.T) {
 	assertForeignKeysClean(t, repeated.DB)
 }
 
-// The retention repair looks up the retained observations of each affected
-// address through scan_hosts_address, not by reading every scan of the
-// tenant, and deletes the affected rows by their primary key.
-func TestLatestScanHostRepairFollowsTheAddressIndex(t *testing.T) {
-	t.Parallel()
-	s := openTestStore(t)
-	stamp := sqliteTimestamp(time.Now())
-	tx, err := s.DB.Begin()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	for i := range 200 {
-		scanID := fmt.Sprintf("history-%d", i)
-		if _, err := tx.Exec(`INSERT INTO scans(id,job,started_at,finished_at,status,config_hash,snapshot_json) VALUES(?,'edge',?,?,'success','hash','{}')`, scanID, stamp, stamp); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tx.Exec(`INSERT INTO scan_hosts(scan_id,address,job,host_json) VALUES(?,?,'edge','{}')`, scanID, fixtureHost(i%50).Address); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	deleteSQL, insertSQL, args := latestScanHostRepairQueries([]latestScanHostKey{{DefaultTenantID, fixtureHost(1).Address}, {DefaultTenantID, fixtureHost(2).Address}})
-	if plan := queryPlan(t, s.DB, insertSQL, args...); !strings.Contains(plan, "SEARCH h USING INDEX scan_hosts_address (address=?)") || strings.Contains(plan, "SCAN s") || !strings.Contains(plan, "SEARCH s USING COVERING INDEX "+scansIdentityIndex) {
-		t.Fatalf("repair insert plan = %q", plan)
-	}
-	if plan := queryPlan(t, s.DB, deleteSQL, args...); !strings.Contains(plan, "sqlite_autoindex_latest_scan_hosts_1 (tenant_id=? AND address=?)") {
-		t.Fatalf("repair delete plan = %q", plan)
-	}
-}
-
 // benchmarkRekeyHosts is the size of the projection that
 // BenchmarkMigration54Rekey copies.
 const benchmarkRekeyHosts = 100_000

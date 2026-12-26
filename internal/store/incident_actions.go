@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/crypt0rr/edgewatch/internal/config"
 	"github.com/crypt0rr/edgewatch/internal/model"
 )
 
@@ -30,7 +32,7 @@ type IncidentExpectation struct {
 // exactly; this prevents a stale browser dialog from approving a different
 // observation. A job of another tenant is ErrNotFound, and nothing changes.
 func (ts *TenantStore) AcceptIncidentWithExpectedOutboxAndAudit(ctx context.Context, jobID, jobName, key string, expected *IncidentExpectation, destinations []string, audit AuditEntry) ([]model.Event, error) {
-	return ts.updateIncidentAction(ctx, jobID, destinations, []AuditEntry{audit}, func(state *model.JobState) ([]model.Event, error) {
+	return ts.updateIncidentAction(ctx, jobID, destinations, []AuditEntry{audit}, func(tx *sql.Tx, state *model.JobState) ([]model.Event, error) {
 		if state.Baseline == nil {
 			return nil, ErrBaselineNotReady
 		}
@@ -76,11 +78,14 @@ func (ts *TenantStore) AcceptIncidentWithExpectedOutboxAndAudit(ctx context.Cont
 				accepted[index].Key = acceptedKeys[index]
 			}
 		}
+		hostIndex, joined := buildAcceptedHostAddressIndex(state.Baseline), joinedAddresses(state)
 		var expectedServices map[string]bool
 		if change.Kind == "host" && change.New == "down" {
 			expectedServices = baselineServiceKeys(state.Baseline)
+			if err := ts.addLastSeenAddresses(ctx, tx, jobID, state.Baseline, joined); err != nil {
+				return nil, err
+			}
 		}
-		hostIndex, joined := buildAcceptedHostAddressIndex(state.Baseline), joinedAddresses(state)
 		addedPorts := make(map[string]bool, len(accepted))
 		for index, acceptedChange := range accepted {
 			if acceptedChange.Kind == "port" && !baselineHasPort(state.Baseline, acceptedChange) {
@@ -333,7 +338,7 @@ func acceptedIncidentMessage(count int) string {
 // suppress new evidence. A job of another tenant is ErrNotFound, and nothing
 // changes.
 func (ts *TenantStore) SuppressIncidentWithExpectedOutboxAndAudit(ctx context.Context, jobID, jobName, key string, expected *IncidentExpectation, destinations []string, audit AuditEntry) ([]model.Event, error) {
-	return ts.updateIncidentAction(ctx, jobID, destinations, []AuditEntry{audit}, func(state *model.JobState) ([]model.Event, error) {
+	return ts.updateIncidentAction(ctx, jobID, destinations, []AuditEntry{audit}, func(_ *sql.Tx, state *model.JobState) ([]model.Event, error) {
 		incident, ok := state.Incidents[key]
 		if !ok {
 			return nil, ErrIncidentNotFound
@@ -399,7 +404,7 @@ func incidentMatchesExpectation(key string, incident model.Incident, expected *I
 // The transaction first confirms that the job belongs to the tenant. Every
 // later statement names only the job, so a job of another tenant is
 // ErrNotFound, as an unknown job is, before anything is read or written.
-func (ts *TenantStore) updateIncidentAction(ctx context.Context, jobID string, destinations []string, audits []AuditEntry, fn func(*model.JobState) ([]model.Event, error)) ([]model.Event, error) {
+func (ts *TenantStore) updateIncidentAction(ctx context.Context, jobID string, destinations []string, audits []AuditEntry, fn func(*sql.Tx, *model.JobState) ([]model.Event, error)) ([]model.Event, error) {
 	if err := ts.ready(); err != nil {
 		return nil, err
 	}
@@ -426,7 +431,7 @@ func (ts *TenantStore) updateIncidentAction(ctx context.Context, jobID string, d
 		return nil, err
 	}
 	events, err := updateRuntimeTxWithOutbox(ctx, tx, jobID, destinations, func(state *model.JobState) ([]model.Event, error) {
-		return fn(state)
+		return fn(tx, state)
 	})
 	if err != nil {
 		return nil, err
@@ -467,7 +472,8 @@ func applyAcceptedChange(snapshot *model.Snapshot, change model.Change) error {
 
 // applyAcceptedIncidentWithHostIndex applies the change of an incident. The
 // incident also tells on which addresses of a DNS name, and in which state, a
-// scan last saw the port. joined has the addresses that joinedAddresses returns.
+// scan last saw the port. joined has the addresses of each name that scans reach
+// and that can be missing in the baseline's DNS answer.
 func applyAcceptedIncidentWithHostIndex(snapshot *model.Snapshot, incident model.Incident, hostIndex acceptedHostAddressIndex, joined map[string][]string) error {
 	if snapshot == nil {
 		return ErrBaselineNotReady
@@ -509,6 +515,94 @@ func joinedAddresses(state *model.JobState) map[string][]string {
 		add(change)
 	}
 	return joined
+}
+
+// lastSeenScansQuery selects, newest first, the last scan of job ?1 of tenant ?2
+// that was compared or was a sample of the baseline, and the last complete one.
+// That is one scan, unless the last one is incomplete.
+const lastSeenScansQuery = `SELECT snapshot_json FROM scans WHERE tenant_id=?2 AND id IN (
+ (SELECT id FROM scans WHERE job_id=?1 AND tenant_id=?2 AND status IN ('success','incomplete') AND comparison<>'` + model.ScanComparisonNotCompared + `' ORDER BY finished_at DESC,id DESC LIMIT 1),
+ (SELECT id FROM scans WHERE job_id=?1 AND tenant_id=?2 AND status='success' AND comparison<>'` + model.ScanComparisonNotCompared + `' ORDER BY finished_at DESC,id DESC LIMIT 1))
+ ORDER BY finished_at DESC,id DESC`
+
+// addLastSeenAddresses adds what the last scans saw of the job's DNS names, and
+// no finding tells. Accepting that a host is down needs it to know which ports
+// another address still exposes:
+//
+//   - joined gets the last DNS answer of each name. An incomplete scan does not
+//     report that an address joined a name when it could not cover the whole
+//     name.
+//   - The baseline ports of a job in aggregate mode get the addresses that
+//     expose them. Such a job never reports that a port is on another address.
+func (ts *TenantStore) addLastSeenAddresses(ctx context.Context, tx *sql.Tx, jobID string, baseline *model.Snapshot, joined map[string][]string) error {
+	if !slices.ContainsFunc(baseline.Units, func(unit model.Unit) bool { return net.ParseIP(normalizedAcceptedTarget(unit.Target)) == nil }) {
+		return nil
+	}
+	var definition []byte
+	if err := tx.QueryRowContext(ctx, `SELECT definition_json FROM jobs WHERE id=? AND tenant_id=?`, jobID, ts.scope.id).Scan(&definition); err != nil {
+		return err
+	}
+	job, err := unmarshalJob(definition)
+	if err != nil {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, lastSeenScansQuery, jobID, ts.scope.id)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	answered := map[string]bool{}
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return err
+		}
+		var seen model.Snapshot
+		if err := json.Unmarshal(raw, &seen); err != nil {
+			return err
+		}
+		for target, answer := range seen.DNS {
+			if !answered[target] {
+				answered[target] = true
+				joined[target] = append(joined[target], answer...)
+			}
+		}
+		if job.DNSComparisonMode == config.DNSComparisonAggregate {
+			addExposingAddresses(baseline, seen)
+		}
+	}
+	return rows.Err()
+}
+
+// addExposingAddresses adds the addresses on which a scan saw the ports of DNS
+// names to the ports that the baseline has already.
+func addExposingAddresses(baseline *model.Snapshot, seen model.Snapshot) {
+	for _, unit := range seen.Units {
+		// A job can have tens of thousands of other targets, so leave those out
+		// before any search.
+		if _, named := seen.DNS[unit.Target]; !named {
+			continue
+		}
+		unitIndex := findUnit(baseline, unit.Target, unit.Protocol)
+		if unitIndex < 0 {
+			continue
+		}
+		exposing := make(map[int][]string, len(unit.Ports))
+		for _, port := range unit.Ports {
+			if positiveAcceptedPortState(port.State) {
+				exposing[port.Port] = port.Evidence
+			}
+		}
+		ports := baseline.Units[unitIndex].Ports
+		for index := range ports {
+			if !positiveAcceptedPortState(ports[index].State) {
+				continue
+			}
+			for _, address := range exposing[ports[index].Port] {
+				appendUniqueString(&ports[index].Evidence, normalizedAcceptedTarget(address))
+			}
+		}
+	}
 }
 
 func acceptHostChangeWithIndex(snapshot *model.Snapshot, change model.Change, hostIndex acceptedHostAddressIndex, joined map[string][]string) error {

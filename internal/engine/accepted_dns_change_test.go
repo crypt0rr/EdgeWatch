@@ -324,6 +324,77 @@ func TestAcceptedPortOfAnAddressOutsideTheBaselineAnswer(t *testing.T) {
 	}
 }
 
+// Accepting that a host is down keeps every port that another address of the
+// name still exposes, also when no finding told that it does.
+func TestAcceptedOutageKeepsPortsThatTheLastScansSaw(t *testing.T) {
+	t.Parallel()
+	const first, second, third = "192.0.2.10", "192.0.2.11", "192.0.2.12"
+	const host, dnsSecond, dnsThird = "host|" + first, "dns|edge.example|" + second, "dns|edge.example|" + third
+	aggregate := func(t *testing.T) *routedJob {
+		alive := false
+		settings := dualStackJob(config.DNSComparisonAggregate)
+		// Such a job has host states only for addresses that it lists.
+		settings.AssumeAlive, settings.Targets = &alive, []string{dualStackTarget, first}
+		job := newStoredJob(t, newRoutedStore(t), config.NormalizeJob(settings))
+		job.scan(listed(t, nameSnapshot([]string{first, second}, exposure{22: {first, second}}), first))
+		opened := listed(t, nameSnapshot([]string{first, second}, exposure{22: {first, second}, 443: {first}}), first)
+		job.expect("a port opens on the first address", opened, []string{portKey(443), "port|" + first + "|tcp|443"}, nil)
+		job.accept(portKey(443))
+		job.accept("port|" + first + "|tcp|443")
+		job.expect("it opens on the second one too", listed(t, nameSnapshot([]string{first, second}, exposure{22: {first, second}, 443: {first, second}}), first), nil, nil)
+		return job
+	}
+	down := func(t *testing.T) model.Snapshot {
+		return withHostDown(listed(t, nameSnapshot([]string{first, second}, exposure{22: {second}, 443: {second}}), first), first)
+	}
+	t.Run("a job that does not report the addresses of a port", func(t *testing.T) {
+		t.Parallel()
+		job := aggregate(t)
+		job.expect("the first address goes down", down(t), []string{host}, nil)
+		job.accept(host)
+		if got := job.baselineAddresses(443); !slices.Equal(got, []string{second}) {
+			t.Fatalf("the baseline has the port on %q", got)
+		}
+		job.expect("nothing changes", down(t), nil, nil)
+	})
+	t.Run("such a job whose last scan could not see the other address", func(t *testing.T) {
+		t.Parallel()
+		job := aggregate(t)
+		job.expect("the first address goes down", withHostTimeout(withHostDown(listed(t, nameSnapshot([]string{first, second}, nil), first), first), second), []string{host}, nil)
+		job.accept(host)
+		job.expect("nothing changes", down(t), nil, nil)
+	})
+	t.Run("an address that came back in an incomplete scan", func(t *testing.T) {
+		t.Parallel()
+		job := newDiscoveredJob(t, dualStackTarget)
+		job.scan(nameSnapshot([]string{first, second}, exposure{443: {first, second}}))
+		job.expect("an address leaves", nameSnapshot([]string{first}, exposure{443: {first}}), []string{dnsSecond}, nil)
+		job.accept(dnsSecond)
+		all := []string{first, second, third}
+		// The scan does not cover the third address, so it does not report which
+		// addresses joined.
+		job.expect("it is back, and the other one is down", withHostTimeout(withHostDown(nameSnapshot(all, exposure{443: {second}}), first), third), []string{host}, nil)
+		job.accept(host)
+		job.expect("the scan is complete", withHostDown(nameSnapshot(all, exposure{443: {second}}), first), []string{dnsSecond, dnsThird}, nil)
+	})
+}
+
+// listed adds an address of the name as a target of its own.
+func listed(t *testing.T, snapshot model.Snapshot, address string) model.Snapshot {
+	t.Helper()
+	target := renamed(t, snapshot, dualStackTarget, address)
+	target.DNS = nil
+	for index := range target.Units {
+		target.Units[index].Addresses = []string{address}
+		for port := range target.Units[index].Ports {
+			state := &target.Units[index].Ports[port]
+			state.Evidence = slices.DeleteFunc(state.Evidence, func(on string) bool { return on != address })
+		}
+		target.Units[index].Ports = slices.DeleteFunc(target.Units[index].Ports, func(port model.PortState) bool { return len(port.Evidence) == 0 })
+	}
+	return joined(snapshot, target)
+}
+
 func TestExposedOnlyWhereFollowsTheDNSAnswer(t *testing.T) {
 	t.Parallel()
 	const live, down, left = "192.0.2.10", "192.0.2.11", "192.0.2.12"

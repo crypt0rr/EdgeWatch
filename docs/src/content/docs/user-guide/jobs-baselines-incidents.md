@@ -380,10 +380,12 @@ without a recovery.
 When you accept that a host is down, the baseline no longer expects its ports.
 The same decision accepts the open incidents for the services of these ports,
 because no scan can end them any more, and the event lists them. When the host
-returns, its ports and services are reported as new changes. A port of a DNS name
-stays in the baseline while another address may still expose it, and so do the
-incidents for its service. That includes an address whose DNS change you did not
-accept yet.
+returns, its ports and services are reported as new changes. A port of a DNS
+name stays in the baseline while another address may still expose it, and so do
+the incidents for its service. That includes an address whose DNS change you
+did not accept yet, and an address that came back in the last scan. In
+**Aggregate port and service surface** mode, the last scans tell which other
+addresses still expose the port, because no incident does.
 
 Host states exist only in jobs with **Assume targets are alive** turned off.
 After you accept a DNS change, the next complete scan that finds a new address

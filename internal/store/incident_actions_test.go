@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/crypt0rr/edgewatch/internal/config"
 	"github.com/crypt0rr/edgewatch/internal/model"
 )
 
@@ -754,6 +755,111 @@ func TestAcceptedDownHostKeepsServicesOfAReturnedAddress(t *testing.T) {
 		}
 		if _, open := state.Incidents[service.Key]; open != (test.ports == 1) || len(state.Baseline.Units[0].Ports) != test.ports {
 			t.Errorf("%s: the service incident is open: %t, and the baseline has %#v", test.name, open, state.Baseline.Units[0].Ports)
+		}
+	}
+}
+
+// Accepting that a host is down keeps the ports of a DNS name that the last
+// compared scans saw on another address, also when no finding told it. A scan of
+// a job that compares DNS answers reports every address of a port, so there only
+// the answers count.
+func TestAcceptedDownHostKeepsPortsOfTheLastScans(t *testing.T) {
+	t.Parallel()
+	const down, back, other, name = "192.0.2.44", "192.0.2.45", "192.0.2.46", "www.example"
+	ctx := context.Background()
+	host := model.Change{Key: "host|" + down, Kind: "host", Target: down, Old: "up", New: "down"}
+	seen := func(answer, on []string) model.Snapshot {
+		return model.Snapshot{
+			DNS: map[string][]string{name: answer},
+			Units: []model.Unit{
+				{Target: name, Protocol: "tcp", Addresses: answer, Ports: []model.PortState{{Port: 443, State: "open", Evidence: on}, {Port: 8443, State: "open", Evidence: on}}},
+				{Target: "new.example", Protocol: "tcp", Addresses: answer, Ports: []model.PortState{{Port: 443, State: "open", Evidence: on}}},
+			},
+		}
+	}
+	both, one := []string{down, back}, []string{down}
+	s := openTestStore(t)
+	for index, test := range []struct {
+		name, mode string
+		target     string
+		evidence   []string
+		scans      []model.Scan
+		want       []string
+	}{
+		{"an aggregate job without scans", config.DNSComparisonAggregate, name, one, nil, nil},
+		{"an aggregate job", config.DNSComparisonAggregate, name, one, []model.Scan{
+			{Status: "success", Comparison: model.ScanComparisonBaselineEstablished, Snapshot: seen(both, []string{other})},
+			{Status: "success", Comparison: model.ScanComparisonCompared, Snapshot: seen(both, both)},
+		}, []string{back}},
+		{"an aggregate job after an incomplete scan", config.DNSComparisonAggregate, name, one, []model.Scan{
+			{Status: "success", Comparison: model.ScanComparisonCompared, Snapshot: seen(both, both)},
+			{Status: "incomplete", Comparison: model.ScanComparisonCompared, Snapshot: seen(both, []string{other})},
+		}, []string{back, other}},
+		{"scans that were not compared", config.DNSComparisonAggregate, name, one, []model.Scan{
+			{Status: "success", Comparison: model.ScanComparisonNotCompared, Snapshot: seen(both, both)},
+			{Status: "failed", Comparison: model.ScanComparisonCompared, Snapshot: seen(both, both)},
+		}, nil},
+		{"a job that compares DNS answers", config.DNSComparisonAddressSensitive, name, one, []model.Scan{
+			{Status: "success", Comparison: model.ScanComparisonCompared, Snapshot: seen(both, both)},
+		}, nil},
+		{"an address that came back", config.DNSComparisonAddressSensitive, name, both, []model.Scan{
+			{Status: "success", Comparison: model.ScanComparisonCompared, Snapshot: seen(one, one)},
+			{Status: "incomplete", Comparison: model.ScanComparisonCompared, Snapshot: seen(both, []string{back})},
+		}, []string{back}},
+		{"an address that did not come back", config.DNSComparisonAddressSensitive, name, both, []model.Scan{
+			{Status: "success", Comparison: model.ScanComparisonCompared, Snapshot: seen(both, both)},
+			{Status: "success", Comparison: model.ScanComparisonCompared, Snapshot: seen(one, one)},
+		}, nil},
+		{"an address that left in an incomplete scan", config.DNSComparisonAddressSensitive, name, both, []model.Scan{
+			{Status: "success", Comparison: model.ScanComparisonCompared, Snapshot: seen(both, both)},
+			{Status: "incomplete", Comparison: model.ScanComparisonCompared, Snapshot: seen(one, one)},
+		}, nil},
+		{"a job without a DNS name", config.DNSComparisonAggregate, down, one, []model.Scan{
+			{Status: "success", Comparison: model.ScanComparisonCompared, Snapshot: seen(both, both)},
+		}, nil},
+	} {
+		job := testJob(fmt.Sprintf("last-scans-%d", index))
+		job.DNSComparisonMode = test.mode
+		record, err := defaultTenant(s).CreateJob(ctx, job)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for sequence, scan := range test.scans {
+			scan.ID, scan.JobID, scan.JobRevision, scan.Job = fmt.Sprintf("%s-%d", record.ID, sequence), record.ID, record.Revision, record.Job.Name
+			scan.StartedAt = time.Date(2026, 1, 2, 3, sequence, 0, 0, time.UTC)
+			scan.FinishedAt = scan.StartedAt
+			if err := s.System().SaveScan(ctx, scan); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := s.System().UpdateRuntime(ctx, record.ID, func(state *model.JobState) ([]model.Event, error) {
+			state.Baseline = &model.Snapshot{
+				Units: []model.Unit{{Target: test.target, Protocol: "tcp", Addresses: both, Ports: []model.PortState{{Port: 443, State: "open", Evidence: test.evidence}, {Port: 8443, State: "closed"}}}},
+			}
+			if test.target == name {
+				state.Baseline.DNS = map[string][]string{name: one}
+			}
+			state.Incidents[host.Key] = model.Incident{Change: host}
+			return nil, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := defaultTenant(s).AcceptIncidentWithAudit(ctx, record.ID, record.Job.Name, host.Key, AuditEntry{Action: "incident.accepted", Detail: host.Key}); err != nil {
+			t.Fatal(err)
+		}
+		state, err := defaultTenant(s).RuntimeState(ctx, record.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(state.Baseline.Units) != 1 {
+			t.Fatalf("%s: the baseline has %#v", test.name, state.Baseline.Units)
+		}
+		var got []string
+		for _, port := range state.Baseline.Units[0].Ports {
+			got = append(got, port.Evidence...)
+		}
+		if !slices.Equal(got, test.want) {
+			t.Errorf("%s: the baseline has the port on %q, want %q", test.name, got, test.want)
 		}
 	}
 }

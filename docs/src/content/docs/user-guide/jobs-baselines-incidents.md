@@ -355,7 +355,9 @@ with `jobs.read` can see the summary; opening scan details from it requires
 
 Choose how many matching successful samples in a row establish a baseline and
 how many matching changes confirm an incident. The same number of scans in a
-row must observe the expected state again before an open incident recovers.
+row must observe the expected state again before an open incident recovers. A
+scan that sees another change of the same port, service, or address starts that
+count again.
 
 A host-state incident recovers only when a scan observes the host in its
 expected state again. A host that host discovery reports down shows none of its

@@ -327,3 +327,40 @@ func sweepRetires(t *testing.T, job config.Job, baseline, current model.Snapshot
 	t.Helper()
 	return sweepOutcome(t, job, baseline, current, change, "incident") == seenRetired
 }
+
+// Only scans in a row that see the expected state end an incident. A scan that
+// sees another change of the same finding starts the count again.
+func TestAnotherChangeStartsTheRecoveryAgain(t *testing.T) {
+	t.Parallel()
+	const first = "192.0.2.10"
+	service := func(name string) func(*testing.T) model.Snapshot {
+		return func(*testing.T) model.Snapshot {
+			return withServices(nameSnapshot([]string{first}, exposure{443: {first}}), name)
+		}
+	}
+	udp := func(v4, v6 string) func(*testing.T) model.Snapshot {
+		return func(*testing.T) model.Snapshot { return udpShown(v4, v6) }
+	}
+	for _, test := range []struct {
+		name, key                string
+		expected, change, others func(*testing.T) model.Snapshot
+	}{
+		{"a UDP port on one address", udpOnV6, udp("open", "closed"), udp("open", "open|filtered"), udp("open", "open")},
+		{"a UDP port", "port|edge.example|udp|161", udp("closed", "closed"), udp("closed", "open|filtered"), udp("closed", "open")},
+		{"a service", "service|edge.example|tcp|443", service("nginx"), service("caddy"), service("apache")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			settings := dualStackJob(config.DNSComparisonAddressSensitive)
+			settings.Change.Confirmations = 2
+			job := newStoredJob(t, newRoutedStore(t), config.NormalizeJob(settings))
+			job.scan(test.expected(t))
+			job.expect("the first scan of the change", test.change(t), nil, nil)
+			job.expect("the change is confirmed", test.change(t), []string{test.key}, nil)
+			job.expect("the expected state is back", test.expected(t), nil, nil)
+			job.expect("another change", test.others(t), nil, nil)
+			job.expect("the expected state is back again", test.expected(t), nil, nil)
+			job.expect("it stays", test.expected(t), nil, []string{test.key})
+		})
+	}
+}

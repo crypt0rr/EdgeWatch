@@ -540,9 +540,14 @@ func applyObservedChanges(state *model.JobState, job, scanID string, current []m
 	}
 	var opened, recovered []model.Change
 	for key, c := range currentMap {
+		if incident, ok := state.Incidents[key]; ok && incident.RecoveryCount > 0 {
+			// The scan did not see the expected state, also when it saw another
+			// change than the incident reports. Only scans in a row end it.
+			incident.RecoveryCount = 0
+			state.Incidents[key] = incident
+		}
 		if incident, ok := state.Incidents[key]; ok && incident.Change.New == c.New {
 			incident.LastSeenAt = now
-			incident.RecoveryCount = 0
 			incident.Addresses, incident.AddressStates = seen.addresses[key].all, seen.addresses[key].states
 			state.Incidents[key] = incident
 			delete(state.Pending, key)

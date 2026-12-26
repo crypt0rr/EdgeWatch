@@ -325,6 +325,38 @@ func TestReturnFreeSpaceLetsOtherWritersIn(t *testing.T) {
 	}
 }
 
+// No other maintenance pass takes the write lock while the return of free
+// space pauses, and the turn is free again when it is done.
+func TestReturnFreeSpacePausesWithinItsTurn(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openTestStore(t)
+	freeMarkerPages(t, s, 2*incrementalVacuumPageLimit)
+	run := newFreeSpaceRun(t, s)
+	run.onPause = func(pause int) error {
+		waiting, cancel := context.WithTimeout(ctx, time.Millisecond)
+		defer cancel()
+		err := s.maintenance.turn(waiting, func() (time.Duration, error) {
+			t.Errorf("another pass had a turn in pause %d", pause)
+			return 0, nil
+		})
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("another pass stopped waiting in pause %d with %v", pause, err)
+		}
+		return nil
+	}
+	if _, err := s.System().returnFreeSpace(ctx, run.options(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if len(run.pauses) == 0 {
+		t.Fatal("the return of free space did not pause")
+	}
+	taken := false
+	if err := s.maintenance.turn(ctx, func() (time.Duration, error) { taken = true; return 0, nil }); err != nil || !taken {
+		t.Fatalf("the next turn ran: %t, %v", taken, err)
+	}
+}
+
 // While a reader, such as a running backup, holds an older snapshot, the
 // write-ahead log cannot be copied into the file. No further step then makes
 // the log larger. The work continues once the reader has finished, and ends

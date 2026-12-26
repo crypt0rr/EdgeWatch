@@ -101,24 +101,32 @@ func (ss *SystemStore) returnFreeSpace(ctx context.Context, options freeSpaceOpt
 			stats.Deferred = true
 			return stats, nil
 		}
-		pause := freeSpacePause
-		// The file only shrinks once the write-ahead log is copied into it. A
-		// long read, such as a running backup, delays that. More steps would
-		// then only make the log larger, so wait for the reader instead.
-		if logCopied {
-			returned, held, err := returnFreePages(ctx, db, pages, options.now)
-			if err != nil {
-				return stats, fmt.Errorf("return free pages: %w", err)
+		// A step and its pause are one turn, so no other maintenance pass
+		// takes the write lock in the pause.
+		if err := ss.store.maintenance.turn(ctx, func() (time.Duration, error) {
+			pause := freeSpacePause
+			// The file only shrinks once the write-ahead log is copied into it.
+			// A long read, such as a running backup, delays that. More steps
+			// would then only make the log larger, so wait for the reader
+			// instead.
+			if logCopied {
+				returned, held, err := returnFreePages(ctx, db, pages, options.now)
+				if err != nil {
+					return 0, fmt.Errorf("return free pages: %w", err)
+				}
+				stats.ReturnedPages += returned
+				stats.ReturnedBytes += returned * space.pageSize
+				pause = max(pause, held)
+				pages = nextFreeSpaceStep(pages, held)
 			}
-			stats.ReturnedPages += returned
-			stats.ReturnedBytes += returned * space.pageSize
-			pause = max(pause, held)
-			pages = nextFreeSpaceStep(pages, held)
-		}
-		if logCopied, err = checkpointPassive(ctx, db); err != nil {
-			return stats, fmt.Errorf("checkpoint after returning free pages: %w", err)
-		}
-		if err := options.wait(ctx, pause); err != nil {
+			var err error
+			if logCopied, err = checkpointPassive(ctx, db); err != nil {
+				return 0, fmt.Errorf("checkpoint after returning free pages: %w", err)
+			}
+			// The turn already contains the pause for the time that this step
+			// held the lock.
+			return 0, options.wait(ctx, pause)
+		}); err != nil {
 			return stats, err
 		}
 	}

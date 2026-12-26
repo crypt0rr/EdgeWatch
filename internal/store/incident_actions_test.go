@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -196,7 +197,7 @@ func TestSuppressIncidentStoresOneScanWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := "port|127.0.0.1|tcp|443"
-	incident := model.Incident{Change: model.Change{Key: key, Kind: "port", Target: "127.0.0.1", Protocol: "tcp", Port: 443, Old: "not-open", New: "open", Severity: "critical"}, ScanID: "scan-2"}
+	incident := model.Incident{Change: model.Change{Key: key, Kind: "port", Target: "127.0.0.1", Protocol: "tcp", Port: 443, Old: "not-open", New: "open", Severity: "critical"}, ScanID: "scan-2", Addresses: []string{"192.0.2.10", "2001:db8::10"}}
 	_, err = s.System().UpdateRuntime(ctx, record.ID, func(state *model.JobState) ([]model.Event, error) {
 		state.Incidents[key] = incident
 		return nil, nil
@@ -220,6 +221,78 @@ func TestSuppressIncidentStoresOneScanWindow(t *testing.T) {
 	}
 	if state.SuppressedChanges[key].Key != key {
 		t.Fatalf("suppressed change = %#v", state.SuppressedChanges[key])
+	}
+	if !slices.Equal(state.SuppressedAddresses[key], incident.Addresses) {
+		t.Fatalf("suppressed addresses = %q", state.SuppressedAddresses[key])
+	}
+}
+
+// A new or cleared baseline forgets the suppressed findings, and what the job
+// knows about them.
+func TestNewBaselineForgetsSuppressedFindings(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openTestStore(t)
+	record, err := defaultTenant(s).CreateJob(ctx, testJob("new-baseline"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, now := record.Job.Name, time.Now().UTC()
+	scan := model.Scan{ID: "scan-1", JobID: record.ID, JobRevision: record.Revision, Job: name, Status: "success", ConfigHash: record.Job.SecurityHash(), StartedAt: now, FinishedAt: now}
+	if err := s.System().SaveScan(ctx, scan); err != nil {
+		t.Fatal(err)
+	}
+	const key = "port|edge.example|tcp|443"
+	seed := func(state *model.JobState) ([]model.Event, error) {
+		state.Suppressed = map[string]int{key: 1}
+		state.SuppressedChanges = map[string]model.Change{key: {Key: key}}
+		state.SuppressedAddresses = map[string][]string{key: {"192.0.2.10"}}
+		return nil, nil
+	}
+	tenant := defaultTenant(s)
+	for _, test := range []struct {
+		name   string
+		seed   func() ([]model.Event, error)
+		action func() ([]model.Event, error)
+		state  func() (model.JobState, error)
+	}{
+		{
+			"reset", func() ([]model.Event, error) { return s.System().UpdateRuntime(ctx, record.ID, seed) },
+			func() ([]model.Event, error) { return tenant.ResetRuntime(ctx, record.ID, name) },
+			func() (model.JobState, error) { return tenant.RuntimeState(ctx, record.ID) },
+		},
+		{
+			"approve", func() ([]model.Event, error) { return s.System().UpdateRuntime(ctx, record.ID, seed) },
+			func() ([]model.Event, error) { return tenant.ApproveRuntime(ctx, record.ID, name, scan) },
+			func() (model.JobState, error) { return tenant.RuntimeState(ctx, record.ID) },
+		},
+		{
+			"reset of a job in config.yaml", func() ([]model.Event, error) { return s.System().UpdateState(ctx, name, seed) },
+			func() ([]model.Event, error) { return s.System().ResetBaseline(ctx, name) },
+			func() (model.JobState, error) { return tenant.State(ctx, name) },
+		},
+		{
+			"approval for a job in config.yaml", func() ([]model.Event, error) { return s.System().UpdateState(ctx, name, seed) },
+			func() ([]model.Event, error) { return s.System().Approve(ctx, name, scan) },
+			func() (model.JobState, error) { return tenant.State(ctx, name) },
+		},
+	} {
+		if _, err := test.seed(); err != nil {
+			t.Fatalf("%s: %v", test.name, err)
+		}
+		if state, err := test.state(); err != nil || len(state.SuppressedAddresses) != 1 {
+			t.Fatalf("%s: seeded state = %#v, %v", test.name, state, err)
+		}
+		if _, err := test.action(); err != nil {
+			t.Fatalf("%s: %v", test.name, err)
+		}
+		state, err := test.state()
+		if err != nil {
+			t.Fatalf("%s: %v", test.name, err)
+		}
+		if len(state.Suppressed) != 0 || len(state.SuppressedChanges) != 0 || len(state.SuppressedAddresses) != 0 {
+			t.Fatalf("%s: suppressed %v, changes %v, addresses %v", test.name, state.Suppressed, state.SuppressedChanges, state.SuppressedAddresses)
+		}
 	}
 }
 

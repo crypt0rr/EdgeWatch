@@ -404,7 +404,8 @@ is complete for the target. Every other reason makes the scan incomplete.
 
 An incident has the optional `addresses`: the resolved addresses that exposed
 the port of a `port` or `service` finding of a DNS name when a scan last
-reported it.
+reported it. An address that this scan skipped stays in the list when an earlier
+scan saw the port there.
 
 ## Scan comparison states
 

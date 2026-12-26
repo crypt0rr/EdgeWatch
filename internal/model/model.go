@@ -395,7 +395,8 @@ type Incident struct {
 	RecoveryCount int       `json:"recovery_count"`
 	// Addresses are the resolved addresses of a DNS target that exposed the
 	// port of a port or service finding when a scan last reported it. A scan
-	// that skipped one of them cannot tell whether the finding is over. It is
+	// that skipped one of them cannot tell whether the finding is over, so an
+	// address stays listed while scans that report the finding skip it. It is
 	// empty for other findings, for a port that closed, and for a finding
 	// that no scan has reported since this field was added.
 	Addresses []string `json:"addresses,omitempty"`
@@ -429,7 +430,10 @@ type JobState struct {
 	// SuppressedChanges keeps the last confirmed change while its incident is
 	// hidden. It lets the engine re-open the same incident immediately when the
 	// one-scan suppression expires, without requiring confirmations again.
-	SuppressedChanges     map[string]Change     `json:"suppressed_changes,omitempty"`
+	SuppressedChanges map[string]Change `json:"suppressed_changes,omitempty"`
+	// SuppressedAddresses keeps the Addresses of a suppressed incident. A
+	// finding that was suppressed before this field existed has none.
+	SuppressedAddresses   map[string][]string   `json:"suppressed_addresses,omitempty"`
 	FingerprintCandidates map[string]ValueCount `json:"fingerprint_candidates,omitempty"`
 	// ServiceDecisionRequired holds the service keys of baseline ports that an
 	// administrator accepted without their service. Such a fingerprint was
@@ -458,6 +462,18 @@ type JobState struct {
 	// scheduled run that the budget stopped before it started. A skip with
 	// the same key is not reported again; any scan that runs clears it.
 	BudgetSkipAlertKey string `json:"budget_skip_alert_key,omitempty"`
+}
+
+// SetSuppressedAddresses records the addresses of a suppressed finding.
+func (s *JobState) SetSuppressedAddresses(key string, addresses []string) {
+	if len(addresses) == 0 {
+		delete(s.SuppressedAddresses, key)
+		return
+	}
+	if s.SuppressedAddresses == nil {
+		s.SuppressedAddresses = map[string][]string{}
+	}
+	s.SuppressedAddresses[key] = addresses
 }
 
 // QueuedRun describes an accepted manual or scheduled run that has not yet

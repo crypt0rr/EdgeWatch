@@ -32,7 +32,11 @@ func portAddressChangeKey(port int, address string) string {
 // target whose IPv4 and IPv6 addresses are both up: one logical unit whose
 // ports name the addresses exposing them, and per-address host evidence.
 func dualStackSnapshot(exposure map[int][]string) model.Snapshot {
-	addresses := []string{dualStackV4, dualStackV6}
+	return nameSnapshot([]string{dualStackV4, dualStackV6}, exposure)
+}
+
+// nameSnapshot is dualStackSnapshot for a name with the given addresses.
+func nameSnapshot(addresses []string, exposure map[int][]string) model.Snapshot {
 	unit := model.Unit{Target: dualStackTarget, Protocol: "tcp", Addresses: addresses}
 	observed := map[string][]model.PortObservation{}
 	for port, on := range exposure {

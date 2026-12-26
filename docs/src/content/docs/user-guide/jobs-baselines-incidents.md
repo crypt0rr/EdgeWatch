@@ -34,9 +34,17 @@ recovery. A port missing from an address
 whose host is down is reported as that host's state change. While an address's
 scan coverage is incomplete, a port that opened on another, complete address
 is still reported, and closures wait for a complete scan. Baseline samples
-converge only when they agree on which addresses expose each port. A baseline
-port without recorded addresses, such as one accepted from an incident, takes
-its addresses from the next complete scan without a report.
+converge only when they agree on which addresses expose each port.
+
+A port that you accept from an incident enters the baseline with the addresses
+that the incident recorded. That includes an address that joined the DNS answer,
+so the port is not reported again when you accept that DNS change afterwards. If
+the port has opened on another address of the name since, the next scan reports
+that address. A baseline port without recorded addresses, such as one from an
+older release, takes its addresses from the next complete scan without a report.
+That scan must reach every address of the name that may expose the port, so it
+waits while such an address has
+[no network route](/user-guide/scanning/#addresses-without-a-network-route).
 
 Jobs can opt into **Aggregate port and service surface** in the job editor when
 DNS answers rotate routinely. Aggregate mode continues comparing the logical DNS

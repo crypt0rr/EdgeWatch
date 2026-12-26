@@ -173,10 +173,12 @@ the ports that the run found stay visible in the scan and are not compared.
 What happens next depends on how the job names the address:
 
 - **A name with another address that has a route:** EdgeWatch skips the address
-  and scans the others. The scan succeeds. Ports that the skipped address
-  exposed before are not reported as closed, its incidents do not recover, and
-  the name's DNS answer does not change. A port that closes on an address that
-  was scanned is still reported, for that address.
+  and scans the others. The scan succeeds. The comparison uses what a scan last
+  saw on the skipped address: what the baseline records for it, and what an
+  incident that is still open says about it. Its ports are not reported as
+  closed, its incidents do not recover, and the name's DNS answer does not
+  change. A port that closes on an address that was scanned is still reported,
+  for that address.
 - **An address or network that the job lists itself, or a name without any
   address that has a route:** the scan ends as incomplete with an error such as
   `Scan incomplete: no network route to 2001:db8::10`. Like every incomplete
@@ -192,8 +194,25 @@ compared.
 
 A baseline that was learned while an address was skipped does not include that
 address. When the address gets a route, its open ports are reported as changes.
-When an address loses its route for good, incidents on it stay open until you
-accept or suppress them.
+
+An incident for a port or a service of a name can involve several addresses. It
+stays open while a skipped address may still show it, with the state that it
+had before the route was lost. For a UDP port that was open or silent on several
+addresses before that, EdgeWatch does not know which of them answered, so such an
+incident can also stay open after the port went silent on an address that was
+scanned. When an address loses its route for good, incidents on it stay open
+until you accept or suppress them.
+
+An incident that opens while the route is missing involves only the addresses
+that were scanned, so it ends when none of them shows it any more. A service is
+compared for the name as a whole: while a scan misses a fingerprint that the
+baseline has, a service incident stays open. When a job needs several
+confirmations, only a scan that saw a change itself confirms it.
+
+In **Aggregate port and service surface** mode, EdgeWatch does not report on
+which address a port is open. A port that moved to the skipped address after the
+baseline was learned can therefore be reported as closed until the route is
+back.
 
 To scan IPv6 targets from a container network, see
 [IPv6 targets](/deployment/reverse-proxies/#ipv6-targets). If you do not need

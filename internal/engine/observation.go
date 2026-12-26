@@ -31,13 +31,21 @@ type observation struct {
 	// pending count, suppression and recovery count for a later scan.
 	unobserved map[string]bool
 	// addresses are the addresses that expose the port of each port and
-	// service change of a DNS target that the scan reports.
+	// service change of a DNS target that the scan reports. An address that
+	// the scan skipped stays listed when the finding already had it.
 	addresses map[string][]string
+	// continued are the open and suppressed findings that the scan reports in
+	// a lesser form only because it skipped an address. They go on as they
+	// were.
+	continued map[string]model.Change
 }
 
 // scanView describes how a scan was compared with the baseline.
 type scanView struct {
 	snapshot model.Snapshot
+	// skipped are the addresses that the scan skipped, as skippedInScan
+	// returns them.
+	skipped skippedAddresses
 	// changes are the changes that the scan reports.
 	changes []model.Change
 	// scopeChanged is set when the scan ran with a security scope other
@@ -81,7 +89,11 @@ type missingCoverage struct {
 // and the total-loss guard never retire a finding beyond the scope change,
 // and neither does a skipped address.
 func observe(state *model.JobState, job config.Job, view scanView) observation {
-	seen := observation{retired: map[string]bool{}, unobserved: map[string]bool{}, addresses: changeAddresses(view.changes, view.snapshot)}
+	seen := observation{
+		retired: map[string]bool{}, unobserved: map[string]bool{},
+		addresses: withSkippedAddresses(state, view.changes, changeAddresses(view.changes, view.snapshot), view.skipped),
+		continued: continuedFindings(state, view.changes, view.skipped),
+	}
 	if state.Baseline == nil {
 		return seen
 	}
@@ -102,7 +114,7 @@ func observe(state *model.JobState, job config.Job, view scanView) observation {
 		for key := range view.deferred {
 			seen.unobserved[key] = true
 		}
-		seen.keep(uncomparedPortAddressKeys(state, view.snapshot, view.scopeChanged, job))
+		seen.keep(uncomparedPortAddressKeys(state, view, job))
 		seen.keep(downHostChangeKeys(state, view.snapshot, job))
 		seen.keep(hostsGone)
 	default:
@@ -113,10 +125,10 @@ func observe(state *model.JobState, job config.Job, view scanView) observation {
 				seen.retired[key] = true
 			}
 		}
-		seen.retire(uncomparedPortAddressKeys(state, view.snapshot, view.scopeChanged, job))
+		seen.retire(uncomparedPortAddressKeys(state, view, job))
 		seen.retire(hostsGone)
 	}
-	for key := range skippedChangeKeys(state, view.snapshot) {
+	for key := range skippedChangeKeys(state, view.snapshot, view.skipped) {
 		if !outOfScope[key] {
 			delete(seen.retired, key)
 			seen.unobserved[key] = true
@@ -147,6 +159,7 @@ func (o observation) retireFrom(state *model.JobState) {
 		delete(state.Incidents, key)
 		delete(state.Suppressed, key)
 		delete(state.SuppressedChanges, key)
+		delete(state.SuppressedAddresses, key)
 	}
 }
 
@@ -268,11 +281,11 @@ func protectedChangeKeys(state *model.JobState, baseline, current model.Snapshot
 // answer, its host is down, or the port is no longer positive. The scan did
 // not observe such an address returning to its expected state, so the
 // finding must not count towards a recovery.
-func uncomparedPortAddressKeys(state *model.JobState, current model.Snapshot, intersectionOnly bool, job config.Job) map[string]bool {
+func uncomparedPortAddressKeys(state *model.JobState, view scanView, job config.Job) map[string]bool {
 	uncompared := map[string]bool{}
 	compared := map[string]struct{}{}
 	if job.DNSComparisonMode != config.DNSComparisonAggregate {
-		compared, _ = comparePortAddresses(*state.Baseline, current, intersectionOnly, completedDownAddressesByProtocolForJob(*state.Baseline, current, job))
+		compared, _ = comparePortAddresses(*state.Baseline, view.snapshot, view.scopeChanged, completedDownAddressesByProtocolForJob(*state.Baseline, view.snapshot, job), view.skipped)
 	}
 	eachTrackedChange(state, func(key string, change model.Change) {
 		if change.Kind != "port-address" {
@@ -455,6 +468,9 @@ func applyObservedChanges(state *model.JobState, job, scanID string, current []m
 	protected := seen.unobserved
 	currentMap := map[string]model.Change{}
 	for _, c := range current {
+		if finding, ok := seen.continued[c.Key]; ok {
+			c.New, c.Severity = finding.New, finding.Severity
+		}
 		currentMap[c.Key] = c
 	}
 	// Suppression is counted in successful scans, rather than wall-clock time.
@@ -472,6 +488,7 @@ func applyObservedChanges(state *model.JobState, job, scanID string, current []m
 			}
 			delete(state.Suppressed, key)
 			delete(state.SuppressedChanges, key)
+			delete(state.SuppressedAddresses, key)
 			continue
 		}
 		suppressedThisScan[key] = true
@@ -485,6 +502,9 @@ func applyObservedChanges(state *model.JobState, job, scanID string, current []m
 		// The action removes the active incident immediately. Repeat that
 		// cleanup here so a state written by an older server cannot leak a
 		// suppressed row or pending confirmation into the next scan.
+		if _, ok := currentMap[key]; ok {
+			state.SetSuppressedAddresses(key, seen.addresses[key])
+		}
 		delete(currentMap, key)
 		delete(state.Pending, key)
 		delete(state.Incidents, key)

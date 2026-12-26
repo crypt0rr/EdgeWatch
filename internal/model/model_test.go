@@ -2,6 +2,7 @@ package model
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -257,5 +258,23 @@ func TestCompleteWithoutResponse(t *testing.T) {
 		if got := CompleteWithoutResponse(test.status, test.reason); got != test.want {
 			t.Errorf("CompleteWithoutResponse(%q, %q) = %v, want %v", test.status, test.reason, got, test.want)
 		}
+	}
+}
+
+func TestSetSuppressedAddresses(t *testing.T) {
+	t.Parallel()
+	var state JobState
+	// A finding without addresses leaves no entry, also in a new state.
+	state.SetSuppressedAddresses("port|edge.example|tcp|22", nil)
+	if state.SuppressedAddresses != nil {
+		t.Fatalf("addresses of an empty state = %v", state.SuppressedAddresses)
+	}
+	state.SetSuppressedAddresses("port|edge.example|tcp|22", []string{"192.0.2.10", "2001:db8::10"})
+	state.SetSuppressedAddresses("port|edge.example|tcp|443", []string{"192.0.2.10"})
+	// A later finding without addresses replaces the entry of its own key only.
+	state.SetSuppressedAddresses("port|edge.example|tcp|22", nil)
+	want := map[string][]string{"port|edge.example|tcp|443": {"192.0.2.10"}}
+	if !reflect.DeepEqual(state.SuppressedAddresses, want) {
+		t.Fatalf("suppressed addresses = %v, want %v", state.SuppressedAddresses, want)
 	}
 }

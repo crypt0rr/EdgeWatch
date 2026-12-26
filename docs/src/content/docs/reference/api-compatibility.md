@@ -542,7 +542,7 @@ routes for a unit's destinations:
 | Endpoint | Change |
 | --- | --- |
 | `POST /api/v1/notifications/destinations/{id}/test` | A provider that does not answer within 15 seconds gets `504 notification_timeout`, "the destination did not answer in time; the message may still arrive", instead of `500 notification_failed`. Nothing was saved. |
-| `POST /api/v1/notifications/destinations`, `PUT /api/v1/notifications/destinations/{id}`, and the destination test | A destination whose URL names no host, or whose host is, or resolves to, an address in `scanner.target_exclusions` or an unspecified, loopback, or link-local address gets `400 validation_failed` with `details.url`. The message is fixed and repeats neither the URL nor the address. Platform destinations and a destination imported from `config.yaml`, until its URL is replaced, are not checked. |
+| `POST /api/v1/notifications/destinations`, `PUT /api/v1/notifications/destinations/{id}`, and the destination test | A destination whose URL names no host, or whose host is, or resolves to, an address in `scanner.target_exclusions` or an unspecified, loopback, or link-local address, also in its NAT64 form, gets `400 validation_failed` with `details.url`. The message is fixed and repeats neither the URL nor the address. Platform destinations and a destination imported from `config.yaml`, until its URL is replaced, are not checked. |
 | `POST /api/v1/notifications/destinations`, `PUT /api/v1/notifications/destinations/{id}` | With the destination policy active, a hostname that returns an error, no addresses, or times out during save gets a fixed `400 validation_failed`; no destination is saved or updated, and the response omits the hostname and resolver details. This save-time validation error is separate from retryable delivery DNS failures and provider test failures. |
 | `PUT /api/v1/notifications/destinations/{id}` | Accepts `keep_pending: true`. When the update replaces the credentials, the destination's queued alerts move to the new credentials instead of being discarded. It is ignored when the update keeps the credentials. |
 | `last_error_code` in destination responses | Can be `provider_timeout`, for a provider that did not answer in time, and `destination_excluded`. |
@@ -790,7 +790,7 @@ count as coverage.
 | `invalid_config` | The stored job no longer passes the work estimator. |
 | `over_budget` | The scheduler's preflight refuses the job's estimate: it exceeds the unit's probe budget, or, for a job with `allow_high_cost`, the high-cost ceiling. |
 | `over_expansion` | The targets expand past the lower of the job's `max_expanded_hosts` and `scanner.max_job_hosts`, counted as the scanner counts them: every IP and CIDR target in full, overlaps included, and each DNS name as one address. |
-| `excluded_target` | An IP or CIDR target contains an address in `scanner.target_exclusions`. |
+| `excluded_target` | An IP or CIDR target contains an address in `scanner.target_exclusions`, or the NAT64 form of one in `64:ff9b::/96` or `64:ff9b:1::/48`. |
 | `covering` | No check fails. |
 
 A `covering` monitor's coverage stays unproven until a successful scan

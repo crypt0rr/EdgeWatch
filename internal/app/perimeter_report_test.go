@@ -291,6 +291,9 @@ func TestPerimeterReportClassifiesEveryMonitorState(t *testing.T) {
 		// scanner.max_job_hosts caps the job's own limit.
 		{limited(perimeterJob("ceiling", "198.51.100.0/24"), 1000), true, []string{"over_expansion"}},
 		{perimeterJob("excluded", "203.0.113.0/28"), true, []string{"excluded_target"}},
+		// These targets embed 203.0.113.2 and 203.0.113.3 for translation.
+		{perimeterJob("excluded-embedded", "64:ff9b::203.0.113.2"), true, []string{"excluded_target"}},
+		{perimeterJob("covering-embedded", "64:ff9b::203.0.113.3"), true, nil},
 		{limited(full(perimeterJob("everything", "192.0.2.0/24")), 64), false, []string{"paused", "over_budget", "over_expansion", "excluded_target"}},
 		// An invalid job has no estimate, so neither the budget nor the
 		// expansion is checked, but its targets are.

@@ -271,12 +271,7 @@ func (n *Nmap) excludedNetwork(ip net.IP) string {
 	if ip.IsUnspecified() {
 		return "unspecified"
 	}
-	for _, network := range n.targetExclusions {
-		if network != nil && network.Contains(ip) {
-			return network.String()
-		}
-	}
-	return ""
+	return config.MatchTargetExclusion(ip, n.targetExclusions)
 }
 
 type resolvedTarget struct {
@@ -1006,7 +1001,7 @@ func (n *Nmap) scanProtocolBatchDetailedProgressWithTemplate(ctx context.Context
 				if status != nil {
 					status(invocationProgress{Protocol: protocol, Invocation: localInvocation, BatchProbes: batchProbes, Output: lastOutput, Fraction: lastFraction, Alive: false})
 				}
-				return protocolScanResult{Units: unitsFromMap(all), Hosts: allHosts}, fmt.Errorf("scan timed out or cancelled: %w", ctx.Err())
+				return protocolScanResult{Units: unitsFromMap(all), Hosts: allHosts}, cancellationError(fmt.Errorf("scan timed out or cancelled: %w", ctx.Err()), err)
 			}
 			if err != nil {
 				if status != nil {

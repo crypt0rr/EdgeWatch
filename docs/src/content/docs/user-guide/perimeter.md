@@ -149,7 +149,7 @@ shows both.
 | `invalid_config` | The stored job no longer passes the scan work estimate. | No |
 | `over_budget` | The scheduler's preflight check refuses the job: its estimate exceeds the unit's probe budget, or, for a job approved for high-cost scans, the unit's high-cost ceiling. | No |
 | `over_expansion` | The targets expand past the lower of the job's **Maximum expanded hosts** and the deployment's `scanner.max_job_hosts`. | No |
-| `excluded_target` | An IP or CIDR target contains an address in `scanner.target_exclusions`. EdgeWatch refuses to save such a job, so this happens when the exclusions change after the job was saved. | No |
+| `excluded_target` | An IP or CIDR target contains an address in `scanner.target_exclusions`. The NAT64 form of an excluded IPv4 address counts too. EdgeWatch refuses to save such a job, so this happens when the exclusions change after the job was saved, or after an upgrade that refuses more addresses. | No |
 | `covering` | No check fails. | Yes |
 
 The expansion is counted as the scanner counts it: every IP and CIDR target

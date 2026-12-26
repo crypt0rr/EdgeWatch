@@ -371,7 +371,7 @@ func runScannerSupervisorCoverageChild(t *testing.T, helperArgs []string, config
 	if proofErr == nil || !strings.Contains(proofErr.Error(), "did not prove process-tree cleanup") {
 		t.Fatalf("malformed supervisor input proof = %v; want fail-closed refusal", proofErr)
 	}
-	if err := invocation.Finish(false); err == nil || !strings.Contains(err.Error(), "cleanup failed; identity quarantined") {
+	if err := invocation.Finish(false); err == nil || !strings.Contains(err.Error(), "did not prove process-tree cleanup; identity quarantined") {
 		t.Fatalf("finish malformed supervisor input = %v; want fail-closed quarantine", err)
 	}
 	cleanup = false

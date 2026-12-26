@@ -111,8 +111,9 @@ connect directly, so disable RDAP where only a proxy reaches the internet.
 
 A unit's notification destinations cannot use the addresses that
 `scanner.target_exclusions` refuses, or loopback, link-local, and unspecified
-addresses, so a unit administrator cannot make the daemon send requests to the
-host's own services or to a cloud metadata endpoint; see
+addresses, or the NAT64 form of such an IPv4 address in `64:ff9b::/96` and
+`64:ff9b:1::/48`, so a unit administrator cannot make the daemon send requests
+to the host's own services or to a cloud metadata endpoint; see
 [destination addresses](/user-guide/notifications/#destination-addresses). On a
 listener that is not loopback, EdgeWatch also closes connections that come from
 its own addresses, so such a request does not reach the console.

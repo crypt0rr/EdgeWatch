@@ -203,11 +203,22 @@ func TestScannerIdentityReservationReleaseAndQuarantineResults(t *testing.T) {
 	t.Run("uncertain cleanup quarantines", func(t *testing.T) {
 		lease := &identityLeaseProbe{uid: 61000, gid: 61000, identityOK: true}
 		reservation := &ScannerIdentityReservation{lease: lease}
-		if err := reservation.Finish(false); err != nil {
-			t.Fatal(err)
+		var quarantined *IdentityQuarantinedError
+		if err := reservation.Finish(false); !errors.As(err, &quarantined) || quarantined.UID != 61000 {
+			t.Fatalf("Finish(false) = %v, want the quarantined identity 61000", err)
 		}
 		if lease.releases != 0 || lease.quarantines != 1 {
 			t.Fatalf("lease actions = release %d, quarantine %d", lease.releases, lease.quarantines)
+		}
+	})
+
+	t.Run("quarantine error keeps its cause", func(t *testing.T) {
+		quarantineErr := errors.New("durable quarantine failed")
+		lease := &identityLeaseProbe{uid: 61000, gid: 61000, identityOK: true, quarantineErr: quarantineErr}
+		reservation := &ScannerIdentityReservation{lease: lease}
+		var quarantined *IdentityQuarantinedError
+		if err := reservation.Finish(false); !errors.As(err, &quarantined) || !errors.Is(err, quarantineErr) {
+			t.Fatalf("Finish(false) = %v, want a quarantined identity with %v", err, quarantineErr)
 		}
 	})
 

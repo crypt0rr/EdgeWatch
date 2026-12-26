@@ -627,7 +627,7 @@ func (a *App) classifyPerimeterMonitor(state *perimeterState, record store.JobRe
 		JobID: record.ID, Name: record.Job.Name, Reasons: []string{}, Protocols: []string{},
 		HostDiscovery: perimeterMonitorUsesHostDiscovery(record.Job),
 	}}
-	var ranges []addrspace.Range
+	var ranges, embedded []addrspace.Range
 	for _, target := range record.Job.Targets {
 		ranged, ok := addrspace.TargetRange(target)
 		if !ok {
@@ -636,6 +636,11 @@ func (a *App) classifyPerimeterMonitor(state *perimeterState, record store.JobRe
 		}
 		monitor.targets = append(monitor.targets, perimeterTarget{value: target, ranged: ranged})
 		ranges = append(ranges, ranged)
+		for _, prefix := range addrspace.Cover(ranged) {
+			for _, network := range addrspace.EmbeddedIPv4(prefix) {
+				embedded = append(embedded, addrspace.FromPrefix(network))
+			}
+		}
 	}
 	monitor.ranges = addrspace.Merge(ranges)
 	for _, bucket := range perimeterJobBuckets(record.Job) {
@@ -665,7 +670,7 @@ func (a *App) classifyPerimeterMonitor(state *perimeterState, record store.JobRe
 			monitor.ref.Reasons = append(monitor.ref.Reasons, perimeterOverExpansion)
 		}
 	}
-	if perimeterOverlaps(state.exclusions, monitor.ranges) {
+	if perimeterOverlaps(state.exclusions, monitor.ranges) || perimeterOverlaps(state.exclusions, embedded) {
 		monitor.ref.Reasons = append(monitor.ref.Reasons, perimeterExcludedTarget)
 	}
 	monitor.ref.State = perimeterCovering

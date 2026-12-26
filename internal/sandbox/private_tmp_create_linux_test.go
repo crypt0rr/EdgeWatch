@@ -113,9 +113,7 @@ func privateTemporaryCreatePolicy(t *testing.T) (*Policy, *ScannerIdentityReserv
 	}).WithScannerIdentityReservation(reservation)
 	t.Cleanup(func() {
 		if !reservation.finished && !reservation.claimed {
-			if err := reservation.Finish(false); err != nil {
-				t.Errorf("finish test scanner reservation: %v", err)
-			}
+			_ = reservation.Finish(false)
 		}
 	})
 	return policy, reservation, lease

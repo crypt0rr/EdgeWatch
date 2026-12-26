@@ -366,6 +366,7 @@ func (a *App) runResumableAttempt(ctx, scanCtx context.Context, ts *store.Tenant
 			a.updateActiveProgress(scan.ID, progress)
 			setActiveCycleProgress(run, cycle, progress, claimed.Unit)
 		})
+		a.logQuarantinedIdentity(job.Name, jobID, scan.ID, scanErr)
 		// A scanner implementation must honor the context, but treat a late
 		// successful return after cancellation as interrupted work as well. This
 		// prevents a result produced outside the attempt deadline from being

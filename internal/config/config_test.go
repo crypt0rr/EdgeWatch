@@ -174,6 +174,44 @@ func TestTargetExclusionsRejectUnsafeTargetsByDefaultAndAllowExplicitOverride(t 
 	}
 }
 
+// A target that embeds an IPv4 address for translation follows the exclusions
+// of that IPv4 address, and the error names it.
+func TestTargetExclusionsCoverEmbeddedIPv4Targets(t *testing.T) {
+	exclusions := []string{"192.0.2.7", "10.0.0.0/8", "2001:db8:bad::/48"}
+	for _, test := range []struct {
+		target string
+		want   string
+	}{
+		{"64:ff9b::a00:1", `target "64:ff9b::a00:1" is excluded by scanner.target_exclusions (10.0.0.0/8 through the embedded IPv4 address 10.0.0.1)`},
+		{"64:ff9b::192.0.2.7", `target "64:ff9b::192.0.2.7" is excluded by scanner.target_exclusions (192.0.2.7/32 through the embedded IPv4 address 192.0.2.7)`},
+		{"64:ff9b:1::a00:1", `target "64:ff9b:1::a00:1" is excluded by scanner.target_exclusions (10.0.0.0/8 through the embedded IPv4 address 10.0.0.1)`},
+		{"64:ff9b:1:a00:0:100::", `target "64:ff9b:1:a00:0:100::" is excluded by scanner.target_exclusions (10.0.0.0/8 through the embedded IPv4 address 10.0.0.1)`},
+		{"64:ff9b::a00:0/120", `target "64:ff9b::a00:0/120" overlaps excluded network 10.0.0.0/8 through the embedded IPv4 network 10.0.0.0/24`},
+		{"64:ff9b::192.0.2.0/124", `target "64:ff9b::192.0.2.0/124" overlaps excluded network 192.0.2.7/32 through the embedded IPv4 network 192.0.2.0/28`},
+		{"64:ff9b:1::a00:0/120", `target "64:ff9b:1::a00:0/120" overlaps excluded network 10.0.0.0/8 through the embedded IPv4 network 10.0.0.0/24`},
+		{"64:ff9b::/96", `target "64:ff9b::/96" overlaps excluded network 192.0.2.7/32 through the embedded IPv4 network 0.0.0.0/0`},
+		{"2001:db8:bad::1", `target "2001:db8:bad::1" is excluded by scanner.target_exclusions (2001:db8:bad::/48)`},
+
+		{target: "64:ff9b::808:808"},
+		{target: "64:ff9b:1::808:808"},
+		{target: "64:ff9b:1:808:8:800::"},
+		{target: "64:ff9b::192.0.2.8"},
+		{target: "64:ff9b::192.0.2.8/125"},
+		{target: "64:ff9b::808:0/120"},
+		{target: "2001:db8::a00:1"},
+		{target: "2001:db8::a00:0/120"},
+		{target: "2002:a00:1::1"},
+	} {
+		err := validateTargetWithExclusions(test.target, exclusions)
+		if test.want == "" && err != nil || test.want != "" && (err == nil || err.Error() != test.want) {
+			t.Errorf("target %s = %v, want %q", test.target, err, test.want)
+		}
+		if err := validateTargetWithExclusions(test.target, []string{}); err != nil {
+			t.Errorf("target %s with scanner.target_exclusions: [] = %v", test.target, err)
+		}
+	}
+}
+
 func TestLogLevelValidation(t *testing.T) {
 	base := Config{Version: 1, Database: "db", Retention: Duration(24 * time.Hour), Scheduler: Scheduler{MaxConcurrent: 1}, Web: Web{Listen: "127.0.0.1:8080"}}
 	for _, level := range []string{"", "debug", "info", "warn", "error", "DEBUG"} {

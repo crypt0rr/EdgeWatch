@@ -30,6 +30,21 @@ const (
 	scannerSupervisorWatchdogInterval = 20 * time.Millisecond
 )
 
+// The states of the frames that the supervisor sends on its result socket. It
+// sends the starting frame before it starts the scanner, and the clean frame
+// once no scanner process is left. A supervisor that never starts a scanner
+// sends the clean frame alone.
+const (
+	scannerSupervisorFrameSize     = 16
+	scannerSupervisorFrameUnclean  = byte(0)
+	scannerSupervisorFrameClean    = byte(1)
+	scannerSupervisorFrameStarting = byte(2)
+)
+
+// errScannerSupervisorSilent reports a supervisor that closed its result
+// socket without any frame, so it did not announce a scanner start.
+var errScannerSupervisorSilent = errors.New("scanner supervisor closed its result channel without a frame")
+
 type scannerLaunchRequest struct {
 	Version     int       `json:"version"`
 	Path        string    `json:"path"`
@@ -56,9 +71,12 @@ type scannerSupervisorInvocation struct {
 	startedOK             bool
 	cancelledBeforeLaunch bool
 	startFailedOK         bool
-	proofChecked          bool
-	proofErr              error
-	finished              bool
+	// canceledCommand is the supervisor's command once a cancellation has sent
+	// it SIGTERM.
+	canceledCommand *exec.Cmd
+	proofChecked    bool
+	proofErr        error
+	finished        bool
 }
 
 type scannerSupervisorRequest struct {
@@ -167,13 +185,11 @@ func prepareLinuxScannerInvocation(ctx context.Context, cmd *exec.Cmd, policy *P
 		var ok bool
 		uid, gid, ok = lease.identity()
 		if !ok {
-			_ = lease.quarantine()
-			return nil, errors.New("prepare scanner invocation: identity lease is unavailable")
+			return nil, quarantineScannerIdentity(lease, errors.New("prepare scanner invocation: identity lease is unavailable"))
 		}
 		livenessFile, err = scannerLivenessFileForLease(lease)
 		if err != nil {
-			_ = lease.quarantine()
-			return nil, errors.New("prepare scanner invocation: scanner liveness reference is unavailable")
+			return nil, quarantineScannerIdentity(lease, errors.New("prepare scanner invocation: scanner liveness reference is unavailable"))
 		}
 	}
 	releaseUnreservedLease := func() {
@@ -230,12 +246,11 @@ func prepareLinuxScannerInvocation(ctx context.Context, cmd *exec.Cmd, policy *P
 		}
 		leasedUID, leasedGID, ok := lease.identity()
 		if !ok || leasedUID != uid || leasedGID != gid {
-			_ = lease.quarantine()
 			_ = configRead.Close()
 			_ = configWrite.Close()
 			_ = unix.Close(resultFDs[0])
 			_ = unix.Close(resultFDs[1])
-			return nil, errors.New("prepare scanner invocation: reserved identity changed")
+			return nil, quarantineScannerIdentity(lease, errors.New("prepare scanner invocation: reserved identity changed"))
 		}
 	}
 	resultRead := os.NewFile(uintptr(resultFDs[0]), "scanner supervisor result")
@@ -509,12 +524,11 @@ func (invocation *scannerSupervisorInvocation) startFailed(cleanupSucceeded bool
 	invocation.closeParentFiles()
 	if cleanupSucceeded {
 		if err := invocation.lease.release(); err != nil {
-			_ = invocation.lease.quarantine()
-			return err
+			return quarantineScannerIdentity(invocation.lease, err)
 		}
 		return nil
 	}
-	return invocation.lease.quarantine()
+	return quarantineScannerIdentity(invocation.lease, errors.New("scanner setup cleanup failed"))
 }
 
 func (invocation *scannerSupervisorInvocation) cancel(cmd *exec.Cmd) error {
@@ -543,15 +557,18 @@ func (invocation *scannerSupervisorInvocation) cancel(cmd *exec.Cmd) error {
 		invocation.stateMu.Unlock()
 		return nil
 	}
-	invocation.stateMu.Unlock()
+	defer invocation.stateMu.Unlock()
 	if cmd == nil || cmd.Process == nil {
 		return nil
 	}
-	err := syscall.Kill(cmd.Process.Pid, syscall.SIGTERM)
-	if errors.Is(err, syscall.ESRCH) {
-		return nil
+	if err := syscall.Kill(cmd.Process.Pid, syscall.SIGTERM); err != nil {
+		if errors.Is(err, syscall.ESRCH) {
+			return nil
+		}
+		return err
 	}
-	return err
+	invocation.canceledCommand = cmd
+	return nil
 }
 
 func (invocation *scannerSupervisorInvocation) verifyProcessTree() error {
@@ -572,24 +589,56 @@ func (invocation *scannerSupervisorInvocation) verifyProcessTree() error {
 		return err
 	}
 	resultFD := int(invocation.resultRead.Fd())
+	canceled := invocation.canceledCommand
 	invocation.stateMu.Unlock()
-	if err := waitScannerSupervisorResult(resultFD, scannerSupervisorTimeout); err != nil {
-		invocation.stateMu.Lock()
-		invocation.proofErr = errors.New("scanner supervisor did not prove process-tree cleanup")
-		proofErr := invocation.proofErr
-		invocation.stateMu.Unlock()
-		return proofErr
+	err := receiveScannerSupervisorProof(resultFD, scannerSupervisorTimeout)
+	if err == nil || (errors.Is(err, errScannerSupervisorSilent) && stoppedBeforeScannerStart(canceled)) {
+		return nil
 	}
-	message := make([]byte, 16)
-	n, _, flags, _, err := unix.Recvmsg(resultFD, message, nil, 0)
-	if err != nil || flags&unix.MSG_TRUNC != 0 || n != len(message) || validateScannerSupervisorResult(message) != nil {
-		invocation.stateMu.Lock()
-		invocation.proofErr = errors.New("scanner supervisor did not prove process-tree cleanup")
-		proofErr := invocation.proofErr
-		invocation.stateMu.Unlock()
-		return proofErr
+	invocation.stateMu.Lock()
+	defer invocation.stateMu.Unlock()
+	invocation.proofErr = errors.New("scanner supervisor did not prove process-tree cleanup")
+	return invocation.proofErr
+}
+
+// receiveScannerSupervisorProof reads the supervisor's frames until the clean
+// frame that proves that no scanner process is left. At most one starting
+// frame may come before it. A socket that closes without any frame gives
+// errScannerSupervisorSilent; every other end is unproven.
+func receiveScannerSupervisorProof(resultFD int, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for starting := false; ; starting = true {
+		if err := waitScannerSupervisorResult(resultFD, time.Until(deadline)); err != nil {
+			return err
+		}
+		message := make([]byte, scannerSupervisorFrameSize)
+		n, _, flags, _, err := unix.Recvmsg(resultFD, message, nil, 0)
+		if err != nil || flags&unix.MSG_TRUNC != 0 {
+			return errors.New("scanner supervisor result could not be read")
+		}
+		if n == 0 && !starting {
+			return errScannerSupervisorSilent
+		}
+		message = message[:n]
+		if starting || !validScannerSupervisorFrame(message, scannerSupervisorFrameStarting) {
+			return validateScannerSupervisorResult(message)
+		}
 	}
-	return nil
+}
+
+// stoppedBeforeScannerStart reports whether the SIGTERM of a cancellation
+// ended the supervisor before it could start a scanner. The caller has
+// already seen the result socket close without a frame, so the supervisor
+// did not announce a start. SIGTERM itself ends only a supervisor that has
+// not installed its signal handler yet, which it does before it reads the
+// launch request. Any other end stays unproven: another signal, an exit
+// status, or a SIGTERM that EdgeWatch did not send.
+func stoppedBeforeScannerStart(cmd *exec.Cmd) bool {
+	if cmd == nil || cmd.ProcessState == nil {
+		return false
+	}
+	status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus)
+	return ok && status.Signaled() && status.Signal() == syscall.SIGTERM
 }
 
 // validateScannerSupervisorResult accepts only the complete success frame
@@ -597,15 +646,22 @@ func (invocation *scannerSupervisorInvocation) verifyProcessTree() error {
 // response to this invocation; reserved bytes must stay zero so malformed or
 // future protocol frames fail closed until explicitly versioned.
 func validateScannerSupervisorResult(message []byte) error {
-	if len(message) != 16 || string(message[:8]) != scannerSupervisorMagic || message[8] != 1 {
+	if !validScannerSupervisorFrame(message, scannerSupervisorFrameClean) {
 		return errors.New("invalid scanner supervisor completion frame")
+	}
+	return nil
+}
+
+func validScannerSupervisorFrame(message []byte, state byte) bool {
+	if len(message) != scannerSupervisorFrameSize || string(message[:8]) != scannerSupervisorMagic || message[8] != state {
+		return false
 	}
 	for _, value := range message[9:] {
 		if value != 0 {
-			return errors.New("invalid scanner supervisor completion frame")
+			return false
 		}
 	}
-	return nil
+	return true
 }
 
 func (invocation *scannerSupervisorInvocation) finish(cleanupSucceeded bool) error {
@@ -620,25 +676,28 @@ func (invocation *scannerSupervisorInvocation) finish(cleanupSucceeded bool) err
 	invocation.finished = true
 	started := invocation.startedOK
 	startFailed := invocation.startFailedOK
+	proofErr := invocation.proofErr
 	invocation.stateMu.Unlock()
 	defer invocation.closeParentFiles()
 	if !started {
 		if startFailed && cleanupSucceeded {
 			return invocation.lease.release()
 		}
-		return invocation.lease.quarantine()
+		return quarantineScannerIdentity(invocation.lease, errors.New("scanner supervisor start is unproven"))
 	}
 	if !cleanupSucceeded {
-		_ = invocation.lease.quarantine()
-		return errors.New("scanner invocation cleanup failed; identity quarantined")
+		// Without the process-tree proof the caller does not clean up at all,
+		// so the missing proof is the reason.
+		if proofErr != nil {
+			return quarantineScannerIdentity(invocation.lease, proofErr)
+		}
+		return quarantineScannerIdentity(invocation.lease, errors.New("scanner invocation cleanup failed"))
 	}
 	if err := invocation.verifyProcessTree(); err != nil {
-		_ = invocation.lease.quarantine()
-		return fmt.Errorf("%w; identity quarantined", err)
+		return quarantineScannerIdentity(invocation.lease, err)
 	}
 	if err := invocation.lease.release(); err != nil {
-		_ = invocation.lease.quarantine()
-		return fmt.Errorf("release scanner identity: %w", err)
+		return quarantineScannerIdentity(invocation.lease, fmt.Errorf("release scanner identity: %w", err))
 	}
 	return nil
 }
@@ -729,8 +788,10 @@ func execScannerSupervisorWithBrokerFactory(args []string, brokerFactory func(li
 	defer result.Close()
 	unix.CloseOnExec(request.resultFD)
 	signals := make(chan os.Signal, 2)
+	// Keep this handler until the process exits. The daemon relies on it: a
+	// supervisor that SIGTERM ended had not installed the handler yet, so it
+	// had not started a scanner.
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
-	defer signal.Stop(signals)
 	runtime.LockOSThread()
 	if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
 		_ = sendScannerSupervisorResult(request.resultFD, true)
@@ -806,6 +867,17 @@ func execScannerSupervisorWithBrokerFactory(args []string, brokerFactory func(li
 		_ = sendScannerSupervisorResult(request.resultFD, true)
 		return errors.New("scanner supervisor: canceled before scanner child start")
 	default:
+	}
+	// Announce the start before any scanner process exists. Without this
+	// frame the daemon may take a supervisor that its cancellation ended as
+	// one that started no scanner.
+	if err := sendScannerSupervisorFrame(request.resultFD, scannerSupervisorFrameStarting); err != nil {
+		_ = unix.Close(notificationRead)
+		for _, file := range childFiles {
+			_ = file.Close()
+		}
+		_ = sendScannerSupervisorResult(request.resultFD, true)
+		return err
 	}
 	if err := child.Start(); err != nil {
 		_ = unix.Close(notificationRead)
@@ -964,11 +1036,16 @@ func reapScannerChildren(timeout time.Duration) error {
 }
 
 func sendScannerSupervisorResult(fd int, clean bool) error {
-	message := make([]byte, 16)
-	copy(message, scannerSupervisorMagic)
 	if clean {
-		message[8] = 1
+		return sendScannerSupervisorFrame(fd, scannerSupervisorFrameClean)
 	}
+	return sendScannerSupervisorFrame(fd, scannerSupervisorFrameUnclean)
+}
+
+func sendScannerSupervisorFrame(fd int, state byte) error {
+	message := make([]byte, scannerSupervisorFrameSize)
+	copy(message, scannerSupervisorMagic)
+	message[8] = state
 	n, err := unix.SendmsgN(fd, message, nil, nil, 0)
 	if err != nil || n != len(message) {
 		return errors.New("scanner supervisor: result channel write failed")

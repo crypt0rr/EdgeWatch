@@ -6,8 +6,10 @@
 //
 // Every Range holds addresses of one family, and no function joins IPv4 and
 // IPv6 addresses into one range. An IPv4-mapped IPv6 address is an IPv6
-// address here; TargetRanges unmaps it to IPv4, as the scanner does. The
-// package does no I/O.
+// address here; TargetRanges unmaps it to IPv4, as the scanner does.
+//
+// EmbeddedIPv4 finds the IPv4 addresses that IPv6 addresses hold for a NAT64
+// translator. The package does no I/O.
 package addrspace
 
 import (

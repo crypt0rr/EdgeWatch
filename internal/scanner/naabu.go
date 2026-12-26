@@ -123,9 +123,9 @@ func naabuCancellationError(ctxErr, invocationErr error) error {
 	canceled := fmt.Errorf("naabu discovery canceled or timed out: %w", ctxErr)
 	var failure *naabuLifecycleFailure
 	if errors.As(invocationErr, &failure) {
-		return fmt.Errorf("%w; %s", canceled, failure.Error())
+		canceled = fmt.Errorf("%w; %s", canceled, failure.Error())
 	}
-	return canceled
+	return cancellationError(canceled, invocationErr)
 }
 
 // Naabu emits one JSON object per discovered port. Releases since v2.7.0 print

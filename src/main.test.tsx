@@ -551,10 +551,12 @@ describe('application shell', () => {
   it('shows each job’s latest change window, reason, end time, counts, and review state', async () => {
     const base = { revision: 1, enabled: true, archived: false, job: { targets: [], schedule: '0 * * * *' }, baseline: { status: 'complete', samples: 1 } }
     vi.mocked(listJobs).mockResolvedValue({ jobs: [
-      { ...base, id: 'job-due', job: { ...base.job, name: 'Review monitor' }, change_window: { id: 'window-due', start_at: '2026-10-12T08:00:00Z', end_at: '2026-10-12T09:00:00Z', closed_at: '2026-10-12T08:45:00Z', timezone: 'Europe/Amsterdam', reason: 'Router replacement', status: 'closed', end_reason: 'cancelled', review_state: 'due', new_count: 1, recovered_count: 2, known_change_count: 3, still_open_count: 1, suppressed_event_count: 4, in_flight_event_count: 2, unknown_outcome_event_count: 3, incomplete_event_count: 1 } },
-      { ...base, id: 'job-active', job: { ...base.job, name: 'Active monitor' }, change_window: { id: 'window-active', start_at: '2026-10-12T08:00:00Z', end_at: '2026-10-12T09:00:00Z', closed_at: null, timezone: 'Europe/Amsterdam', reason: 'Database maintenance', status: 'active', end_reason: 'expired', review_state: 'none', new_count: 1, recovered_count: 0, known_change_count: 1, still_open_count: 1, suppressed_event_count: 1, in_flight_event_count: 0, unknown_outcome_event_count: 0, incomplete_event_count: 0 } },
+      { ...base, id: 'job-due', job: { ...base.job, name: 'Review monitor' }, change_window: { id: 'window-due', start_at: '2026-10-12T08:00:00Z', end_at: '2026-10-12T09:00:00Z', closed_at: '2026-10-12T08:45:00Z', timezone: 'Europe/Amsterdam', reason: 'Router replacement', status: 'cancelled', end_reason: 'cancelled', review_state: 'due', new_count: 1, recovered_count: 2, known_change_count: 3, still_open_count: 1, suppressed_event_count: 4, in_flight_event_count: 2, unknown_outcome_event_count: 3, incomplete_event_count: 1 } },
+      { ...base, id: 'job-active', job: { ...base.job, name: 'Active monitor' }, change_window: { id: 'window-active', start_at: '2026-10-12T08:00:00Z', end_at: '2026-10-12T09:00:00Z', closed_at: null, timezone: 'Europe/Amsterdam', reason: 'Database maintenance', status: 'active', review_state: 'none', new_count: 0, recovered_count: 0, known_change_count: 0, still_open_count: 0, suppressed_event_count: 0, in_flight_event_count: 0, unknown_outcome_event_count: 0, incomplete_event_count: 0 } },
       { ...base, id: 'job-scheduled', job: { ...base.job, name: 'Scheduled monitor' }, change_window: { id: 'window-scheduled', start_at: '2026-10-13T08:00:00Z', end_at: '2026-10-13T09:00:00Z', closed_at: null, timezone: 'UTC', reason: 'Planned upgrade', status: 'scheduled', review_state: 'none', new_count: 0, recovered_count: 0, known_change_count: 0, still_open_count: 0, suppressed_event_count: 0, in_flight_event_count: 0, unknown_outcome_event_count: 0, incomplete_event_count: 0 } },
-      { ...base, id: 'job-reviewed', job: { ...base.job, name: 'Reviewed monitor' }, change_window: { id: 'window-reviewed', start_at: '2026-10-11T08:00:00Z', end_at: '2026-10-11T09:00:00Z', closed_at: '2026-10-11T09:00:00Z', timezone: 'UTC', reason: 'Switch change', status: 'closed', end_reason: 'expired', review_state: 'reviewed', new_count: 0, recovered_count: 0, known_change_count: 0, still_open_count: 0, suppressed_event_count: 1, in_flight_event_count: 0, unknown_outcome_event_count: 0, incomplete_event_count: 0 } },
+      // The window's end time has passed, but EdgeWatch has not closed it yet.
+      { ...base, id: 'job-ended', job: { ...base.job, name: 'Ended monitor' }, change_window: { id: 'window-ended', start_at: '2026-10-12T06:00:00Z', end_at: '2026-10-12T07:00:00Z', closed_at: null, timezone: 'UTC', reason: 'Firewall change', status: 'expired', review_state: 'none', new_count: 0, recovered_count: 0, known_change_count: 0, still_open_count: 0, suppressed_event_count: 0, in_flight_event_count: 0, unknown_outcome_event_count: 0, incomplete_event_count: 0 } },
+      { ...base, id: 'job-reviewed', job: { ...base.job, name: 'Reviewed monitor' }, change_window: { id: 'window-reviewed', start_at: '2026-10-11T08:00:00Z', end_at: '2026-10-11T09:00:00Z', closed_at: '2026-10-11T09:00:00Z', timezone: 'UTC', reason: 'Switch change', status: 'expired', end_reason: 'expired', review_state: 'reviewed', new_count: 0, recovered_count: 0, known_change_count: 0, still_open_count: 0, suppressed_event_count: 1, in_flight_event_count: 0, unknown_outcome_event_count: 0, incomplete_event_count: 0 } },
     ] } as never)
     vi.mocked(getSession).mockResolvedValue({ role: 'viewer', user_id: 'viewer', username: 'viewer', permissions: ['jobs.read'], csrf_token: '', totp_enabled: false, password_requirements: { minimum_length: 12 } } as never)
     renderWithProviders(<Jobs />)
@@ -573,6 +575,15 @@ describe('application shell', () => {
     const reviewedCard = screen.getByRole('heading', { name: 'Reviewed monitor' }).closest('article.job-card')!
     expect(scheduledCard.querySelector('.job-change-window-status')).toHaveTextContent('Scheduled')
     expect(reviewedCard.querySelector('.job-change-window-status')).toHaveTextContent('Reviewed')
+    const endedCard = screen.getByRole('heading', { name: 'Ended monitor' }).closest('article.job-card')!
+    expect(endedCard.querySelector('.job-change-window-status .pill')).toHaveTextContent('Expired')
+    // The counts exist only after the close; the zeros of a closed window are real.
+    for (const card of [activeCard, scheduledCard, endedCard]) {
+      expect(card.querySelector('.job-change-window-counts')).toHaveTextContent('Changes are counted when the window closes.')
+      expect(card).not.toHaveTextContent(/held|still open/)
+    }
+    expect(reviewedCard.querySelector('.job-change-window-counts')).toHaveTextContent('1 change event held · 0 new · 0 recovered · 0 still open')
+    expect(reviewedCard).not.toHaveTextContent('Changes are counted when the window closes.')
     expect(screen.queryByText(/private-scan/)).not.toBeInTheDocument()
   })
 

@@ -10,7 +10,7 @@ type WindowFixture = {
   reason: string
   actor_label: string
   created_at: string
-  status: 'scheduled' | 'active' | 'closed' | 'cancelled'
+  status: 'scheduled' | 'active' | 'expired' | 'cancelled'
   end_reason?: string
   closed_at: string | null
   effective_end: string | null
@@ -132,10 +132,10 @@ async function installJobAndWindowRoutes(page: Page, options: { archived?: boole
       const active = current.status === 'active'
       const window: WindowFixture = {
         ...current,
-        status: active ? 'closed' : 'cancelled',
-        end_reason: 'cancelled',
+        status: 'cancelled',
+        end_reason: active ? 'cancelled' : 'cancelled-before-start',
         closed_at: '2026-10-01T13:00:00Z',
-        effective_end: '2026-10-01T13:00:00Z',
+        effective_end: active ? '2026-10-01T13:00:00Z' : null,
         new_count: active ? 1 : 0,
         suppressed_event_count: active ? 1 : 0,
         review_state: active ? 'due' : 'none',
@@ -189,11 +189,15 @@ test.describe('planned change window browser journeys', () => {
     await form.getByRole('button', { name: 'Start change window' }).click()
     await expect(page.getByText('Change window started.')).toBeVisible()
     await expect(page.getByText('Active', { exact: true })).toBeVisible()
+    await expect(page.getByText('Changes are counted when the window closes.')).toBeVisible()
+    await expect(page.locator('.change-window-counts')).toHaveCount(0)
 
     await page.getByRole('button', { name: 'Cancel window' }).click()
     const dialog = page.getByRole('dialog', { name: 'End this change window early?' })
     await dialog.getByRole('button', { name: 'End window now' }).click()
     await expect(page.getByText('Review due', { exact: true })).toBeVisible()
+    await expect(page.locator('.change-window-counts > div').filter({ hasText: 'Change events held' })).toContainText('1')
+    await expect(page.getByText('Changes are counted when the window closes.')).toHaveCount(0)
     await page.getByRole('button', { name: 'Mark review complete' }).click()
     await expect(page.locator('.change-window-card .pill.green').filter({ hasText: 'Reviewed' })).toBeVisible()
     await page.getByRole('button', { name: 'View closing summary' }).click()
@@ -226,6 +230,8 @@ test.describe('planned change window browser journeys', () => {
     const cancelDialog = page.getByRole('dialog', { name: 'Cancel this scheduled change window?' })
     await cancelDialog.getByRole('button', { name: 'Cancel scheduled window' }).click()
     await expect(page.getByText('Cancelled', { exact: true })).toBeVisible()
+    await expect(page.getByText('No change activity was recorded; no closing review was created.')).toBeVisible()
+    await expect(page.locator('.change-window-counts')).toHaveCount(0)
 
     controls.failNextCreate(409, 'A change window overlaps this time.')
     await form.getByLabel(/Start time/).fill('2026-10-26T10:00')

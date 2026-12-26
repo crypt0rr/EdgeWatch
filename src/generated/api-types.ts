@@ -369,6 +369,7 @@ export type Incident = {
   last_seen_at: string
   recovery_count: number
   addresses?: string[]
+  address_states?: Record<string, string>
 }
 
 // IncidentReview is store.IncidentReview.
@@ -519,6 +520,7 @@ export type PortState = {
   state: string
   service?: string
   addresses?: string[]
+  address_states?: Record<string, string>
 }
 
 // Scope is model.Scope.

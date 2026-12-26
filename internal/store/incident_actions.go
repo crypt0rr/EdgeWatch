@@ -1,16 +1,20 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/crypt0rr/edgewatch/internal/config"
 	"github.com/crypt0rr/edgewatch/internal/model"
 )
 
@@ -28,7 +32,7 @@ type IncidentExpectation struct {
 // exactly; this prevents a stale browser dialog from approving a different
 // observation. A job of another tenant is ErrNotFound, and nothing changes.
 func (ts *TenantStore) AcceptIncidentWithExpectedOutboxAndAudit(ctx context.Context, jobID, jobName, key string, expected *IncidentExpectation, destinations []string, audit AuditEntry) ([]model.Event, error) {
-	return ts.updateIncidentAction(ctx, jobID, destinations, []AuditEntry{audit}, func(state *model.JobState) ([]model.Event, error) {
+	return ts.updateIncidentAction(ctx, jobID, destinations, []AuditEntry{audit}, func(tx *sql.Tx, state *model.JobState) ([]model.Event, error) {
 		if state.Baseline == nil {
 			return nil, ErrBaselineNotReady
 		}
@@ -74,16 +78,24 @@ func (ts *TenantStore) AcceptIncidentWithExpectedOutboxAndAudit(ctx context.Cont
 				accepted[index].Key = acceptedKeys[index]
 			}
 		}
-		hostIndex := buildAcceptedHostAddressIndex(state.Baseline)
+		hostIndex, joined := buildAcceptedHostAddressIndex(state.Baseline), joinedAddresses(state)
+		var expectedServices map[string]bool
+		if change.Kind == "host" && change.New == "down" {
+			expectedServices = baselineServiceKeys(state.Baseline)
+			if err := ts.addLastSeenAddresses(ctx, tx, jobID, state.Baseline, joined); err != nil {
+				return nil, err
+			}
+		}
 		addedPorts := make(map[string]bool, len(accepted))
 		for index, acceptedChange := range accepted {
 			if acceptedChange.Kind == "port" && !baselineHasPort(state.Baseline, acceptedChange) {
 				addedPorts[fingerprintCandidateKey(acceptedChange)] = true
 			}
-			if err := applyAcceptedChangeWithHostIndex(state.Baseline, acceptedChange, hostIndex); err != nil {
+			observed := state.Incidents[acceptedKeys[index]]
+			observed.Change = acceptedChange
+			if err := applyAcceptedIncidentWithHostIndex(state.Baseline, observed, hostIndex, joined); err != nil {
 				return nil, err
 			}
-			recordAcceptedPortAddresses(state.Baseline, acceptedChange, state.Incidents[acceptedKeys[index]].Addresses)
 		}
 		// Accepting a port's closure on one address of a DNS target recomputes
 		// the port's expected service from the addresses that still expose it.
@@ -98,6 +110,10 @@ func (ts *TenantStore) AcceptIncidentWithExpectedOutboxAndAudit(ctx context.Cont
 			accepted = append(accepted, resolved)
 			acceptedKeys = append(acceptedKeys, serviceKey)
 		}
+		for _, resolved := range resolveServicesOfRemovedPorts(state, expectedServices) {
+			accepted = append(accepted, resolved)
+			acceptedKeys = append(acceptedKeys, resolved.Key)
+		}
 		// The accepted comparison state is now a deliberate runtime overlay on
 		// the immutable source scan. Host explorer endpoints use this marker to
 		// avoid serving the source scan's stale expected ports or services.
@@ -107,11 +123,7 @@ func (ts *TenantStore) AcceptIncidentWithExpectedOutboxAndAudit(ctx context.Cont
 			if acceptedKey == "" {
 				acceptedKey = acceptedKeys[index]
 			}
-			delete(state.Incidents, acceptedKey)
-			delete(state.Pending, acceptedKey)
-			delete(state.Suppressed, acceptedKey)
-			delete(state.SuppressedChanges, acceptedKey)
-			delete(state.SuppressedAddresses, acceptedKey)
+			forgetFinding(state, acceptedKey)
 			if acceptedChange.Kind != "service" && acceptedChange.Kind != "port" {
 				continue
 			}
@@ -251,6 +263,54 @@ func serviceIncidentResolvedByPortAddress(state *model.JobState, change model.Ch
 	return "", model.Incident{}, false
 }
 
+// resolveServicesOfRemovedPorts ends the service findings of the ports that a
+// decision took out of the baseline, given the service keys that the baseline
+// had before. It returns the changes of the incidents that were open. While the
+// host of such a port is down, no scan can end these findings, and an incident
+// for a service without its port cannot be accepted.
+func resolveServicesOfRemovedPorts(state *model.JobState, expected map[string]bool) []model.Change {
+	if len(expected) == 0 {
+		return nil
+	}
+	remaining := baselineServiceKeys(state.Baseline)
+	var resolved []model.Change
+	for _, key := range slices.Sorted(maps.Keys(expected)) {
+		if remaining[key] {
+			continue
+		}
+		if incident, open := state.Incidents[key]; open {
+			change := incident.Change
+			change.Key = key
+			resolved = append(resolved, change)
+		}
+		forgetFinding(state, key)
+		delete(state.FingerprintCandidates, key)
+		delete(state.ServiceDecisionRequired, key)
+	}
+	return resolved
+}
+
+// forgetFinding removes everything that a job tracks about a finding.
+func forgetFinding(state *model.JobState, key string) {
+	delete(state.Incidents, key)
+	delete(state.Pending, key)
+	delete(state.Suppressed, key)
+	delete(state.SuppressedChanges, key)
+	state.SetSuppressedAddresses(key, nil, nil)
+}
+
+// baselineServiceKeys returns the key of the service finding of each port that
+// the baseline expects.
+func baselineServiceKeys(snapshot *model.Snapshot) map[string]bool {
+	keys := map[string]bool{}
+	for _, unit := range snapshot.Units {
+		for _, port := range unit.Ports {
+			keys[fingerprintCandidateKey(model.Change{Target: unit.Target, Protocol: unit.Protocol, Port: port.Port})] = true
+		}
+	}
+	return keys
+}
+
 func baselineHasPort(snapshot *model.Snapshot, change model.Change) bool {
 	unitIndex := findUnit(snapshot, change.Target, change.Protocol)
 	if unitIndex < 0 {
@@ -278,7 +338,7 @@ func acceptedIncidentMessage(count int) string {
 // suppress new evidence. A job of another tenant is ErrNotFound, and nothing
 // changes.
 func (ts *TenantStore) SuppressIncidentWithExpectedOutboxAndAudit(ctx context.Context, jobID, jobName, key string, expected *IncidentExpectation, destinations []string, audit AuditEntry) ([]model.Event, error) {
-	return ts.updateIncidentAction(ctx, jobID, destinations, []AuditEntry{audit}, func(state *model.JobState) ([]model.Event, error) {
+	return ts.updateIncidentAction(ctx, jobID, destinations, []AuditEntry{audit}, func(_ *sql.Tx, state *model.JobState) ([]model.Event, error) {
 		incident, ok := state.Incidents[key]
 		if !ok {
 			return nil, ErrIncidentNotFound
@@ -298,7 +358,7 @@ func (ts *TenantStore) SuppressIncidentWithExpectedOutboxAndAudit(ctx context.Co
 			change.Key = key
 		}
 		state.SuppressedChanges[key] = change
-		state.SetSuppressedAddresses(key, incident.Addresses)
+		state.SetSuppressedAddresses(key, incident.Addresses, incident.AddressStates)
 		delete(state.Incidents, key)
 		delete(state.Pending, key)
 		return []model.Event{{Type: "incident-suppressed", Job: jobName, ScanID: incident.ScanID, Message: "Incident suppressed for the next scan", Changes: []model.Change{change}, CreatedAt: time.Now().UTC()}}, nil
@@ -344,7 +404,7 @@ func incidentMatchesExpectation(key string, incident model.Incident, expected *I
 // The transaction first confirms that the job belongs to the tenant. Every
 // later statement names only the job, so a job of another tenant is
 // ErrNotFound, as an unknown job is, before anything is read or written.
-func (ts *TenantStore) updateIncidentAction(ctx context.Context, jobID string, destinations []string, audits []AuditEntry, fn func(*model.JobState) ([]model.Event, error)) ([]model.Event, error) {
+func (ts *TenantStore) updateIncidentAction(ctx context.Context, jobID string, destinations []string, audits []AuditEntry, fn func(*sql.Tx, *model.JobState) ([]model.Event, error)) ([]model.Event, error) {
 	if err := ts.ready(); err != nil {
 		return nil, err
 	}
@@ -371,7 +431,7 @@ func (ts *TenantStore) updateIncidentAction(ctx context.Context, jobID string, d
 		return nil, err
 	}
 	events, err := updateRuntimeTxWithOutbox(ctx, tx, jobID, destinations, func(state *model.JobState) ([]model.Event, error) {
-		return fn(state)
+		return fn(tx, state)
 	})
 	if err != nil {
 		return nil, err
@@ -407,22 +467,27 @@ func fingerprintCandidateKey(change model.Change) string {
 // baseline's host evidence is updated only enough for the expected host view
 // to agree with its accepted port/service state.
 func applyAcceptedChange(snapshot *model.Snapshot, change model.Change) error {
-	return applyAcceptedChangeWithHostIndex(snapshot, change, buildAcceptedHostAddressIndex(snapshot))
+	return applyAcceptedIncidentWithHostIndex(snapshot, model.Incident{Change: change}, buildAcceptedHostAddressIndex(snapshot), nil)
 }
 
-func applyAcceptedChangeWithHostIndex(snapshot *model.Snapshot, change model.Change, hostIndex acceptedHostAddressIndex) error {
+// applyAcceptedIncidentWithHostIndex applies the change of an incident. The
+// incident also tells on which addresses of a DNS name, and in which state, a
+// scan last saw the port. joined has the addresses of each name that scans reach
+// and that can be missing in the baseline's DNS answer.
+func applyAcceptedIncidentWithHostIndex(snapshot *model.Snapshot, incident model.Incident, hostIndex acceptedHostAddressIndex, joined map[string][]string) error {
 	if snapshot == nil {
 		return ErrBaselineNotReady
 	}
+	change := incident.Change
 	switch change.Kind {
 	case "port":
-		return acceptPortChangeWithIndex(snapshot, change, hostIndex)
+		return acceptPortIncidentWithIndex(snapshot, incident, hostIndex)
 	case "port-address":
-		return acceptPortAddressChange(snapshot, change)
+		return acceptPortAddressIncident(snapshot, incident)
 	case "service":
 		return acceptServiceChangeWithIndex(snapshot, change, hostIndex)
 	case "host":
-		return acceptHostChangeWithIndex(snapshot, change, hostIndex)
+		return acceptHostChangeWithIndex(snapshot, change, hostIndex, joined)
 	case "dns-added", "dns-removed":
 		return acceptDNSChange(snapshot, change)
 	default:
@@ -430,7 +495,117 @@ func applyAcceptedChangeWithHostIndex(snapshot *model.Snapshot, change model.Cha
 	}
 }
 
-func acceptHostChangeWithIndex(snapshot *model.Snapshot, change model.Change, hostIndex acceptedHostAddressIndex) error {
+// joinedAddresses returns the addresses that joined the DNS answer of each name
+// while nobody accepted that change yet. The baseline's answer lacks them, but
+// scans reach them, and a port can be accepted on one of them.
+func joinedAddresses(state *model.JobState) map[string][]string {
+	joined := map[string][]string{}
+	add := func(change model.Change) {
+		if change.Kind == "dns-added" {
+			joined[change.Target] = append(joined[change.Target], change.New)
+		}
+	}
+	for _, incident := range state.Incidents {
+		add(incident.Change)
+	}
+	for _, pending := range state.Pending {
+		add(pending.Change)
+	}
+	for _, change := range state.SuppressedChanges {
+		add(change)
+	}
+	return joined
+}
+
+// lastSeenScansQuery selects, newest first, the last scan of job ?1 of tenant ?2
+// that was compared or was a sample of the baseline, and the last complete one.
+// That is one scan, unless the last one is incomplete.
+const lastSeenScansQuery = `SELECT snapshot_json FROM scans WHERE tenant_id=?2 AND id IN (
+ (SELECT id FROM scans WHERE job_id=?1 AND tenant_id=?2 AND status IN ('success','incomplete') AND comparison<>'` + model.ScanComparisonNotCompared + `' ORDER BY finished_at DESC,id DESC LIMIT 1),
+ (SELECT id FROM scans WHERE job_id=?1 AND tenant_id=?2 AND status='success' AND comparison<>'` + model.ScanComparisonNotCompared + `' ORDER BY finished_at DESC,id DESC LIMIT 1))
+ ORDER BY finished_at DESC,id DESC`
+
+// addLastSeenAddresses adds what the last scans saw of the job's DNS names, and
+// no finding tells. Accepting that a host is down needs it to know which ports
+// another address still exposes:
+//
+//   - joined gets the last DNS answer of each name. An incomplete scan does not
+//     report that an address joined a name when it could not cover the whole
+//     name.
+//   - The baseline ports of a job in aggregate mode get the addresses that
+//     expose them. Such a job never reports that a port is on another address.
+func (ts *TenantStore) addLastSeenAddresses(ctx context.Context, tx *sql.Tx, jobID string, baseline *model.Snapshot, joined map[string][]string) error {
+	if !slices.ContainsFunc(baseline.Units, func(unit model.Unit) bool { return net.ParseIP(normalizedAcceptedTarget(unit.Target)) == nil }) {
+		return nil
+	}
+	var definition []byte
+	if err := tx.QueryRowContext(ctx, `SELECT definition_json FROM jobs WHERE id=? AND tenant_id=?`, jobID, ts.scope.id).Scan(&definition); err != nil {
+		return err
+	}
+	job, err := unmarshalJob(definition)
+	if err != nil {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, lastSeenScansQuery, jobID, ts.scope.id)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	answered := map[string]bool{}
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return err
+		}
+		var seen model.Snapshot
+		if err := json.Unmarshal(raw, &seen); err != nil {
+			return err
+		}
+		for target, answer := range seen.DNS {
+			if !answered[target] {
+				answered[target] = true
+				joined[target] = append(joined[target], answer...)
+			}
+		}
+		if job.DNSComparisonMode == config.DNSComparisonAggregate {
+			addExposingAddresses(baseline, seen)
+		}
+	}
+	return rows.Err()
+}
+
+// addExposingAddresses adds the addresses on which a scan saw the ports of DNS
+// names to the ports that the baseline has already.
+func addExposingAddresses(baseline *model.Snapshot, seen model.Snapshot) {
+	for _, unit := range seen.Units {
+		// A job can have tens of thousands of other targets, so leave those out
+		// before any search.
+		if _, named := seen.DNS[unit.Target]; !named {
+			continue
+		}
+		unitIndex := findUnit(baseline, unit.Target, unit.Protocol)
+		if unitIndex < 0 {
+			continue
+		}
+		exposing := make(map[int][]string, len(unit.Ports))
+		for _, port := range unit.Ports {
+			if positiveAcceptedPortState(port.State) {
+				exposing[port.Port] = port.Evidence
+			}
+		}
+		ports := baseline.Units[unitIndex].Ports
+		for index := range ports {
+			if !positiveAcceptedPortState(ports[index].State) {
+				continue
+			}
+			for _, address := range exposing[ports[index].Port] {
+				appendUniqueString(&ports[index].Evidence, normalizedAcceptedTarget(address))
+			}
+		}
+	}
+}
+
+func acceptHostChangeWithIndex(snapshot *model.Snapshot, change model.Change, hostIndex acceptedHostAddressIndex, joined map[string][]string) error {
 	address := normalizedAcceptedTarget(change.Target)
 	if net.ParseIP(address) == nil || (change.New != "up" && change.New != "down") {
 		return fmt.Errorf("%w: invalid host-state change", ErrUnsupportedIncidentChange)
@@ -443,7 +618,19 @@ func acceptHostChangeWithIndex(snapshot *model.Snapshot, change model.Change, ho
 				unit.Ports = nil
 				continue
 			}
-			if _, belongs := hostIndex[unitTarget][address]; !belongs {
+			answer := slices.Concat(snapshot.DNS[unit.Target], joined[unit.Target])
+			resolves := func(address string) bool {
+				return slices.ContainsFunc(answer, func(resolved string) bool { return normalizedAcceptedTarget(resolved) == address })
+			}
+			// An accepted DNS change edits only the answer. An address that it added
+			// is only there, and one that it removed is still among the addresses
+			// that the baseline's scan had.
+			scanned := func(address string) bool {
+				_, ok := hostIndex[unitTarget][address]
+				return ok
+			}
+			removed := func(address string) bool { return scanned(address) && !resolves(address) }
+			if !scanned(address) && !resolves(address) {
 				continue
 			}
 			ports := unit.Ports[:0]
@@ -467,10 +654,13 @@ func acceptHostChangeWithIndex(snapshot *model.Snapshot, change model.Change, ho
 						remaining = append(remaining, normalizedAcceptedTarget(evidence))
 					}
 				}
-				if len(remaining) == 0 {
+				// A port keeps an address that an accepted DNS change removed.
+				// When only such addresses remain, the port is gone.
+				if len(remaining) == 0 || resolves(address) && len(slices.DeleteFunc(slices.Clone(remaining), removed)) == 0 {
 					continue
 				}
 				port.Evidence = remaining
+				delete(port.AddressStates, address)
 				if service, found := acceptedServiceForEvidence(snapshot, unit.Protocol, port.Port, remaining); found {
 					port.Service = service
 				}
@@ -584,10 +774,11 @@ func acceptedServiceForEvidence(snapshot *model.Snapshot, protocol string, port 
 }
 
 func acceptPortChange(snapshot *model.Snapshot, change model.Change) error {
-	return acceptPortChangeWithIndex(snapshot, change, buildAcceptedHostAddressIndex(snapshot))
+	return acceptPortIncidentWithIndex(snapshot, model.Incident{Change: change}, buildAcceptedHostAddressIndex(snapshot))
 }
 
-func acceptPortChangeWithIndex(snapshot *model.Snapshot, change model.Change, hostIndex acceptedHostAddressIndex) error {
+func acceptPortIncidentWithIndex(snapshot *model.Snapshot, incident model.Incident, hostIndex acceptedHostAddressIndex) error {
+	change := incident.Change
 	if strings.TrimSpace(change.Target) == "" || strings.TrimSpace(change.Protocol) == "" || change.Port < 1 || change.Port > 65535 {
 		return fmt.Errorf("%w: invalid port change", ErrUnsupportedIncidentChange)
 	}
@@ -603,7 +794,7 @@ func acceptPortChangeWithIndex(snapshot *model.Snapshot, change model.Change, ho
 			}
 		}
 		snapshot.Units[unitIndex].Ports = ports
-		syncAcceptedPortHostsWithIndex(snapshot, change, hostIndex)
+		syncAcceptedPortHostsWithIndex(snapshot, change, nil, hostIndex)
 		snapshot.Normalize()
 		return nil
 	}
@@ -614,44 +805,66 @@ func acceptPortChangeWithIndex(snapshot *model.Snapshot, change model.Change, ho
 		snapshot.Units = append(snapshot.Units, model.Unit{Target: change.Target, Protocol: change.Protocol})
 		unitIndex = len(snapshot.Units) - 1
 	}
-	for i := range snapshot.Units[unitIndex].Ports {
-		if snapshot.Units[unitIndex].Ports[i].Port == change.Port {
-			snapshot.Units[unitIndex].Ports[i].State = change.New
-			syncAcceptedPortHostsWithIndex(snapshot, change, hostIndex)
-			snapshot.Normalize()
-			return nil
-		}
+	ports := &snapshot.Units[unitIndex].Ports
+	portIndex := slices.IndexFunc(*ports, func(port model.PortState) bool { return port.Port == change.Port })
+	if portIndex < 0 {
+		portIndex = len(*ports)
+		*ports = append(*ports, model.PortState{Port: change.Port})
 	}
-	snapshot.Units[unitIndex].Ports = append(snapshot.Units[unitIndex].Ports, model.PortState{Port: change.Port, State: change.New})
-	syncAcceptedPortHostsWithIndex(snapshot, change, hostIndex)
+	port := &(*ports)[portIndex]
+	if len(port.Evidence) == 0 && positiveAcceptedPortState(change.New) {
+		port.Evidence = acceptedPortAddresses(incident.Addresses)
+	}
+	// The other names keep what they expect, so sync the hosts, which all names
+	// share, before this name gets its new state.
+	states := acceptedAddressStates(snapshot.AddressStateIndex(), *port, incident)
+	syncAcceptedPortHostsWithIndex(snapshot, change, states, hostIndex)
+	port.State, port.AddressStates = change.New, nil
+	if strings.EqualFold(change.Protocol, "udp") && change.New == "open" {
+		port.AddressStates = states
+	}
 	snapshot.Normalize()
 	return nil
 }
 
-// recordAcceptedPortAddresses gives an accepted port of a DNS target the
-// addresses that its incident recorded, when the baseline has none for it. The
-// next scans compare the port on each of them, also while an address of the
-// name has no network route and no scan can supply all its addresses.
+// acceptedPortAddresses returns the addresses that an accepted port of a DNS
+// target gets when the baseline has none for it: the ones that its incident
+// recorded. The next scans compare the port on each of them, also while an
+// address of the name has no network route and no scan can supply all its
+// addresses.
 //
 // An address that is not in the baseline's DNS answer is recorded too, because
 // the user accepted the port on it. Its ports are compared once that DNS change
 // is accepted, and the port must not be reported as new there.
-func recordAcceptedPortAddresses(snapshot *model.Snapshot, change model.Change, addresses []string) {
-	unitIndex := findUnit(snapshot, change.Target, change.Protocol)
-	if change.Kind != "port" || !positiveAcceptedPortState(change.New) || len(addresses) == 0 || unitIndex < 0 {
-		return
+func acceptedPortAddresses(recorded []string) []string {
+	addresses := make([]string, 0, len(recorded))
+	for _, address := range recorded {
+		addresses = append(addresses, normalizedAcceptedTarget(address))
 	}
-	for i := range snapshot.Units[unitIndex].Ports {
-		port := &snapshot.Units[unitIndex].Ports[i]
-		if port.Port != change.Port || len(port.Evidence) > 0 {
-			continue
+	slices.Sort(addresses)
+	return addresses
+}
+
+// acceptedAddressStates returns the state that an accepted port of a DNS name
+// gets on each address that the baseline has for it: the state in which a scan
+// last saw it there, or else the accepted state. A silent UDP port does not
+// become open because the port answers on another address, so a later answer on
+// the silent address is still reported.
+//
+// An incident lists the addresses on which scans saw the port. Any other address
+// was closed, down or skipped then, and the incident says nothing about it. When
+// the port was silent there in the baseline, it stays so.
+func acceptedAddressStates(baseline model.AddressStateIndex, port model.PortState, incident model.Incident) map[string]string {
+	seen := acceptedPortAddresses(incident.Addresses)
+	states := make(map[string]string, len(port.Evidence))
+	for _, address := range port.Evidence {
+		address = normalizedAcceptedTarget(address)
+		states[address] = cmp.Or(incident.AddressStates[address], incident.Change.New)
+		if len(seen) > 0 && !slices.Contains(seen, address) && baseline.State(incident.Change.Protocol, port, address) == "open|filtered" {
+			states[address] = "open|filtered"
 		}
-		for _, address := range addresses {
-			port.Evidence = append(port.Evidence, normalizedAcceptedTarget(address))
-		}
-		slices.Sort(port.Evidence)
-		return
 	}
+	return states
 }
 
 // acceptPortAddressChange records that a port of a DNS target is now, or is
@@ -661,6 +874,11 @@ func recordAcceptedPortAddresses(snapshot *model.Snapshot, change model.Change, 
 // service from the addresses that still expose it, as an accepted host-down
 // change does.
 func acceptPortAddressChange(snapshot *model.Snapshot, change model.Change) error {
+	return acceptPortAddressIncident(snapshot, model.Incident{Change: change})
+}
+
+func acceptPortAddressIncident(snapshot *model.Snapshot, incident model.Incident) error {
+	change := incident.Change
 	address := normalizedAcceptedTarget(change.Address)
 	if strings.TrimSpace(change.Target) == "" || strings.TrimSpace(change.Protocol) == "" || change.Port < 1 || change.Port > 65535 || net.ParseIP(address) == nil {
 		return fmt.Errorf("%w: invalid port address change", ErrUnsupportedIncidentChange)
@@ -702,7 +920,17 @@ func acceptPortAddressChange(snapshot *model.Snapshot, change model.Change) erro
 		evidence = append(evidence, address)
 	}
 	port.Evidence = evidence
-	syncAcceptedPortAddressHost(snapshot, change, address, port.State, opened)
+	// The name's port can be open while this address stays silent, so the
+	// address gets the state in which a scan last saw it.
+	state := cmp.Or(incident.AddressStates[address], change.New)
+	delete(port.AddressStates, address)
+	if opened && port.State == "open" && strings.EqualFold(change.Protocol, "udp") {
+		if port.AddressStates == nil {
+			port.AddressStates = map[string]string{}
+		}
+		port.AddressStates[address] = state
+	}
+	syncAcceptedPortAddressHost(snapshot, change, address, state, opened)
 	if !opened && len(evidence) > 0 {
 		if service, found := acceptedServiceForEvidence(snapshot, change.Protocol, change.Port, evidence); found {
 			port.Service = service
@@ -720,6 +948,7 @@ func syncAcceptedPortAddressHost(snapshot *model.Snapshot, change model.Change, 
 		target := normalizedAcceptedTarget(change.Target)
 		ensureAcceptedHostProtocols(snapshot, change, acceptedHostAddressIndex{target: {address: {}}})
 	}
+	keepAddressStates(snapshot, change)
 	for hostIndex := range snapshot.Hosts {
 		host := &snapshot.Hosts[hostIndex]
 		if normalizedAcceptedTarget(host.Address) != address {
@@ -850,17 +1079,28 @@ func acceptedHostMatchesWithIndex(host model.HostObservation, target string, ind
 }
 
 func syncAcceptedPortHosts(snapshot *model.Snapshot, change model.Change) {
-	syncAcceptedPortHostsWithIndex(snapshot, change, buildAcceptedHostAddressIndex(snapshot))
+	syncAcceptedPortHostsWithIndex(snapshot, change, nil, buildAcceptedHostAddressIndex(snapshot))
 }
 
-func syncAcceptedPortHostsWithIndex(snapshot *model.Snapshot, change model.Change, index acceptedHostAddressIndex) {
+// syncAcceptedPortHostsWithIndex writes an accepted port change to the expected
+// host view. states has the port's state on each address that exposes it. It is
+// empty for an IP target, for a closed port, and when the addresses are not
+// known: every host of the target then gets the accepted state.
+func syncAcceptedPortHostsWithIndex(snapshot *model.Snapshot, change model.Change, states map[string]string, index acceptedHostAddressIndex) {
 	if change.New != "not-open" {
 		ensureAcceptedHostProtocols(snapshot, change, index)
 	}
+	keepAddressStates(snapshot, change)
 	for hostIndex := range snapshot.Hosts {
 		host := &snapshot.Hosts[hostIndex]
 		if !acceptedHostMatchesWithIndex(*host, change.Target, index) {
 			continue
+		}
+		accepted := change.New
+		if len(states) > 0 {
+			if accepted = states[normalizedAcceptedTarget(host.Address)]; accepted == "" {
+				continue
+			}
 		}
 		for protocolIndex := range host.Protocols {
 			protocol := &host.Protocols[protocolIndex]
@@ -882,13 +1122,42 @@ func syncAcceptedPortHostsWithIndex(snapshot *model.Snapshot, change model.Chang
 				if protocol.Ports[portIndex].Port != change.Port {
 					continue
 				}
-				protocol.Ports[portIndex].State = change.New
+				protocol.Ports[portIndex].State = accepted
 				found = true
 				break
 			}
 			if !found {
-				protocol.Ports = append(protocol.Ports, model.PortObservation{Port: change.Port, State: change.New})
+				protocol.Ports = append(protocol.Ports, model.PortObservation{Port: change.Port, State: accepted})
 			}
+		}
+	}
+}
+
+// keepAddressStates gives the other DNS names their own copy of the states in
+// which they expect the port of an accepted UDP change. Names can share an
+// address, and the hosts of a snapshot have one state for it, so a change that
+// an administrator accepts for one name would otherwise also change what the
+// other names expect.
+func keepAddressStates(snapshot *model.Snapshot, change model.Change) {
+	if !strings.EqualFold(change.Protocol, "udp") {
+		return
+	}
+	index := snapshot.AddressStateIndex()
+	for unitIndex := range snapshot.Units {
+		unit := &snapshot.Units[unitIndex]
+		if _, named := snapshot.DNS[unit.Target]; !named || unit.Target == change.Target || !strings.EqualFold(unit.Protocol, change.Protocol) {
+			continue
+		}
+		for portIndex := range unit.Ports {
+			port := &unit.Ports[portIndex]
+			if port.Port != change.Port || port.State != "open" || len(port.Evidence) == 0 {
+				continue
+			}
+			states := make(map[string]string, len(port.Evidence))
+			for _, address := range port.Evidence {
+				states[normalizedAcceptedTarget(address)] = index.State(unit.Protocol, *port, address)
+			}
+			port.AddressStates = states
 		}
 	}
 }

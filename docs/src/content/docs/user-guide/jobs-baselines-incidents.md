@@ -24,17 +24,46 @@ host's reachability, and the resolved addresses that expose each port are part
 of the monitored baseline. A port that opens on one address while another
 address of the name already exposes it, or that closes on one address while
 another keeps it open, is reported as a change on that address, for example
-`edge.example tcp/22 on 2001:db8::10: not-open -> open`. A port that no
-address exposed before, or that no address exposes any more, is a port change,
-and an address that joins or leaves the DNS answer is a DNS change; the ports
-of an address that joined the answer are compared after you accept that DNS
-change. The host state and per-address port changes of an address that left
-the answer are no longer compared, so their incidents close without a
-recovery. A port missing from an address
-whose host is down is reported as that host's state change. While an address's
-scan coverage is incomplete, a port that opened on another, complete address
-is still reported, and closures wait for a complete scan. Baseline samples
+`edge.example tcp/22 on 2001:db8::10: not-open -> open`. A port that no address
+exposed before, or that no address exposes any more, is a port change, and an
+address that joins or leaves the DNS answer is a DNS change; the ports of an
+address that joined the answer are compared after you accept that DNS change.
+The host state and per-address port changes of an address that left the answer
+are no longer compared, so their incidents close without a recovery. A port
+missing from an address whose host is down is reported as that host's state
+change, when the baseline expects that host to be up. While an address's scan
+coverage is incomplete, a port that opened on another, complete address is
+still reported, and closures wait for a complete scan. Baseline samples
 converge only when they agree on which addresses expose each port.
+
+A UDP port can be `open` on one address of a name, because it answered, and
+`open|filtered` on another, because it stayed silent. EdgeWatch compares the
+state of each address, and the name's port is `open` as soon as one address
+answers:
+
+- A silent address that starts to answer while another address already answers
+  is a critical change on that address, for example
+  `edge.example udp/161 on 2001:db8::10: open|filtered -> open`. When no address
+  answered before, it is one port change for the name.
+- A port that appears on an address without an answer is a warning on that
+  address: `not-open -> open|filtered`.
+- An address that no longer answers, while another address does, is not a
+  change. The port is still exposed on the address, and UDP answers can get
+  lost. For the same reason, an incident for a port that appeared on an address
+  stays open, with the state `open`, when the address becomes silent.
+- An incident for a silent address that started to answer recovers when the
+  address is silent again.
+
+An incident records the state of each address on which scans saw the port. When
+you accept it, the baseline takes these states. An address on which no scan saw
+the port, because it was closed, down, or without a network route, keeps the
+state that the baseline had. A later answer on a silent address is therefore
+reported. Baseline samples converge only when they also agree on which addresses
+answer.
+
+When a job needs several confirmations, each scan that sees a port on a new
+address of the name confirms that it is exposed there, with or without an
+answer. The state `open` needs that many answers in a row.
 
 A port that you accept from an incident enters the baseline with the addresses
 that the incident recorded. That includes an address that joined the DNS answer,
@@ -60,7 +89,10 @@ across its addresses. After an upgrade, the first scans of an
 address-sensitive job can report per-address changes that built up before the
 upgrade; review them and accept the ones that are expected. A DNS target's
 baseline that is still being learned during the upgrade may need one more
-sample.
+sample. The same applies to releases before the comparison of UDP states on
+each address: the first UDP scans after the upgrade can report addresses that
+started to answer some time ago. An answer that you accepted for a name before
+that upgrade counts as `open` on each of its addresses.
 
 Schedules use five-field cron syntax in the selected IANA timezone. New jobs
 default to the deployment `timezone` from `config.yaml`, or to the browser's
@@ -229,7 +261,14 @@ not contain enough change identity to count unique changes; EdgeWatch reports
 those events as incomplete instead of guessing. When an incomplete event
 reports a number of entries, that is shown as a reported count, not a unique
 change count. The totals remain exact for identities EdgeWatch could retain.
-Job readers can see the summary counts.
+Job readers can see the summary counts on the job page, and in the **Jobs**
+list while the review is due. EdgeWatch counts once, when the window closes.
+Until then, both pages say that changes are counted when the window closes. A
+window that has reached its end time is shown as **Expired**, even if EdgeWatch
+has not closed it yet. A window that closed with change activity is shown as
+**Review due** instead, and as **Reviewed** once the review is complete. When a
+window closes without change activity, the job page says that no closing review
+was created. A window that was canceled before its start has no counts.
 Incident details and evidence links require `incidents.read`; marking the
 review complete requires `incidents.manage`. Canceling before a scheduled
 window starts produces no closing review. Canceling an active window closes it
@@ -316,22 +355,47 @@ with `jobs.read` can see the summary; opening scan details from it requires
 
 Choose how many matching successful samples in a row establish a baseline and
 how many matching changes confirm an incident. The same number of scans in a
-row must observe the expected state again before an open incident recovers.
+row must observe the expected state again before an open incident recovers. A
+scan that sees another change of the same port, service, or address starts that
+count again.
 
 A host-state incident recovers only when a scan observes the host in its
-expected state again. A host that host discovery reports down shows none of
-its ports, so its state change is reported instead. The incidents, pending changes, and one-scan
-suppressions of its ports and services stay as they are until a scan observes
-the host up again. A port that is still changed when its host returns keeps
-its target-level incident, without a recovery or a new alert. For a DNS name
-in **Address-sensitive** mode, a target-level port finding that opened
-outside the baseline waits while any of the name's addresses is down. A
+expected state again. A host that host discovery reports down shows none of its
+ports, so its state change is reported instead. That needs a baseline that
+expects the host to be up. When the baseline has no state of the host yet, or
+expects it to be down, no host change can report the outage. EdgeWatch then
+reports the missing ports as closed. Otherwise the incidents, pending changes,
+and one-scan suppressions of its ports and services stay as they are until a
+scan observes the host up again. A port that is still changed when its host
+returns keeps its target-level incident, without a recovery or a new alert. For
+a DNS name in **Address-sensitive** mode, a target-level port finding that
+opened outside the baseline waits while any of the name's addresses is down. A
 per-address port finding for an address whose host discovery completes down
 cannot be compared, so that complete scan retires the finding without a
-recovery even if the address remains in the DNS answer. If the same exposure
-is present when the address returns, it opens as a new per-address incident.
-An address that leaves the DNS answer also retires its per-address findings
+recovery even if the address remains in the DNS answer. If the same exposure is
+present when the address returns, it opens as a new per-address incident. An
+address that leaves the DNS answer also retires its per-address findings
 without a recovery.
+
+When you accept that a host is down, the baseline no longer expects its ports.
+The same decision accepts the open incidents for the services of these ports,
+because no scan can end them any more, and the event lists them. When the host
+returns, its ports and services are reported as new changes. A port of a DNS
+name stays in the baseline while another address may still expose it, and so do
+the incidents for its service. That includes an address whose DNS change you
+did not accept yet, and an address that came back in the last scan. In
+**Aggregate port and service surface** mode, the last scans tell which other
+addresses still expose the port, because no incident does.
+
+Host states exist only in jobs with **Assume targets are alive** turned off.
+After you accept a DNS change, the next complete scan that finds a new address
+up adds that state to the baseline, and a later outage of the address is
+reported as one host change. An outage before that scan is reported as closed
+ports, unless the baseline already has a port on the address. An address that
+is already down then has no state yet: EdgeWatch learns it when the address
+comes up, and reports outages from then on. An address that you accepted as
+removed no longer counts for the ports of the name, unless the name resolves to
+it again.
 
 When a security-impacting job setting changes,
 EdgeWatch shows the affected scope and asks for explicit rebaselining. Schedule
@@ -433,7 +497,8 @@ From **Incidents**, administrators and operators can:
   a change on one address of a DNS target updates which addresses the
   baseline expects to expose the port. Accepting a closure also recomputes
   the port's expected service from the remaining addresses and accepts a
-  reported service change that matches it.
+  reported service change that matches it. Accepting that a host is down also
+  accepts the reported service changes of the ports that only this host has.
 - **Suppress 1 scan** to defer the alert for the next successful scan. If the
   change remains, it is reported again afterward.
 

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/crypt0rr/edgewatch/internal/config"
+	"github.com/crypt0rr/edgewatch/internal/model"
 	"github.com/crypt0rr/edgewatch/internal/notify"
 	"github.com/crypt0rr/edgewatch/internal/store"
 	"github.com/crypt0rr/edgewatch/internal/store/storetest"
@@ -56,6 +57,10 @@ func TestJobSilenceWatchdogAlertsOncePerScheduleWindow(t *testing.T) {
 	}
 	if got := page.Items[0]; got.Type != "job-silent" || got.JobID != record.ID || got.Job != job.Name {
 		t.Fatalf("silence event = %#v", got)
+	}
+	// The job has never scanned, so its creation is not a last success.
+	if got := page.Items[0].Message; !strings.HasSuffix(got, "; no scan has succeeded yet") {
+		t.Fatalf("silence alert text = %q, want no last success", got)
 	}
 }
 
@@ -489,6 +494,11 @@ func TestJobSilenceAlertTextFollowsDeploymentTimezone(t *testing.T) {
 	if _, err := db.DB.ExecContext(ctx, `UPDATE job_silence_state SET eligible_at=? WHERE job_id=?`, created.Format(time.RFC3339Nano), record.ID); err != nil {
 		t.Fatal(err)
 	}
+	// The job worked until ten days before it was enabled again at created.
+	success := created.Add(-10 * 24 * time.Hour)
+	if err := db.System().SaveScan(ctx, model.Scan{ID: "last-success", JobID: record.ID, Job: job.Name, StartedAt: success.Add(-time.Minute), FinishedAt: success, Status: "success", ConfigHash: job.SecurityHash()}); err != nil {
+		t.Fatal(err)
+	}
 	a := &App{Config: &config.Config{Timezone: "Europe/Amsterdam"}, Store: db, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), clock: func() time.Time { return now }}
 	a.checkJobSilence(ctx, now)
 
@@ -499,8 +509,8 @@ func TestJobSilenceAlertTextFollowsDeploymentTimezone(t *testing.T) {
 	if page.Total != 1 || len(page.Items) != 1 {
 		t.Fatalf("silence events = %#v (total %d), want one", page.Items, page.Total)
 	}
-	// 01:30 UTC is 02:30 in Amsterdam during January (CET, +01:00).
-	if got := page.Items[0].Message; !strings.Contains(got, "last success 2026-01-01T02:30:00+01:00") {
+	// 01:30 UTC is 02:30 in Amsterdam during December (CET, +01:00).
+	if got := page.Items[0].Message; !strings.HasSuffix(got, "; last success 2025-12-22T02:30:00+01:00") {
 		t.Fatalf("silence alert text = %q, want the last success in the configured timezone", got)
 	}
 }

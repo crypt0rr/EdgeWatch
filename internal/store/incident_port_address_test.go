@@ -246,3 +246,137 @@ func TestAcceptedPortKeepsItsIncidentAddresses(t *testing.T) {
 		})
 	}
 }
+
+// udpAddressBaseline has a UDP port that answers on the IPv4 address of a name
+// and is silent on the IPv6 address.
+func udpAddressBaseline() model.Snapshot {
+	silent, answers := "open|filtered", "open"
+	host := func(address, state string) model.HostObservation {
+		return model.HostObservation{Address: address, SourceTargets: []string{"edge.example"}, DNSNames: []string{"edge.example"}, Protocols: []model.ProtocolObservation{{Protocol: "udp", Ports: []model.PortObservation{{Port: 161, State: state}}}}}
+	}
+	snapshot := model.Snapshot{
+		Scopes: []model.Scope{{Target: "edge.example", Protocol: "udp", Ports: "161"}},
+		DNS:    map[string][]string{"edge.example": {portAddressV4, portAddressV6}},
+		Units: []model.Unit{{Target: "edge.example", Protocol: "udp", Addresses: []string{portAddressV4, portAddressV6}, Ports: []model.PortState{
+			{Port: 161, State: answers, Evidence: []string{portAddressV4, portAddressV6}},
+		}}},
+		Hosts: []model.HostObservation{host(portAddressV4, answers), host(portAddressV6, silent)},
+	}
+	snapshot.Normalize()
+	return snapshot
+}
+
+// An accepted UDP change gives each address the state in which a scan last saw
+// it, in the comparison and in the expected host view.
+func TestAcceptedUDPChangeKeepsTheStateOfEachAddress(t *testing.T) {
+	t.Parallel()
+	port := model.Change{Key: "port|edge.example|udp|161", Kind: "port", Target: "edge.example", Protocol: "udp", Port: 161, Old: "not-open", New: "open"}
+	onV6 := model.Change{Key: "port-address|edge.example|udp|161|" + portAddressV6, Kind: "port-address", Target: "edge.example", Protocol: "udp", Port: 161, Address: portAddressV6, Old: "not-open", New: "open"}
+	silent, silentPort := onV6, port
+	silent.New, silentPort.New = "open|filtered", "open|filtered"
+	closedOn := func(address string) model.Change {
+		return model.Change{Kind: "port-address", Target: "edge.example", Protocol: "udp", Port: 161, Address: address, Old: "open", New: "not-open"}
+	}
+	silentV6 := map[string]string{portAddressV4: "open", portAddressV6: "open|filtered"}
+	both := []string{portAddressV4, portAddressV6}
+	for _, test := range []struct {
+		name     string
+		first    []model.Change
+		incident model.Incident
+		state    string
+		want     map[string]string
+	}{
+		{name: "a new port", first: []model.Change{{Kind: "port", Target: "edge.example", Protocol: "udp", Port: 161, New: "not-open"}}, incident: model.Incident{Change: port, Addresses: both, AddressStates: silentV6}, state: "open", want: silentV6},
+		{name: "a port that answers on both addresses", incident: model.Incident{Change: port, Addresses: both}, state: "open", want: map[string]string{portAddressV4: "open", portAddressV6: "open"}},
+		{name: "a port that is silent on both addresses", incident: model.Incident{Change: silentPort, Addresses: both}, state: "open|filtered", want: map[string]string{portAddressV4: "open|filtered", portAddressV6: "open|filtered"}},
+		{name: "an address on which no scan saw the answer", first: []model.Change{silentPort}, incident: model.Incident{Change: port, Addresses: []string{portAddressV4}}, state: "open", want: silentV6},
+		{name: "an answer without known addresses", first: []model.Change{silentPort}, incident: model.Incident{Change: port}, state: "open", want: map[string]string{portAddressV4: "open", portAddressV6: "open"}},
+		{name: "silence on an address that no scan saw", incident: model.Incident{Change: silentPort, Addresses: []string{portAddressV6}}, state: "open|filtered", want: map[string]string{portAddressV4: "open|filtered", portAddressV6: "open|filtered"}},
+		{name: "an address that answers", incident: model.Incident{Change: onV6}, state: "open", want: map[string]string{portAddressV4: "open", portAddressV6: "open"}},
+		{name: "a new silent address", first: []model.Change{closedOn(portAddressV6)}, incident: model.Incident{Change: silent}, state: "open", want: silentV6},
+		{name: "an incident with the state of the name", first: []model.Change{closedOn(portAddressV6)}, incident: model.Incident{Change: onV6, AddressStates: map[string]string{portAddressV6: "open|filtered"}}, state: "open", want: silentV6},
+		{name: "the other address closes", incident: model.Incident{Change: closedOn(portAddressV4)}, state: "open", want: map[string]string{portAddressV6: "open|filtered"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			snapshot := udpAddressBaseline()
+			for _, change := range test.first {
+				if err := applyAcceptedChange(&snapshot, change); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := applyAcceptedIncidentWithHostIndex(&snapshot, test.incident, buildAcceptedHostAddressIndex(&snapshot), nil); err != nil {
+				t.Fatal(err)
+			}
+			got := snapshot.Units[0].Ports[0]
+			if got.State != test.state || len(got.Evidence) != len(test.want) {
+				t.Fatalf("accepted port = %#v, want %s on %v", got, test.state, test.want)
+			}
+			index := snapshot.AddressStateIndex()
+			for address, want := range test.want {
+				if state := index.State("udp", got, address); state != want {
+					t.Errorf("%s has the state %q, want %q", address, state, want)
+				}
+			}
+			for _, host := range snapshot.Hosts {
+				var shown string
+				if ports := host.Protocols[0].Ports; len(ports) > 0 {
+					shown = ports[0].State
+				}
+				if shown != test.want[host.Address] {
+					t.Errorf("host %s shows %q, want %q", host.Address, shown, test.want[host.Address])
+				}
+			}
+		})
+	}
+}
+
+// A host that is accepted as down leaves no state behind, so that its port is
+// reported in full when the address is back.
+func TestAcceptedDownHostForgetsTheStateOfItsAddress(t *testing.T) {
+	t.Parallel()
+	snapshot := udpAddressBaseline()
+	snapshot.Units[0].Ports[0].AddressStates = map[string]string{portAddressV4: "open", portAddressV6: "open|filtered"}
+	if err := applyAcceptedChange(&snapshot, model.Change{Kind: "host", Target: portAddressV6, Old: "up", New: "down"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := snapshot.Units[0].Ports[0]; !slices.Equal(got.Evidence, []string{portAddressV4}) || len(got.AddressStates) != 1 || got.AddressStates[portAddressV4] != "open" {
+		t.Fatalf("port of the down address = %#v", got)
+	}
+}
+
+// An accepted DNS change edits only the DNS answer of the baseline. An accepted
+// host that is down uses that answer to find the ports that are gone. A port on
+// an address that no accepted change removed is not gone.
+func TestAcceptedDownHostFollowsTheDNSAnswer(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name                              string
+		answer, scanned, evidence, joined []string
+		want                              []string
+	}{
+		{name: "an added address", answer: []string{portAddressV4, portAddressV6}, scanned: []string{portAddressV4}, evidence: []string{portAddressV4, portAddressV6}, want: []string{portAddressV4}},
+		{name: "the only address of a name that moved", answer: []string{portAddressV6}, scanned: []string{portAddressV4}, evidence: []string{portAddressV4, portAddressV6}},
+		{name: "a port on another address that is in the answer", answer: []string{portAddressV4, portAddressV6}, scanned: []string{portAddressV4, portAddressV6}, evidence: []string{"192.0.2.99", portAddressV4, portAddressV6}, want: []string{portAddressV4, "192.0.2.99"}},
+		{name: "a removed address that came back", answer: []string{portAddressV6}, scanned: []string{portAddressV4, portAddressV6}, evidence: []string{portAddressV4, portAddressV6}, joined: []string{portAddressV4}, want: []string{portAddressV4}},
+		{name: "an address that no scan of the baseline had", answer: []string{portAddressV6}, scanned: []string{portAddressV6}, evidence: []string{portAddressV4, portAddressV6}, want: []string{portAddressV4}},
+		{name: "a removed address and one that no scan of the baseline had", answer: []string{portAddressV6}, scanned: []string{portAddressV4, portAddressV6}, evidence: []string{"192.0.2.99", portAddressV4, portAddressV6}, want: []string{portAddressV4, "192.0.2.99"}},
+		{name: "a port on addresses outside the answer", answer: []string{portAddressV4}, scanned: []string{portAddressV6, "192.0.2.99"}, evidence: []string{"192.0.2.99", portAddressV6}, want: []string{"192.0.2.99"}},
+	} {
+		snapshot := model.Snapshot{
+			DNS:   map[string][]string{"edge.example": test.answer},
+			Units: []model.Unit{{Target: "edge.example", Protocol: "tcp", Addresses: test.scanned, Ports: []model.PortState{{Port: 443, State: "open", Evidence: test.evidence}}}},
+		}
+		down := model.Incident{Change: model.Change{Kind: "host", Target: portAddressV6, Old: "up", New: "down"}}
+		if err := applyAcceptedIncidentWithHostIndex(&snapshot, down, buildAcceptedHostAddressIndex(&snapshot), map[string][]string{"edge.example": test.joined}); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		if ports := snapshot.Units[0].Ports; len(ports) > 0 {
+			got = ports[0].Evidence
+		}
+		if !slices.Equal(got, test.want) {
+			t.Errorf("%s: the port is on %q, want %q", test.name, got, test.want)
+		}
+	}
+}

@@ -106,7 +106,7 @@ func TestAcceptedHostSyncUsesPrecomputedAddressIndex(t *testing.T) {
 	snapshot.Units = nil
 	syncAcceptedPortHostsWithIndex(snapshot, model.Change{
 		Target: "router.example", Protocol: "tcp", Port: 443, New: "not-open",
-	}, index)
+	}, nil, index)
 	if ports := snapshot.Hosts[0].Protocols[0].Ports; len(ports) != 0 {
 		t.Fatalf("precomputed host index did not synchronize host: %#v", ports)
 	}

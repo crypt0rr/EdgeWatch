@@ -371,11 +371,13 @@ treat an unknown reason as a job that needs attention.
 ## Per-address port changes
 
 A change in scan `changes`, an incident, a pending change, or an event can
-have the kind `port-address`: a port of a DNS target opened or closed on one of
-the target's resolved addresses while another address exposed it, or exposed it
-before and was skipped in this scan. `target` is
+have the kind `port-address`: a port of a DNS target opened, closed, or started
+to answer on one of the target's resolved addresses while another address
+exposed it, or exposed it before and was skipped in this scan. `target` is
 the DNS name and the new `address` key is the resolved address. `old` and `new`
-are a positive port state or `not-open`, and `key` has the form
+are a positive port state or `not-open`. Both can be positive: a UDP port that
+was silent on the address and now answers has the `old` value `open|filtered`
+and the `new` value `open`. `key` has the form
 `port-address|<target>|<protocol>|<port>|<address>`. Other change kinds have no
 `address`. Clients that handle change kinds individually should treat an
 unknown kind as a generic change.
@@ -406,6 +408,13 @@ An incident has the optional `addresses`: the resolved addresses that exposed
 the port of a `port` or `service` finding of a DNS name when a scan last
 reported it. An address that this scan skipped stays in the list when an earlier
 scan saw the port there.
+
+An incident for a UDP port of a DNS name, with the kind `port` or
+`port-address`, has the optional `address_states`: the state of the port on each
+address, as a map from the address to `open` or `open|filtered`. It is there
+only when an address is in another state than the `new` value of the change.
+A port of a baseline has the optional `address_states` too, after an incident
+was accepted for it or for a name that shares an address with it.
 
 ## Scan comparison states
 

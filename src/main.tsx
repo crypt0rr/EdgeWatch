@@ -37,7 +37,7 @@ import { Incidents } from './pages/Incidents'
 export { Incidents } from './pages/Incidents'
 import { compactPortExpression } from './components/PortScopeDetails'
 import { baselinePresentation } from './baseline'
-import { jobStatePresentation } from './status'
+import { changeWindowCounted, changeWindowPresentation, jobStatePresentation } from './status'
 import { formatDateTime, formatDateTimeInTimeZone } from './format'
 import { formatChangeWindowTime } from './change-window-time'
 import type { Job } from './types'
@@ -564,17 +564,7 @@ function JobMonitoringStatus({ job, canReadScans, returnTo }: { job: Job; canRea
 
 function JobChangeWindowStatus({ status, jobID }: { status: ChangeWindowStatus | null | undefined; jobID: string }) {
   if (!status) return null
-  const label = status.review_state === 'due' ? 'Review due'
-    : status.review_state === 'reviewed' ? 'Reviewed'
-      : status.status === 'scheduled' ? 'Scheduled'
-        : status.status === 'active' ? 'Active'
-          : status.status === 'cancelled' ? 'Cancelled'
-            : status.end_reason === 'expired' ? 'Expired'
-              : 'Closed'
-  const tone = status.review_state === 'due' || status.status === 'active' ? 'amber'
-    : status.review_state === 'reviewed' ? 'green'
-      : status.status === 'scheduled' ? 'blue'
-        : 'gray'
+  const { label, tone } = changeWindowPresentation(status)
   const end = status.closed_at || status.end_at
   const eventCount = status.suppressed_event_count
   return <div className="job-change-window-status" aria-label={`Planned change window for job ${jobID}`}>
@@ -584,7 +574,8 @@ function JobChangeWindowStatus({ status, jobID }: { status: ChangeWindowStatus |
       <div><dt>Start</dt><dd><time dateTime={status.start_at}>{formatChangeWindowTime(status.start_at, status.timezone)}</time></dd></div>
       <div><dt>End</dt><dd><time dateTime={end}>{formatChangeWindowTime(end, status.timezone)}</time></dd></div>
     </dl>
-    <p className="job-change-window-counts">{eventCount} change event{eventCount === 1 ? '' : 's'} held · {status.new_count} new · {status.recovered_count} recovered · {status.still_open_count} still open{status.in_flight_event_count > 0 ? ` · ${status.in_flight_event_count} in flight at close` : ''}{status.unknown_outcome_event_count > 0 ? ` · ${status.unknown_outcome_event_count} with unknown prior outcome` : ''}{status.incomplete_event_count > 0 ? ` · ${status.incomplete_event_count} older events with incomplete identities` : ''}</p>
+    {!status.closed_at && <p className="job-change-window-counts">Changes are counted when the window closes.</p>}
+    {changeWindowCounted(status) && <p className="job-change-window-counts">{eventCount} change event{eventCount === 1 ? '' : 's'} held · {status.new_count} new · {status.recovered_count} recovered · {status.still_open_count} still open{status.in_flight_event_count > 0 ? ` · ${status.in_flight_event_count} in flight at close` : ''}{status.unknown_outcome_event_count > 0 ? ` · ${status.unknown_outcome_event_count} with unknown prior outcome` : ''}{status.incomplete_event_count > 0 ? ` · ${status.incomplete_event_count} older events with incomplete identities` : ''}</p>}
     <Link className="job-change-window-details-link" to={`/jobs/${encodeURIComponent(jobID)}`}>Open window details</Link>
   </div>
 }

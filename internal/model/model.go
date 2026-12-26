@@ -25,6 +25,10 @@ type PortState struct {
 	State    string   `json:"state"`
 	Service  string   `json:"service,omitempty"`
 	Evidence []string `json:"addresses,omitempty"`
+	// AddressStates holds the state on single addresses of an open UDP port of
+	// a baseline that was edited, for example by an accepted incident. The
+	// hosts of the snapshot give the state on every other address.
+	AddressStates map[string]string `json:"address_states,omitempty"`
 }
 
 type Unit struct {
@@ -368,8 +372,9 @@ type Change struct {
 	Target   string `json:"target"`
 	Protocol string `json:"protocol,omitempty"`
 	Port     int    `json:"port,omitempty"`
-	// Address is the resolved address of a DNS target on which a port opened
-	// or closed (kind port-address). Target remains the configured name.
+	// Address is the resolved address of a DNS target on which a port opened,
+	// closed, or started to answer (kind port-address). Target remains the
+	// configured name.
 	Address string `json:"address,omitempty"`
 	Old     string `json:"old,omitempty"`
 	New     string `json:"new,omitempty"`
@@ -378,8 +383,12 @@ type Change struct {
 type Pending struct {
 	Change Change `json:"change"`
 	Count  int    `json:"count"`
-	// Addresses is as in Incident.
-	Addresses []string `json:"addresses,omitempty"`
+	// Answered counts the scans in a row, up to the last one, that saw a UDP
+	// port answer on one address while Change reports it as open|filtered there.
+	Answered int `json:"answered,omitempty"`
+	// Addresses and AddressStates are as in Incident.
+	Addresses     []string          `json:"addresses,omitempty"`
+	AddressStates map[string]string `json:"address_states,omitempty"`
 }
 
 type ValueCount struct {
@@ -400,6 +409,11 @@ type Incident struct {
 	// empty for other findings, for a port that closed, and for a finding
 	// that no scan has reported since this field was added.
 	Addresses []string `json:"addresses,omitempty"`
+	// AddressStates holds the state of the port on each address when a scan
+	// last saw it there, for a port or port-address finding. It is empty when
+	// the port is in the state of Change.New on every address, and for a
+	// finding that no scan has reported since this field was added.
+	AddressStates map[string]string `json:"address_states,omitempty"`
 }
 
 type JobState struct {
@@ -433,8 +447,10 @@ type JobState struct {
 	SuppressedChanges map[string]Change `json:"suppressed_changes,omitempty"`
 	// SuppressedAddresses keeps the Addresses of a suppressed incident. A
 	// finding that was suppressed before this field existed has none.
-	SuppressedAddresses   map[string][]string   `json:"suppressed_addresses,omitempty"`
-	FingerprintCandidates map[string]ValueCount `json:"fingerprint_candidates,omitempty"`
+	SuppressedAddresses map[string][]string `json:"suppressed_addresses,omitempty"`
+	// SuppressedAddressStates keeps the AddressStates of a suppressed incident.
+	SuppressedAddressStates map[string]map[string]string `json:"suppressed_address_states,omitempty"`
+	FingerprintCandidates   map[string]ValueCount        `json:"fingerprint_candidates,omitempty"`
 	// ServiceDecisionRequired holds the service keys of baseline ports that an
 	// administrator accepted without their service. Such a fingerprint was
 	// reported rather than unstable while the baseline was established, so it
@@ -464,16 +480,23 @@ type JobState struct {
 	BudgetSkipAlertKey string `json:"budget_skip_alert_key,omitempty"`
 }
 
-// SetSuppressedAddresses records the addresses of a suppressed finding.
-func (s *JobState) SetSuppressedAddresses(key string, addresses []string) {
-	if len(addresses) == 0 {
-		delete(s.SuppressedAddresses, key)
-		return
+// SetSuppressedAddresses records the addresses of a suppressed finding, with
+// the states on them. Without any, it forgets the ones that it has.
+func (s *JobState) SetSuppressedAddresses(key string, addresses []string, states map[string]string) {
+	delete(s.SuppressedAddresses, key)
+	delete(s.SuppressedAddressStates, key)
+	if len(addresses) > 0 {
+		if s.SuppressedAddresses == nil {
+			s.SuppressedAddresses = map[string][]string{}
+		}
+		s.SuppressedAddresses[key] = addresses
 	}
-	if s.SuppressedAddresses == nil {
-		s.SuppressedAddresses = map[string][]string{}
+	if len(states) > 0 {
+		if s.SuppressedAddressStates == nil {
+			s.SuppressedAddressStates = map[string]map[string]string{}
+		}
+		s.SuppressedAddressStates[key] = states
 	}
-	s.SuppressedAddresses[key] = addresses
 }
 
 // QueuedRun describes an accepted manual or scheduled run that has not yet
@@ -770,6 +793,7 @@ func (s Snapshot) Hash() string {
 		for j := range stable.Units[i].Ports {
 			stable.Units[i].Ports[j].Service = ""
 			stable.Units[i].Ports[j].Evidence = nil
+			stable.Units[i].Ports[j].AddressStates = nil
 		}
 	}
 	// Host observations are descriptive evidence (latency, discovery reason,

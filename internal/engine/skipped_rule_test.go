@@ -230,12 +230,12 @@ func TestSkippedAddressCountsAsLastSeen(t *testing.T) {
 			},
 		},
 		{
-			// The finding records both addresses, and not which one answered.
+			// The skipped address was silent, so it cannot be the one that answers.
 			name: "a silent UDP port answered on the scanned address", protocol: "udp", confirmations: 1, v4: "open|filtered", v6: "open|filtered",
 			steps: []step{
 				{v4: "open", v6: "open|filtered", detected: []string{port}, open: []string{port + "=open"}},
-				{v4: "open|filtered", v6: "?open|filtered", open: []string{port + "=open"}},
-				{v4: "open|filtered", v6: "open|filtered", recovered: []string{port}},
+				{v4: "open|filtered", v6: "?open|filtered", recovered: []string{port}},
+				{v4: "open|filtered", v6: "open|filtered"},
 			},
 		},
 		{
@@ -257,20 +257,21 @@ func TestSkippedAddressCountsAsLastSeen(t *testing.T) {
 			},
 		},
 		{
+			// The port stays exposed on IPv4, so its incident goes on there.
 			name: "a UDP port opens on the scanned address and is silent on it later", protocol: "udp", confirmations: 1, v4: "closed", v6: "open|filtered",
 			steps: []step{
 				{v4: "open", v6: "?open|filtered", detected: []string{port, onV4}, open: []string{port + "=open", onV4 + "=open"}},
-				{v4: "open|filtered", v6: "?open|filtered", detected: []string{onV4}, recovered: []string{port}, open: []string{onV4 + "=open|filtered"}},
-				{v4: "open|filtered", v6: "open|filtered", open: []string{onV4 + "=open|filtered"}},
+				{v4: "open|filtered", v6: "?open|filtered", recovered: []string{port}, open: []string{onV4 + "=open"}},
+				{v4: "open|filtered", v6: "open|filtered", open: []string{onV4 + "=open"}},
 			},
 		},
 		{
-			// The change on the second address has the state of the whole name.
+			// The change on the second address has the state of that address.
 			name: "a UDP port answers on the skipped address and is silent on two others", protocol: "udp", confirmations: 1, v4: "open|filtered", second: "closed", v6: "closed",
 			steps: []step{
-				{v4: "open|filtered", second: "open|filtered", v6: "open", detected: []string{port, onOther, onV6}, open: []string{port + "=open", onOther + "=open", onV6 + "=open"}},
-				{v4: "open|filtered", second: "open|filtered", v6: "?open", open: []string{port + "=open", onOther + "=open", onV6 + "=open"}},
-				{v4: "open|filtered", second: "open|filtered", v6: "open", open: []string{port + "=open", onOther + "=open", onV6 + "=open"}},
+				{v4: "open|filtered", second: "open|filtered", v6: "open", detected: []string{port, onOther, onV6}, open: []string{port + "=open", onOther + "=open|filtered", onV6 + "=open"}},
+				{v4: "open|filtered", second: "open|filtered", v6: "?open", open: []string{port + "=open", onOther + "=open|filtered", onV6 + "=open"}},
+				{v4: "open|filtered", second: "open|filtered", v6: "open", open: []string{port + "=open", onOther + "=open|filtered", onV6 + "=open"}},
 			},
 		},
 		{
@@ -607,12 +608,28 @@ type routedJob struct {
 
 func newRoutedJob(t *testing.T) *routedJob {
 	t.Helper()
+	return newRoutedJobIn(t, newRoutedStore(t), "dual-stack")
+}
+
+func newRoutedStore(t *testing.T) *store.Store {
+	t.Helper()
 	db, err := store.Open(storetest.FreshPath(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+func newRoutedJobIn(t *testing.T, db *store.Store, name string) *routedJob {
+	t.Helper()
 	job := dualStackJob(config.DNSComparisonAddressSensitive)
+	job.Name = name
+	return newStoredJob(t, db, job)
+}
+
+func newStoredJob(t *testing.T, db *store.Store, job config.Job) *routedJob {
+	t.Helper()
 	job.Schedule, job.Timezone = "0 * * * *", "UTC"
 	record, err := defaultTenant(db).CreateJob(context.Background(), job)
 	if err != nil {
@@ -625,7 +642,7 @@ func newRoutedJob(t *testing.T) *routedJob {
 func (j *routedJob) scan(snapshot model.Snapshot) []model.Event {
 	j.t.Helper()
 	j.scans++
-	result := model.Scan{ID: fmt.Sprintf("scan-%d", j.scans), JobID: j.record.ID, JobRevision: j.record.Revision, Job: j.record.Job.Name, Status: "success", ConfigHash: j.record.Job.SecurityHash(), Snapshot: snapshot, StartedAt: time.Now().UTC(), FinishedAt: time.Now().UTC()}
+	result := model.Scan{ID: fmt.Sprintf("%s-scan-%d", j.record.ID, j.scans), JobID: j.record.ID, JobRevision: j.record.Revision, Job: j.record.Job.Name, Status: "success", ConfigHash: j.record.Job.SecurityHash(), Snapshot: snapshot, StartedAt: time.Now().UTC(), FinishedAt: time.Now().UTC()}
 	events, err := j.engine.FinalizeManagedScan(context.Background(), j.record.ID, j.record.Job, &result, nil)
 	if err != nil {
 		j.t.Fatal(err)

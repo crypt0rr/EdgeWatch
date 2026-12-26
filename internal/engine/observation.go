@@ -30,13 +30,11 @@ type observation struct {
 	// unobserved are findings that the scan did not observe. They keep their
 	// pending count, suppression and recovery count for a later scan.
 	unobserved map[string]bool
-	// addresses are the addresses that expose the port of each port and
-	// service change of a DNS target that the scan reports. An address that
-	// the scan skipped stays listed when the finding already had it.
-	addresses map[string][]string
-	// continued are the open and suppressed findings that the scan reports in
-	// a lesser form only because it skipped an address. They go on as they
-	// were.
+	// addresses are the addresses that expose the port of each change of a
+	// DNS target that the scan reports, as changeAddresses returns them.
+	addresses map[string]seenAddresses
+	// continued are the open and suppressed findings that go on as they were,
+	// although the scan reports them in a lesser form.
 	continued map[string]model.Change
 }
 
@@ -89,11 +87,8 @@ type missingCoverage struct {
 // and the total-loss guard never retire a finding beyond the scope change,
 // and neither does a skipped address.
 func observe(state *model.JobState, job config.Job, view scanView) observation {
-	seen := observation{
-		retired: map[string]bool{}, unobserved: map[string]bool{},
-		addresses: withSkippedAddresses(state, view.changes, changeAddresses(view.changes, view.snapshot), view.skipped),
-		continued: continuedFindings(state, view.changes, view.skipped),
-	}
+	seen := observation{retired: map[string]bool{}, unobserved: map[string]bool{}, continued: continuedFindings(state, view.changes, view.skipped)}
+	seen.addresses = changeAddresses(state, view.changes, view.snapshot, view.skipped, seen.continued)
 	if state.Baseline == nil {
 		return seen
 	}
@@ -159,7 +154,7 @@ func (o observation) retireFrom(state *model.JobState) {
 		delete(state.Incidents, key)
 		delete(state.Suppressed, key)
 		delete(state.SuppressedChanges, key)
-		delete(state.SuppressedAddresses, key)
+		state.SetSuppressedAddresses(key, nil, nil)
 	}
 }
 
@@ -337,7 +332,9 @@ func retireClosedPortServiceChanges(state *model.JobState, snapshot model.Snapsh
 // show their port was discovered down. A host that is down shows no ports,
 // so a missing change for such a finding is not evidence that the port
 // returned to its baseline state. A finding whose port the scan observed as
-// positive was observed.
+// positive was observed. One case is left: another address shows the port
+// without a service, while the expected service was on a host that is down. Diff
+// leaves that difference out, so it is no return to the expected service either.
 //
 // A port of the baseline names the addresses that exposed it, and is not
 // observed when all of them are down, as Diff decides when it leaves out its
@@ -349,15 +346,19 @@ func downHostChangeKeys(state *model.JobState, current model.Snapshot, job confi
 	if len(downByProtocol) == 0 {
 		return hidden
 	}
-	positive := positivePortKeys(current)
+	positive, expected := positivePortKeys(current), effectiveHostStates(*state.Baseline)
+	before, shown := items(*state.Baseline), items(current)
 	mark := func(key string, change model.Change) {
 		if change.Kind != "port" && change.Kind != "service" {
 			return
 		}
 		if _, ok := positive[portChangeKey(change.Target, change.Protocol, change.Port)]; ok {
-			return
+			missing := before[key].Value != "" && shown[key].Value == ""
+			if change.Kind != "service" || !missing {
+				return
+			}
 		}
-		if portHiddenByDownHost(*state.Baseline, current, change.Target, change.Protocol, change.Port, downByProtocol) {
+		if portHiddenByDownHost(*state.Baseline, current, change.Target, change.Protocol, change.Port, downByProtocol, expected) {
 			hidden[key] = true
 		}
 	}
@@ -372,17 +373,9 @@ func downHostChangeKeys(state *model.JobState, current model.Snapshot, job confi
 
 // portHiddenByDownHost reports whether a port that the current scan does not
 // show as positive was on a host that the scan discovered down.
-func portHiddenByDownHost(baseline, current model.Snapshot, target, protocol string, port int, downByProtocol map[string]map[string]struct{}) bool {
-	if addresses, expected := positivePortAddresses(baseline, target, protocol, port); expected {
-		if len(addresses) == 0 {
-			return false
-		}
-		for address := range addresses {
-			if !explicitlyDownForProtocol(downByProtocol, protocol, address) {
-				return false
-			}
-		}
-		return true
+func portHiddenByDownHost(baseline, current model.Snapshot, target, protocol string, port int, downByProtocol map[string]map[string]struct{}, hosts map[string]string) bool {
+	if expected, down := baselinePortIsDown(baseline, current, target, protocol, port, downByProtocol, hosts); expected {
+		return down
 	}
 	for _, address := range targetAddresses(current, target, protocol) {
 		if explicitlyDownForProtocol(downByProtocol, protocol, address) {
@@ -397,15 +390,21 @@ func portHiddenByDownHost(baseline, current model.Snapshot, target, protocol str
 // state recovers only when the scan observes the host in its baseline
 // state. An address that is no longer in the scan's scope, for example one
 // that left a DNS name's answer, cannot be compared any more (gone); the DNS
-// change reports the transition. Any other finding is kept.
+// change reports the transition. Any other finding is kept. A finding is also
+// kept while the scan still sees its state and the baseline has none to compare
+// it with, because the port that told it was accepted as closed.
 func unobservedHostChangeKeys(state *model.JobState, current model.Snapshot) (kept, gone map[string]bool) {
 	kept, gone = map[string]bool{}, map[string]bool{}
-	states := effectiveHostStates(current)
+	expected, states := effectiveHostStates(*state.Baseline), effectiveHostStates(current)
 	mark := func(key string, change model.Change) {
 		if change.Kind != "host" {
 			return
 		}
-		if _, ok := states[strings.TrimSpace(change.Target)]; ok {
+		address := strings.TrimSpace(change.Target)
+		if observed, ok := states[address]; ok {
+			if _, known := expected[address]; !known && observed == change.New {
+				kept[key] = true
+			}
 			return
 		}
 		if hostInScope(current, change.Target) {
@@ -453,6 +452,26 @@ func portChangeFromKey(key string) (model.Change, bool) {
 	return model.Change{Key: key, Kind: parts[0], Target: strings.Join(parts[1:len(parts)-2], "|"), Protocol: parts[len(parts)-2], Port: port}, true
 }
 
+// confirmedBy returns a pending change after one more scan, which reports change
+// for the same finding. A scan with another value starts the count over.
+//
+// A UDP port that appeared on one address of a name can answer in one scan and be
+// silent in the next. The port is exposed there in both, so each of these scans
+// confirms the state open|filtered. Only scans in a row that saw it answer
+// confirm the state open.
+func confirmedBy(pending model.Pending, change model.Change) model.Pending {
+	if pending.Change.Old == change.Old {
+		onAddress := change.Kind == "port-address"
+		switch {
+		case pending.Change.New == change.New, onAddress && weakerPortState(change.New, pending.Change.New):
+			return model.Pending{Change: change, Count: pending.Count + 1}
+		case onAddress && weakerPortState(pending.Change.New, change.New):
+			return model.Pending{Change: pending.Change, Count: pending.Count + 1, Answered: pending.Answered + 1}
+		}
+	}
+	return model.Pending{Change: change, Count: 1}
+}
+
 func applyChanges(state *model.JobState, job, scanID string, current []model.Change, required int, now time.Time) []model.Event {
 	return applyObservedChanges(state, job, scanID, current, required, now, observation{})
 }
@@ -488,7 +507,7 @@ func applyObservedChanges(state *model.JobState, job, scanID string, current []m
 			}
 			delete(state.Suppressed, key)
 			delete(state.SuppressedChanges, key)
-			delete(state.SuppressedAddresses, key)
+			state.SetSuppressedAddresses(key, nil, nil)
 			continue
 		}
 		suppressedThisScan[key] = true
@@ -503,7 +522,7 @@ func applyObservedChanges(state *model.JobState, job, scanID string, current []m
 		// cleanup here so a state written by an older server cannot leak a
 		// suppressed row or pending confirmation into the next scan.
 		if _, ok := currentMap[key]; ok {
-			state.SetSuppressedAddresses(key, seen.addresses[key])
+			state.SetSuppressedAddresses(key, seen.addresses[key].all, seen.addresses[key].states)
 		}
 		delete(currentMap, key)
 		delete(state.Pending, key)
@@ -521,27 +540,32 @@ func applyObservedChanges(state *model.JobState, job, scanID string, current []m
 	}
 	var opened, recovered []model.Change
 	for key, c := range currentMap {
+		if incident, ok := state.Incidents[key]; ok && incident.RecoveryCount > 0 {
+			// The scan did not see the expected state, also when it saw another
+			// change than the incident reports. Only scans in a row end it.
+			incident.RecoveryCount = 0
+			state.Incidents[key] = incident
+		}
 		if incident, ok := state.Incidents[key]; ok && incident.Change.New == c.New {
 			incident.LastSeenAt = now
-			incident.RecoveryCount = 0
-			incident.Addresses = seen.addresses[key]
+			incident.Addresses, incident.AddressStates = seen.addresses[key].all, seen.addresses[key].states
 			state.Incidents[key] = incident
 			delete(state.Pending, key)
 			continue
 		}
-		p := state.Pending[key]
-		if p.Change.New == c.New && p.Change.Old == c.Old {
-			p.Count++
-		} else {
-			p = model.Pending{Change: c, Count: 1}
-		}
-		p.Addresses = seen.addresses[key]
-		if p.Count >= required {
-			state.Incidents[key] = model.Incident{Change: c, ScanID: scanID, OpenedAt: now, LastSeenAt: now, Addresses: seen.addresses[key]}
-			delete(state.Pending, key)
-			opened = append(opened, c)
-		} else {
+		p := confirmedBy(state.Pending[key], c)
+		p.Addresses, p.AddressStates = seen.addresses[key].all, seen.addresses[key].states
+		if p.Count < required {
 			state.Pending[key] = p
+			continue
+		}
+		state.Incidents[key] = model.Incident{Change: p.Change, ScanID: scanID, OpenedAt: now, LastSeenAt: now, Addresses: p.Addresses, AddressStates: p.AddressStates}
+		delete(state.Pending, key)
+		opened = append(opened, p.Change)
+		if p.Answered > 0 {
+			// The port answered in the last scans, and the incident does not say
+			// so. These scans count for the change that does.
+			state.Pending[key] = model.Pending{Change: c, Count: p.Answered}
 		}
 	}
 	for key, change := range expiredSuppression {
@@ -549,7 +573,7 @@ func applyObservedChanges(state *model.JobState, job, scanID string, current []m
 		if !ok || currentChange.New != change.New {
 			continue
 		}
-		state.Incidents[key] = model.Incident{Change: currentChange, ScanID: scanID, OpenedAt: now, LastSeenAt: now, Addresses: seen.addresses[key]}
+		state.Incidents[key] = model.Incident{Change: currentChange, ScanID: scanID, OpenedAt: now, LastSeenAt: now, Addresses: seen.addresses[key].all, AddressStates: seen.addresses[key].states}
 		opened = append(opened, currentChange)
 	}
 	for key := range state.Pending {

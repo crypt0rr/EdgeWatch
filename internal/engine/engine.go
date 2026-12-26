@@ -315,6 +315,7 @@ func baselineSurfaceIsExplicitlyDown(state *model.JobState, current model.Snapsh
 	if len(downByProtocol) == 0 && !skipped.any() {
 		return false
 	}
+	expected := effectiveHostStates(baseline)
 	positivePorts := 0
 	for _, unit := range baseline.Units {
 		for _, port := range unit.Ports {
@@ -342,9 +343,17 @@ func baselineSurfaceIsExplicitlyDown(state *model.JobState, current model.Snapsh
 			if len(addresses) == 0 {
 				return false
 			}
-			if !exposedOnlyWhere(baseline, current, unit.Target, addresses, func(address string) bool {
-				return explicitlyDownForProtocol(downByProtocol, unit.Protocol, address) || skipped.hides(unit.Target, unit.Protocol, address)
-			}) {
+			// A skipped address is no outage: the scan could not see the port
+			// there, so its closure is not reported. That holds only for an
+			// address that exposed the port, and not for one that only joined
+			// the DNS answer.
+			hidden := func(address string) bool {
+				return slices.Contains(addresses, address) && skipped.hides(unit.Target, unit.Protocol, address)
+			}
+			down := func(address string) bool { return explicitlyDownForProtocol(downByProtocol, unit.Protocol, address) }
+			if !explainedByOutage(baseline, current, unit.Target, addresses,
+				func(address string) bool { return down(address) || hidden(address) },
+				func(address string) bool { return hidden(address) || expectedUp(expected, address) }) {
 				return false
 			}
 		}
@@ -972,6 +981,10 @@ func hostStateChanges(old, current model.Snapshot, intersectionOnly bool) []mode
 	return changes
 }
 
+// effectiveHostStates returns the host states of a snapshot by address. An
+// address without a state counts as up when a port was seen on it. The addresses
+// of a port tell that for each of them, and the addresses of a unit only when
+// there is no other one.
 func effectiveHostStates(snapshot model.Snapshot) map[string]string {
 	states := make(map[string]string, len(snapshot.HostStates))
 	for _, host := range snapshot.HostStates {
@@ -987,15 +1000,15 @@ func effectiveHostStates(snapshot model.Snapshot) map[string]string {
 				continue
 			}
 			addresses := port.Evidence
-			if len(addresses) == 0 {
+			if len(addresses) == 0 && len(unit.Addresses) < 2 {
 				addresses = unit.Addresses
+				if len(addresses) == 0 && net.ParseIP(strings.TrimSpace(unit.Target)) != nil {
+					addresses = []string{unit.Target}
+				}
 			}
-			if len(addresses) == 0 && net.ParseIP(strings.TrimSpace(unit.Target)) != nil {
-				addresses = []string{unit.Target}
-			}
-			if len(addresses) == 1 {
-				if _, exists := states[addresses[0]]; !exists {
-					states[addresses[0]] = "up"
+			for _, address := range addresses {
+				if _, exists := states[address]; !exists {
+					states[address] = "up"
 				}
 			}
 		}
@@ -1636,6 +1649,10 @@ func diffWithDownAddresses(old, new model.Snapshot, intersectionOnly bool, downB
 
 func diffWithDownAddressesAndScopes(old, new model.Snapshot, intersectionOnly bool, downByProtocol map[string]map[string]struct{}, scopeIndexes *scopeLookups, skipped skippedAddresses) []model.Change {
 	a, b := items(old), items(new)
+	var expected map[string]string
+	if len(downByProtocol) > 0 {
+		expected = effectiveHostStates(old)
+	}
 	newPositivePorts := make(map[string]struct{})
 	for _, unit := range new.Units {
 		for _, port := range unit.Ports {
@@ -1701,7 +1718,7 @@ func diffWithDownAddressesAndScopes(old, new model.Snapshot, intersectionOnly bo
 				c.Severity = "info"
 			}
 		}
-		if !yok && xok && (probe.Kind == "port" || probe.Kind == "service") && missingPositivePortExplainedByDown(old, new, probe, downByProtocol) {
+		if !yok && xok && (probe.Kind == "port" || probe.Kind == "service") && missingPositivePortExplainedByDown(old, new, probe, downByProtocol, expected) {
 			continue
 		}
 		out = append(out, c)
@@ -1757,6 +1774,10 @@ func comparePortAddressesWithScopeIndexes(old, current model.Snapshot, intersect
 	var changes []model.Change
 	oldUnits := unitMap(old)
 	oldStates, states := old.AddressStateIndex(), current.AddressStateIndex()
+	var expected map[string]string
+	if len(downByProtocol) > 0 {
+		expected = effectiveHostStates(old)
+	}
 	for _, unit := range current.Units {
 		if !isDNSComparisonTarget(unit.Target) {
 			continue
@@ -1800,9 +1821,11 @@ func comparePortAddressesWithScopeIndexes(old, current model.Snapshot, intersect
 				}
 				_, wasExposed := before[address]
 				_, isExposed := after[address]
-				if !isExposed && explicitlyDownForProtocol(downByProtocol, unit.Protocol, address) {
+				if !isExposed && explicitlyDownForProtocol(downByProtocol, unit.Protocol, address) && (!wasExposed || expectedUp(expected, address)) {
 					// A host that is down shows no ports, so this scan cannot
-					// compare the address. Its host state change reports it.
+					// compare the address. Its host state change reports it. An
+					// expected port on a host that the baseline does not expect to
+					// be up has no such change, so its closure is reported.
 					continue
 				}
 				key := portAddressKey(unit.Target, unit.Protocol, port.Port, address)
@@ -1957,24 +1980,42 @@ func inBothScopesWithScopeIndexes(a, b model.Snapshot, v item, indexes *scopeLoo
 	return indexes.old.allows(v.Target, v.Protocol, v.Port, v.Kind == "service") && indexes.current.allows(v.Target, v.Protocol, v.Port, v.Kind == "service")
 }
 
-func missingPositivePortExplainedByDown(old, current model.Snapshot, value item, downByProtocol map[string]map[string]struct{}) bool {
+func missingPositivePortExplainedByDown(old, current model.Snapshot, value item, downByProtocol map[string]map[string]struct{}, hosts map[string]string) bool {
 	if len(downByProtocol) == 0 {
 		return false
 	}
 	// An aggregate DNS port may have been observed on several addresses.
 	// Suppress its closure only when every contributing address is explicitly
 	// down; a live sibling can still establish a real removal for the target.
-	_, down := baselinePortIsDown(old, current, value.Target, value.Protocol, value.Port, downByProtocol)
+	_, down := baselinePortIsDown(old, current, value.Target, value.Protocol, value.Port, downByProtocol, hosts)
 	return down
 }
 
 // baselinePortIsDown reports whether the baseline expects a port, and whether
-// every address that exposed it was discovered down.
-func baselinePortIsDown(baseline, current model.Snapshot, target, protocol string, port int, downByProtocol map[string]map[string]struct{}) (expected, down bool) {
+// an outage explains that it is missing. hosts are the effective host states of
+// the baseline.
+func baselinePortIsDown(baseline, current model.Snapshot, target, protocol string, port int, downByProtocol map[string]map[string]struct{}, hosts map[string]string) (expected, down bool) {
 	addresses, expected := positivePortAddresses(baseline, target, protocol, port)
-	return expected, exposedOnlyWhere(baseline, current, target, addresses, func(address string) bool {
-		return explicitlyDownForProtocol(downByProtocol, protocol, address)
-	})
+	return expected, explainedByOutage(baseline, current, target, addresses,
+		func(address string) bool { return explicitlyDownForProtocol(downByProtocol, protocol, address) },
+		func(address string) bool { return expectedUp(hosts, address) })
+}
+
+// explainedByOutage reports whether an outage explains that a baseline port is
+// missing: every address that exposed it is down, and the outage of at least one
+// of them is reported. A host change is reported only for a host that the
+// baseline expects to be up. When it does not know any of these hosts, or
+// expects them to be down, nothing else would tell that the port is gone, so the
+// port itself is reported.
+func explainedByOutage(baseline, current model.Snapshot, target string, addresses []string, down, reported func(address string) bool) bool {
+	unreported := func(address string) bool { return down(address) && !reported(address) }
+	return exposedOnlyWhere(baseline, current, target, addresses, down) && !exposedOnlyWhere(baseline, current, target, addresses, unreported)
+}
+
+// expectedUp reports whether the baseline, with the given effective host states,
+// expects the host at an address to be up.
+func expectedUp(hosts map[string]string, address string) bool {
+	return hosts[strings.TrimSpace(address)] == "up"
 }
 
 // exposedOnlyWhere reports whether every address that exposed a baseline port

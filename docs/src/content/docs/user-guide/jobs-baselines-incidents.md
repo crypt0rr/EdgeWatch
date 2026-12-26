@@ -24,16 +24,16 @@ host's reachability, and the resolved addresses that expose each port are part
 of the monitored baseline. A port that opens on one address while another
 address of the name already exposes it, or that closes on one address while
 another keeps it open, is reported as a change on that address, for example
-`edge.example tcp/22 on 2001:db8::10: not-open -> open`. A port that no
-address exposed before, or that no address exposes any more, is a port change,
-and an address that joins or leaves the DNS answer is a DNS change; the ports
-of an address that joined the answer are compared after you accept that DNS
-change. The host state and per-address port changes of an address that left
-the answer are no longer compared, so their incidents close without a
-recovery. A port missing from an address
-whose host is down is reported as that host's state change. While an address's
-scan coverage is incomplete, a port that opened on another, complete address
-is still reported, and closures wait for a complete scan. Baseline samples
+`edge.example tcp/22 on 2001:db8::10: not-open -> open`. A port that no address
+exposed before, or that no address exposes any more, is a port change, and an
+address that joins or leaves the DNS answer is a DNS change; the ports of an
+address that joined the answer are compared after you accept that DNS change.
+The host state and per-address port changes of an address that left the answer
+are no longer compared, so their incidents close without a recovery. A port
+missing from an address whose host is down is reported as that host's state
+change, when the baseline expects that host to be up. While an address's scan
+coverage is incomplete, a port that opened on another, complete address is
+still reported, and closures wait for a complete scan. Baseline samples
 converge only when they agree on which addresses expose each port.
 
 A UDP port can be `open` on one address of a name, because it answered, and
@@ -358,18 +358,21 @@ how many matching changes confirm an incident. The same number of scans in a
 row must observe the expected state again before an open incident recovers.
 
 A host-state incident recovers only when a scan observes the host in its
-expected state again. A host that host discovery reports down shows none of
-its ports, so its state change is reported instead. The incidents, pending changes, and one-scan
-suppressions of its ports and services stay as they are until a scan observes
-the host up again. A port that is still changed when its host returns keeps
-its target-level incident, without a recovery or a new alert. For a DNS name
-in **Address-sensitive** mode, a target-level port finding that opened
-outside the baseline waits while any of the name's addresses is down. A
+expected state again. A host that host discovery reports down shows none of its
+ports, so its state change is reported instead. That needs a baseline that
+expects the host to be up. When the baseline has no state of the host yet, or
+expects it to be down, no host change can report the outage. EdgeWatch then
+reports the missing ports as closed. Otherwise the incidents, pending changes,
+and one-scan suppressions of its ports and services stay as they are until a
+scan observes the host up again. A port that is still changed when its host
+returns keeps its target-level incident, without a recovery or a new alert. For
+a DNS name in **Address-sensitive** mode, a target-level port finding that
+opened outside the baseline waits while any of the name's addresses is down. A
 per-address port finding for an address whose host discovery completes down
 cannot be compared, so that complete scan retires the finding without a
-recovery even if the address remains in the DNS answer. If the same exposure
-is present when the address returns, it opens as a new per-address incident.
-An address that leaves the DNS answer also retires its per-address findings
+recovery even if the address remains in the DNS answer. If the same exposure is
+present when the address returns, it opens as a new per-address incident. An
+address that leaves the DNS answer also retires its per-address findings
 without a recovery.
 
 When you accept that a host is down, the baseline no longer expects its ports.
@@ -383,10 +386,12 @@ accept yet.
 Host states exist only in jobs with **Assume targets are alive** turned off.
 After you accept a DNS change, the next complete scan that finds a new address
 up adds that state to the baseline, and a later outage of the address is
-reported as one host change. An address that is already down then has no state
-yet: EdgeWatch learns it when the address comes up, and reports outages from
-then on. An address that you accepted as removed no longer counts for the ports
-of the name, unless the name resolves to it again.
+reported as one host change. An outage before that scan is reported as closed
+ports, unless the baseline already has a port on the address. An address that
+is already down then has no state yet: EdgeWatch learns it when the address
+comes up, and reports outages from then on. An address that you accepted as
+removed no longer counts for the ports of the name, unless the name resolves to
+it again.
 
 When a security-impacting job setting changes,
 EdgeWatch shows the affected scope and asks for explicit rebaselining. Schedule

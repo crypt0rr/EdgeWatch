@@ -332,7 +332,9 @@ func retireClosedPortServiceChanges(state *model.JobState, snapshot model.Snapsh
 // show their port was discovered down. A host that is down shows no ports,
 // so a missing change for such a finding is not evidence that the port
 // returned to its baseline state. A finding whose port the scan observed as
-// positive was observed.
+// positive was observed. One case is left: another address shows the port
+// without a service, while the expected service was on a host that is down. Diff
+// leaves that difference out, so it is no return to the expected service either.
 //
 // A port of the baseline names the addresses that exposed it, and is not
 // observed when all of them are down, as Diff decides when it leaves out its
@@ -344,15 +346,19 @@ func downHostChangeKeys(state *model.JobState, current model.Snapshot, job confi
 	if len(downByProtocol) == 0 {
 		return hidden
 	}
-	positive := positivePortKeys(current)
+	positive, expected := positivePortKeys(current), effectiveHostStates(*state.Baseline)
+	before, shown := items(*state.Baseline), items(current)
 	mark := func(key string, change model.Change) {
 		if change.Kind != "port" && change.Kind != "service" {
 			return
 		}
 		if _, ok := positive[portChangeKey(change.Target, change.Protocol, change.Port)]; ok {
-			return
+			missing := before[key].Value != "" && shown[key].Value == ""
+			if change.Kind != "service" || !missing {
+				return
+			}
 		}
-		if portHiddenByDownHost(*state.Baseline, current, change.Target, change.Protocol, change.Port, downByProtocol) {
+		if portHiddenByDownHost(*state.Baseline, current, change.Target, change.Protocol, change.Port, downByProtocol, expected) {
 			hidden[key] = true
 		}
 	}
@@ -367,8 +373,8 @@ func downHostChangeKeys(state *model.JobState, current model.Snapshot, job confi
 
 // portHiddenByDownHost reports whether a port that the current scan does not
 // show as positive was on a host that the scan discovered down.
-func portHiddenByDownHost(baseline, current model.Snapshot, target, protocol string, port int, downByProtocol map[string]map[string]struct{}) bool {
-	if expected, down := baselinePortIsDown(baseline, current, target, protocol, port, downByProtocol); expected {
+func portHiddenByDownHost(baseline, current model.Snapshot, target, protocol string, port int, downByProtocol map[string]map[string]struct{}, hosts map[string]string) bool {
+	if expected, down := baselinePortIsDown(baseline, current, target, protocol, port, downByProtocol, hosts); expected {
 		return down
 	}
 	for _, address := range targetAddresses(current, target, protocol) {
@@ -384,15 +390,21 @@ func portHiddenByDownHost(baseline, current model.Snapshot, target, protocol str
 // state recovers only when the scan observes the host in its baseline
 // state. An address that is no longer in the scan's scope, for example one
 // that left a DNS name's answer, cannot be compared any more (gone); the DNS
-// change reports the transition. Any other finding is kept.
+// change reports the transition. Any other finding is kept. A finding is also
+// kept while the scan still sees its state and the baseline has none to compare
+// it with, because the port that told it was accepted as closed.
 func unobservedHostChangeKeys(state *model.JobState, current model.Snapshot) (kept, gone map[string]bool) {
 	kept, gone = map[string]bool{}, map[string]bool{}
-	states := effectiveHostStates(current)
+	expected, states := effectiveHostStates(*state.Baseline), effectiveHostStates(current)
 	mark := func(key string, change model.Change) {
 		if change.Kind != "host" {
 			return
 		}
-		if _, ok := states[strings.TrimSpace(change.Target)]; ok {
+		address := strings.TrimSpace(change.Target)
+		if observed, ok := states[address]; ok {
+			if _, known := expected[address]; !known && observed == change.New {
+				kept[key] = true
+			}
 			return
 		}
 		if hostInScope(current, change.Target) {

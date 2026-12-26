@@ -97,6 +97,15 @@ const (
 	tenantCyclesSQL   = `SELECT c.id FROM scan_cycles AS c JOIN jobs AS j ON j.id=c.job_id AND j.tenant_id=?1`
 )
 
+// tenantPurgeParents are the tenant's scans and scan cycles, with the
+// tenant's ID as ?1, for the steps of their child tables. The unary plus lets
+// SQLite read the cycles in the order of their index, across jobs, which it
+// does not do for a list of jobs.
+var tenantPurgeParents = map[string]purgeParents{
+	"scans":       {owner: `parent.tenant_id=?1`, position: `parent.finished_at,parent.id`, first: []any{"", ""}},
+	"scan_cycles": {owner: `+parent.job_id IN (` + tenantJobsSQL + `)`, position: `parent.job_id,parent.baseline_epoch,parent.status,parent.rowid`, first: []any{"", -1, "", 0}},
+}
+
 // tenantPurgeSteps erases a tenant's rows, children before their parents, so
 // no batch has to cascade to a large set of child rows. Every table that
 // tenancyTables classifies as direct or via has exactly one step, and a
@@ -306,7 +315,7 @@ func (ss *SystemStore) purgeTenant(ctx context.Context, id string, options tenan
 		}
 	}
 	for i := start; i < len(tenantPurgeSteps); i++ {
-		if err := purgeTenantStep(ctx, db, id, i, options, &result); err != nil {
+		if err := purgeTenantStep(ctx, ss.store, id, i, options, &result); err != nil {
 			return result, err
 		}
 	}
@@ -339,8 +348,6 @@ func (ss *SystemStore) purgeTenant(ctx context.Context, id string, options tenan
 	return result, err
 }
 
-// purgeTenantStep erases the tenant's rows of step i in batches, each with
-// its progress, and records the next step once the table holds none.
 // rewindTenantPurgeForOutbox resumes from the relocated outbox step when a
 // legacy checkpoint has already passed it but tenant delivery rows remain.
 // Older purges erased change-window parents before outbox, so an interrupted
@@ -403,35 +410,41 @@ func rewindTenantPurgeForOutbox(ctx context.Context, db *sql.DB, tenantID, phase
 	return outboxPhase, nil
 }
 
-func purgeTenantStep(ctx context.Context, db *sql.DB, id string, i int, options tenantPurgeOptions, result *TenantPurgeResult) error {
+// purgeTenantStep erases the tenant's rows of step i in batches, each with
+// its progress, and records the next step once the table holds none.
+func purgeTenantStep(ctx context.Context, s *Store, id string, i int, options tenantPurgeOptions, result *TenantPurgeResult) error {
 	step := tenantPurgeSteps[i]
 	next := tenantPurgePhaseVerify
 	if i+1 < len(tenantPurgeSteps) {
 		next = tenantPurgeSteps[i+1].table
 	}
+	rows := newPurgeRows(s.reader(), step.table, step.rowids, tenantPurgeParents, options.batchSize, id)
 	for sizer := newBatchSizer(step.table, options.batchSize); ; {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		var erased int64
-		var held time.Duration
-		size := sizer.size
-		err := options.pacer.turn(ctx, func() (_ time.Duration, err error) {
-			erased, held, err = purgeTenantBatch(ctx, db, id, step, next, size, options, result)
-			return held, err
-		})
-		if err != nil || erased < int64(size) {
+		if err := rows.prepare(ctx); err != nil {
 			return err
 		}
-		sizer.committed(held)
+		var erased int64
+		var held time.Duration
+		err := options.pacer.turn(ctx, func() (_ time.Duration, err error) {
+			erased, held, err = purgeTenantBatch(ctx, s.DB, id, rows, next, sizer.size, options, result)
+			return held, err
+		})
+		if err != nil || result.Phase == next {
+			return err
+		}
+		sizer.committed(erased, held)
 	}
 }
 
 // purgeTenantBatch erases up to size of the tenant's rows of a step in one
-// transaction, with the progress in the tenant's row and in result. It
-// returns how many rows it erased, fewer than size when none are left, and
+// transaction, with the progress in the tenant's row and in result, whose
+// phase is next once none are left. It returns how many rows it erased, and
 // how long it held the write lock.
-func purgeTenantBatch(ctx context.Context, db *sql.DB, id string, step tenantPurgeStep, next string, size int, options tenantPurgeOptions, result *TenantPurgeResult) (erased int64, held time.Duration, err error) {
+func purgeTenantBatch(ctx context.Context, db *sql.DB, id string, rows *purgeRows, next string, size int, options tenantPurgeOptions, result *TenantPurgeResult) (erased int64, held time.Duration, err error) {
+	phase := rows.table
 	err = withSecureDelete(ctx, db, func(conn *sql.Conn) error {
 		// The transaction is not bound to ctx: a cancelled context would
 		// roll it back from another goroutine while the connection's
@@ -443,13 +456,11 @@ func purgeTenantBatch(ctx context.Context, db *sql.DB, id string, step tenantPur
 		}
 		defer func() { _ = tx.Rollback() }()
 		started := time.Now()
-		if step.rowids != "" {
-			if erased, err = execCount(ctx, tx, `DELETE FROM `+step.table+` WHERE rowid IN (`+step.rowids+` LIMIT ?2)`, id, size); err != nil {
-				return err
-			}
+		var done bool
+		if erased, done, err = rows.deleteBatch(ctx, tx, size); err != nil {
+			return err
 		}
-		phase := step.table
-		if erased < int64(size) {
+		if done {
 			phase = next
 		}
 		updated, err := execCount(ctx, tx, `UPDATE tenants SET purge_phase=?,purge_rows=purge_rows+? WHERE id=? AND state=?`, phase, erased, id, TenantStateDeleting)
@@ -464,19 +475,16 @@ func purgeTenantBatch(ctx context.Context, db *sql.DB, id string, step tenantPur
 		}
 		held = time.Since(started)
 		if options.afterBatch != nil {
-			return options.afterBatch(ctx, conn, step.table)
+			return options.afterBatch(ctx, conn, rows.table)
 		}
 		return nil
 	})
 	if err != nil {
-		return erased, held, fmt.Errorf("%s: %w", step.table, err)
+		return erased, held, fmt.Errorf("%s: %w", rows.table, err)
 	}
 	result.Rows += erased
 	result.TotalRows += erased
-	result.Phase = step.table
-	if erased < int64(size) {
-		result.Phase = next
-	}
+	result.Phase = phase
 	return erased, held, nil
 }
 

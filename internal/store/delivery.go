@@ -220,9 +220,10 @@ const (
 // not active. A disabled tenant is paused: its alerts wait in the outbox,
 // with their retry and deferral budgets untouched, until the tenant is
 // enabled again. A platform delivery, such as an update alert, has no tenant
-// and is never held.
+// and is never held. A delivery of a job whose history is being purged is held
+// too; its payload is parsed only while there is such a job.
 const heldDeliverySQL = `(due.tenant_id IS NULL OR EXISTS (SELECT 1 FROM tenants WHERE tenants.id=due.tenant_id AND tenants.state='` + TenantStateActive + `'))
-AND NOT EXISTS (SELECT 1 FROM job_history_purges AS purge WHERE purge.tenant_id=due.tenant_id AND purge.job_id=CASE WHEN json_valid(CAST(due.payload_json AS TEXT)) THEN COALESCE(json_extract(CAST(due.payload_json AS TEXT),'$.job_id'),'') ELSE '' END)`
+AND (NOT EXISTS (SELECT 1 FROM job_history_purges) OR NOT EXISTS (SELECT 1 FROM job_history_purges AS purge WHERE purge.tenant_id=due.tenant_id AND purge.job_id=CASE WHEN json_valid(CAST(due.payload_json AS TEXT)) THEN COALESCE(json_extract(CAST(due.payload_json AS TEXT),'$.job_id'),'') ELSE '' END))`
 
 // changeWindowDeliverySQL keeps a pending change alert out of a claim while
 // its associated open window is active and through the bounded summary grace.
@@ -232,21 +233,84 @@ const changeWindowDeliverySQL = `(due.change_window_id='' OR NOT EXISTS (
  WHERE quiet.id=due.change_window_id AND quiet.closed_at='' AND quiet.start_at<=? AND quiet.end_at>?
 )) AND due.coalesced_at='' AND due.coalesce_after_attempt=0 AND due.attempt_started_at=''`
 
-// ClaimDueDeliveries atomically leases due outbox rows to one drain owner.
-// Expired claims can be recovered by a later process, while active claims are
-// invisible to concurrent drains until the owner records a result. The rows
-// of a tenant that is not active are held, as heldDeliverySQL describes.
-func (ss *SystemStore) ClaimDueDeliveries(ctx context.Context, limit int, owner string) ([]Delivery, error) {
-	return ss.claimDueDeliveries(ctx, limit, owner, nil)
+// dueDeliverySQL selects the outbox rows, aliased "due", that a delivery can
+// claim now. dueDeliveryArgs returns its parameters.
+const dueDeliverySQL = `sent_at IS NULL AND terminal_at='' AND attempts < ? AND next_at <= ? AND (claim_token='' OR claim_until='' OR claim_until <= ?) AND ` + heldDeliverySQL + ` AND ` + changeWindowDeliverySQL
+
+func dueDeliveryArgs(now time.Time) []any {
+	nowText := now.Format(time.RFC3339Nano)
+	return []any{deliveryMaxAttempts, nowText, nowText, sqliteTimestamp(now), sqliteTimestamp(now.Add(-ChangeWindowSummaryDestinationGrace))}
 }
 
-// ClaimDueDeliveriesExcluding leases due outbox rows while skipping the
-// supplied destination identities. The notifier uses this for destinations
-// whose credentials are currently unavailable so one locked backlog cannot
-// occupy every delivery slot needed by healthy destinations. The rows of a
-// tenant that is not active are held, as in ClaimDueDeliveries.
-func (ss *SystemStore) ClaimDueDeliveriesExcluding(ctx context.Context, limit int, owner string, excluded []string) ([]Delivery, error) {
-	return ss.claimDueDeliveries(ctx, limit, owner, excluded)
+// DueDelivery identifies a delivery that can be claimed, with its owner and
+// destination, from which the notifier chooses the next one.
+type DueDelivery struct {
+	ID int64
+	// TenantID is the tenant whose event the delivery carries, or "" for a
+	// platform delivery.
+	TenantID    string
+	Destination string
+}
+
+// oldestDueDeliveriesSQL returns the first query of OldestDueDeliveries: the
+// oldest due rows of each destination. It walks the unsent rows once, however
+// many destinations have some.
+func oldestDueDeliveriesSQL(excluded int) string {
+	query := `SELECT id,tenant,destination FROM (
+ SELECT due.id AS id,COALESCE(due.tenant_id,'') AS tenant,due.destination AS destination,
+  ROW_NUMBER() OVER (PARTITION BY due.tenant_id,due.destination ORDER BY due.id) AS place
+ FROM outbox AS due WHERE ` + dueDeliverySQL
+	if excluded > 0 {
+		query += ` AND due.destination NOT IN (?` + strings.Repeat(",?", excluded-1) + `)`
+	}
+	return query + `
+) WHERE place<=? ORDER BY id`
+}
+
+// OldestDueDeliveries lists the due deliveries of every destination, at most
+// perDestination of each and oldest first, without claiming them. It skips
+// the destinations in excluded. The notifier uses this for destinations whose
+// credentials are currently unavailable or that are paused. The rows of a
+// tenant that is not active are held, as heldDeliverySQL describes.
+func (ss *SystemStore) OldestDueDeliveries(ctx context.Context, perDestination int, excluded []string) ([]DueDelivery, error) {
+	args := dueDeliveryArgs(time.Now().UTC())
+	for _, destination := range excluded {
+		args = append(args, destination)
+	}
+	rows, err := ss.store.reader().QueryContext(ctx, oldestDueDeliveriesSQL(len(excluded)), append(args, perDestination)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var due []DueDelivery
+	for rows.Next() {
+		var delivery DueDelivery
+		if err := rows.Scan(&delivery.ID, &delivery.TenantID, &delivery.Destination); err != nil {
+			return nil, err
+		}
+		due = append(due, delivery)
+	}
+	return due, rows.Err()
+}
+
+// ClaimDelivery atomically leases one outbox row to owner, and reports false
+// when the row cannot be claimed (any more): a delivery that OldestDueDeliveries
+// listed can have been discarded, sent, or held since. A row whose payload is
+// invalid ends as a terminal failure and is not returned either.
+func (ss *SystemStore) ClaimDelivery(ctx context.Context, id int64, owner string) (Delivery, bool, error) {
+	claimed, err := ss.claimDueDeliveries(ctx, 1, owner, id)
+	if err != nil || len(claimed) == 0 {
+		return Delivery{}, false, err
+	}
+	return claimed[0], true, nil
+}
+
+// ClaimDueDeliveries atomically leases the oldest due outbox rows to one
+// owner. Expired claims can be recovered by a later process, while active
+// claims are invisible to other owners until the owner records a result. The
+// rows of a tenant that is not active are held, as heldDeliverySQL describes.
+func (ss *SystemStore) ClaimDueDeliveries(ctx context.Context, limit int, owner string) ([]Delivery, error) {
+	return ss.claimDueDeliveries(ctx, limit, owner, 0)
 }
 
 // AgeLockedDeliveries advances the separate deferral budget for outbox rows
@@ -409,7 +473,9 @@ func (ss *SystemStore) WakeLockedDeliveries(ctx context.Context, destinations []
 	return err
 }
 
-func (ss *SystemStore) claimDueDeliveries(ctx context.Context, limit int, owner string, excluded []string) ([]Delivery, error) {
+// claimDueDeliveries claims the due row with the given id, or the oldest due
+// rows when id is 0.
+func (ss *SystemStore) claimDueDeliveries(ctx context.Context, limit int, owner string, id int64) ([]Delivery, error) {
 	if limit < 1 {
 		return nil, nil
 	}
@@ -424,23 +490,10 @@ func (ss *SystemStore) claimDueDeliveries(ctx context.Context, limit int, owner 
 	// Sample after taking the writer so a concurrent window start/expiry and
 	// this claim have one deterministic SQLite transaction order.
 	now := time.Now().UTC()
-	nowText := now.Format(time.RFC3339Nano)
-	windowNowText := sqliteTimestamp(now)
-	windowGraceCutoffText := sqliteTimestamp(now.Add(-ChangeWindowSummaryDestinationGrace))
-	where := `id IN (SELECT id FROM outbox AS due WHERE sent_at IS NULL AND terminal_at='' AND attempts < ? AND next_at <= ? AND (claim_token='' OR claim_until='' OR claim_until <= ?) AND ` + heldDeliverySQL + ` AND ` + changeWindowDeliverySQL
-	whereArgs := []any{deliveryMaxAttempts, nowText, nowText, windowNowText, windowGraceCutoffText}
-	if len(excluded) > 0 {
-		placeholders := make([]string, 0, len(excluded))
-		for _, destination := range excluded {
-			if strings.TrimSpace(destination) == "" {
-				continue
-			}
-			placeholders = append(placeholders, "?")
-			whereArgs = append(whereArgs, destination)
-		}
-		if len(placeholders) > 0 {
-			where += " AND destination NOT IN (" + strings.Join(placeholders, ",") + ")"
-		}
+	where, whereArgs := `id IN (SELECT id FROM outbox AS due WHERE `+dueDeliverySQL, dueDeliveryArgs(now)
+	if id != 0 {
+		where += ` AND id=?`
+		whereArgs = append(whereArgs, id)
 	}
 	where += ` ORDER BY id LIMIT ?)`
 	whereArgs = append(whereArgs, limit)
@@ -754,13 +807,12 @@ func (ss *SystemStore) ReleaseDeliveryClaim(ctx context.Context, id int64, claim
 }
 
 // CheckDeliveryClaim reports whether a claimed delivery may still be sent,
-// just before a worker sends it. A pass claims a batch at once, and a
-// delivery can wait for a worker while the database changes. The error is
-// ErrDeliveryClaimLost when the claim is gone: the delivery was discarded by
-// a credential change or a deletion, ended, or claimed again. It is
-// ErrDeliveryHeld when the delivery's tenant is no longer active, as
-// heldDeliverySQL describes; the caller then releases the claim, and the
-// delivery waits until the tenant is enabled again.
+// just before a worker sends it, because the database can change after the
+// claim. The error is ErrDeliveryClaimLost when the claim is gone: the
+// delivery was discarded by a credential change or a deletion, ended, or
+// claimed again. It is ErrDeliveryHeld when the delivery's tenant is no
+// longer active, as heldDeliverySQL describes; the caller then releases the
+// claim, and the delivery waits until the tenant is enabled again.
 func (ss *SystemStore) CheckDeliveryClaim(ctx context.Context, id int64, claim string) error {
 	if claim == "" {
 		return ErrDeliveryClaimLost

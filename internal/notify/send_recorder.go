@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -14,11 +15,16 @@ import (
 // A failure stays recorded when a later request succeeds. A Telegram URL with
 // several chats sends one request for each chat, and the alert is not
 // delivered while one of them failed.
+//
+// It also remembers that the provider has accepted the alert, so that a send
+// that times out after that is not repeated.
 type sendRecorder struct {
 	next http.RoundTripper
 
-	mu       sync.Mutex
-	failures []recordedFailure
+	mu            sync.Mutex
+	failures      []recordedFailure
+	statusDecides bool
+	accepted      bool
 }
 
 type recordedFailure struct {
@@ -28,15 +34,12 @@ type recordedFailure struct {
 }
 
 // recordSend puts a recorder in front of the transport of the default HTTP
-// client, which every provider with an unreported failure uses. Call it after
+// client, which every provider with an unreported failure uses, and limits
+// the answers that the client reads with limitAnswers. Call it after
 // the destination guards, which need the plain transport. Restoring the
 // guards also removes the recorder.
 func recordSend() *sendRecorder {
-	next := http.DefaultClient.Transport
-	if next == nil {
-		next = http.DefaultTransport
-	}
-	recorder := &sendRecorder{next: next}
+	recorder := &sendRecorder{next: limitAnswers(http.DefaultClient.Transport)}
 	http.DefaultClient.Transport = recorder
 	if check := http.DefaultClient.CheckRedirect; check != nil {
 		http.DefaultClient.CheckRedirect = recorder.redirectCheck(check)
@@ -57,6 +60,8 @@ func (r *sendRecorder) RoundTrip(request *http.Request) (*http.Response, error) 
 		r.record(nil, err)
 	case response.StatusCode < 200 || response.StatusCode > 299:
 		r.record(response, fmt.Errorf("the provider answered with HTTP status %d", response.StatusCode))
+	default:
+		r.answered()
 	}
 	return response, err
 }
@@ -72,6 +77,28 @@ func (r *sendRecorder) redirectCheck(check func(*http.Request, []*http.Request) 
 		}
 		return err
 	}
+}
+
+// accept records that the provider has accepted the alert.
+func (r *sendRecorder) accept() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.accepted = true
+}
+
+// acceptOnStatus makes a 2xx status accept the alert. It is for a provider
+// that sends one request and uses nothing else of the answer.
+func (r *sendRecorder) acceptOnStatus() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.statusDecides = true
+}
+
+// answered records a 2xx status.
+func (r *sendRecorder) answered() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.accepted = r.accepted || r.statusDecides
 }
 
 func (r *sendRecorder) record(response *http.Response, err error) {
@@ -92,13 +119,17 @@ func (r *sendRecorder) forget(response *http.Response) {
 }
 
 // result returns the outcome of a send: the provider's own error, or the
-// first request that failed when the provider reported none.
+// first request that failed when the provider reported none. A provider that
+// did not finish in time after it accepted the alert has delivered it.
 func (r *sendRecorder) result(err error) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if errors.Is(err, errProviderTimeout) && r.accepted {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	if len(r.failures) > 0 {
 		return r.failures[0].err
 	}

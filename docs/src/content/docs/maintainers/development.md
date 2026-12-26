@@ -324,7 +324,7 @@ The notification child applies the unit destination policy at the provider's
 actual connection path. HTTP uses a guarded dial to the checked numeric IP,
 while leaving the request URL hostname intact for the HTTP `Host` header and
 TLS SNI; every redirect is checked before it is followed. SMTP uses
-`net.Dial`/`tls.Dial`, so the child installs a Go resolver with
+`net.Dial`, so the child installs a Go resolver with
 `PreferGo` and `StrictErrors` and filters every A and AAAA answer the standard
 library may return. Literal hosts and hosts-file results are checked in the
 child preflight. The resolver packet filter does not observe hosts-file reads;
@@ -345,6 +345,27 @@ and fails when one of them hides a refused connection or an error status. The
 recorder does not read answers, so a Telegram answer with status 200 that is
 not a success, such as a page from a proxy on the way, still counts as a
 delivery.
+
+`limitAnswers` in `internal/notify/answers.go` limits what the child reads of an
+answer: the body to `maxProviderAnswer`, and the header to
+`maxProviderAnswerHeader`. It is behind the recorder on the default client, and
+`limitProviderClient` adds it to a client that a provider creates for itself.
+The provider sees a complete answer that ends at the limit. When a provider
+timeout ends a send, the recorder still reports a delivery if the provider had
+accepted the alert: `sendToService` tells it that a generic webhook accepts an
+alert with its status. `TestEveryHTTPProviderReadsALimitedAnswer` sends through
+every HTTP provider to a server that does not stop answering.
+
+Shoutrrr's SMTP service offers no way to limit what it reads. `sendMail` in
+`internal/notify/mail.go` therefore has its own session, with the settings that
+Shoutrrr reads from the URL, on a connection that has the limit.
+`TestMailMatchesShoutrrrService` compares what both send.
+
+`Notifier.deliverDue` claims one delivery for each free worker, and
+`deliveryTurns` in `internal/notify/turns.go` chooses it from the oldest due
+deliveries of every destination, which a pass reads about once per second.
+Claim a delivery only when a worker can send it, so that an alert that is
+queued during a pass can take the next turn.
 
 Shoutrrr refuses a message above 4,096 bytes for Telegram and above 10,000
 bytes for Zulip before it sends anything, and Discord refuses a message above
@@ -381,9 +402,10 @@ original `http.DefaultClient` pointer during package initialization, so the
 child guards the captured client's existing transport rather than replacing
 that pointer. Gotify is the only pinned provider with a private `http.Client`;
 the child clones and guards its transport after the provider is initialized,
-preserving its TLS settings and originally direct proxy behavior. Shoutrrr's default environment proxy is
-refused when it selects a proxy, and uninspectable custom proxy functions are
-refused; direct transports and environment `NO_PROXY` paths remain direct.
+preserving its TLS settings and originally direct proxy behavior, and then
+limits its answers. Shoutrrr's default environment proxy is refused when it
+selects a proxy, and uninspectable custom proxy functions are refused; direct
+transports and environment `NO_PROXY` paths remain direct.
 
 `TestDestinationProviderInventoryMatchesPinnedShoutrrr` compares this host
 classification with `ServiceRouter.ListServices()`. The table-driven
@@ -394,9 +416,10 @@ asserts that no controlled listener accepts a connection. The networkless
 logger provider has an explicit no-connection case. For every Shoutrrr
 dependency update, also inspect the pinned source for new or changed HTTP
 clients, transports, redirect handling, SMTP/raw dial paths, and provider
-target construction. Update the inventory and add a controlled listener or
-fake-resolver regression for any new path; preserve TLS SNI, provider URL
-options, proxy behavior, secret redaction, and notification sandboxing.
+target construction, and compare its SMTP service with `sendMail`. Update the
+inventory and add a controlled listener or fake-resolver regression for any new
+path; preserve TLS SNI, provider URL options, proxy behavior, secret redaction,
+and notification sandboxing.
 
 ## Validate changes
 

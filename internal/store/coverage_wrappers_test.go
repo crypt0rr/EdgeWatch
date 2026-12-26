@@ -174,11 +174,11 @@ func TestDeliveryExclusionAndReleaseNotModified(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	due, err := s.System().ClaimDueDeliveriesExcluding(ctx, 10, "owner", []string{"skip", ""})
+	due, err := s.System().OldestDueDeliveries(ctx, 10, []string{"skip", ""})
 	if err != nil || len(due) != 1 || due[0].Destination != "healthy" {
-		t.Fatalf("excluded delivery claim = %#v, %v", due, err)
+		t.Fatalf("due deliveries without the excluded destination = %#v, %v", due, err)
 	}
-	if due, err := s.System().ClaimDueDeliveriesExcluding(ctx, 0, "owner", nil); err != nil || len(due) != 0 {
+	if due, err := s.System().ClaimDueDeliveries(ctx, 0, "owner"); err != nil || len(due) != 0 {
 		t.Fatalf("zero-limit claim = %#v, %v", due, err)
 	}
 	if _, err := s.Platform().RecordReleaseCheck(ctx, "v1.0.0", "v1.1.0", "https://github.com/crypt0rr/EdgeWatch/releases/tag/v1.1.0", "1.1", "2026-09-11T12:00:00Z", "etag", false, nil); err != nil {

@@ -47,3 +47,24 @@ func (ss *SystemStore) EnsureDeploymentNotificationIDs(ctx context.Context, lega
 	}
 	return result, nil
 }
+
+// DeploymentNotificationIDs returns the opaque ID of every deployment
+// destination that has one, by the legacy hash of its URL. It includes
+// destinations that config.yaml no longer lists, because saved selections can
+// still name them.
+func (ss *SystemStore) DeploymentNotificationIDs(ctx context.Context) (map[string]string, error) {
+	rows, err := ss.store.reader().QueryContext(ctx, `SELECT legacy_hash,opaque_id FROM deployment_notification_ids`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := map[string]string{}
+	for rows.Next() {
+		var hash, opaque string
+		if err := rows.Scan(&hash, &opaque); err != nil {
+			return nil, err
+		}
+		ids[hash] = opaque
+	}
+	return ids, rows.Err()
+}

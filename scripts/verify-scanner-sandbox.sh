@@ -1917,14 +1917,14 @@ landlocked_notifier() {
 }
 
 # deliver_notification NAME sends a test notification to the webhook and
-# prints the identity of the notification process while it waits for the
-# webhook's answer.
+# prints the identity and the oom_score_adj of the notification process while
+# it waits for the webhook's answer, and its hardening.
 deliver_notification() {
   local name=$1 sent identity=
   python3 "$workdir/driver.py" notify "$base" "$state" "$name" "generic://127.0.0.1:$webhook_port/hook?disabletls=yes&template=json" >"$workdir/notify-$name.json" &
   sent=$!
   for attempt in $(seq 1 40); do
-    identity=$(docker exec "$container" /bin/sh -c 'for process in /proc/[0-9]*; do if [ "$(tr "\0" " " <"$process/cmdline" 2>/dev/null)" = "/usr/local/bin/edgewatch notify-send " ]; then awk "/^Uid:/{uid=\$2} /^Gid:/{gid=\$2} /^Groups:/{groups=\$2} /^CapEff:/{cap=\$2} END{print uid, gid, (groups == \"\" ? \"-\" : groups), cap}" "$process/status"; echo "${process#/proc/}"; break; fi; done' 2>/dev/null || true)
+    identity=$(docker exec "$container" /bin/sh -c 'for process in /proc/[0-9]*; do if [ "$(tr "\0" " " <"$process/cmdline" 2>/dev/null)" = "/usr/local/bin/edgewatch notify-send " ]; then awk "/^Uid:/{uid=\$2} /^Gid:/{gid=\$2} /^Groups:/{groups=\$2} /^CapEff:/{cap=\$2} END{print uid, gid, (groups == \"\" ? \"-\" : groups), cap}" "$process/status" | tr "\n" " "; echo "oom:$(cat "$process/oom_score_adj")"; echo "${process#/proc/}"; break; fi; done' 2>/dev/null || true)
     if [ -n "$identity" ]; then
       identity="$(printf '%s\n' "$identity" | head -1) | $(process_hardening "$(printf '%s\n' "$identity" | tail -1)")"
       break
@@ -2003,10 +2003,11 @@ for escape in "cat /var/lib/edgewatch/edgewatch.db" "cat /etc/edgewatch/config.y
 done
 
 # A test notification reaches the webhook from a notification process that
-# runs as UID 65531 with no capabilities.
+# runs as UID 65531 with no capabilities, and that the out-of-memory killer
+# stops before the daemon.
 expect_notification_health "enforced 65531 landlock:enforced seccomp:enforced"
 notifier=$(deliver_notification base)
-[ "${notifier%% | *}" = "65531 65531 - 0000000000000000" ] || fail "the notification process identity is '${notifier%% | *}', want '65531 65531 - 0000000000000000'"
+[ "${notifier%% | *}" = "65531 65531 - 0000000000000000 oom:1000" ] || fail "the notification process identity is '${notifier%% | *}', want '65531 65531 - 0000000000000000 oom:1000'"
 expect_filtered notification "${notifier##* | }"
 
 # A certificate authority the notification identity cannot read keeps the

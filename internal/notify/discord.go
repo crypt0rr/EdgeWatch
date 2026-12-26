@@ -5,6 +5,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/containrrr/shoutrrr/pkg/services/discord"
+	"github.com/containrrr/shoutrrr/pkg/services/generic"
+	"github.com/containrrr/shoutrrr/pkg/services/smtp"
 	"github.com/containrrr/shoutrrr/pkg/types"
 )
 
@@ -22,11 +24,16 @@ const (
 // Discord receives the embeds that discordEmbeds makes. Shoutrrr's own
 // splitting loses lines: by default it sends each line as an embed, and after
 // ten lines or about 4,000 characters it overwrites lines that it has not sent
-// yet.
-func sendToService(service types.Service, message string) error {
+// yet. An SMTP destination uses sendMail.
+func sendToService(service types.Service, rawURL, message string, recorder *sendRecorder) error {
 	params := &types.Params{"title": notificationTitle}
-	if webhook, ok := service.(*discord.Service); ok {
-		return webhook.SendItems(discordEmbeds(message), params)
+	switch service := service.(type) {
+	case *discord.Service:
+		return service.SendItems(discordEmbeds(message), params)
+	case *smtp.Service:
+		return sendMail(rawURL, message, recorder.accept)
+	case *generic.Service:
+		recorder.acceptOnStatus()
 	}
 	return service.Send(message, params)
 }

@@ -236,13 +236,16 @@ func execLandlocked(args []string) error {
 	for index := range inherited {
 		inherited[index] = 3 + index
 	}
-	if profile == Scanner {
+	switch profile {
+	case Scanner:
 		limitScannerResources()
 		if request.fileSizeLimit > 0 {
 			if err := setFileSizeLimit(request.fileSizeLimit); err != nil {
 				return fmt.Errorf("%s: set scanner file-size limit: %w", ExecCommand, err)
 			}
 		}
+	case Notifier:
+		setOOMScoreAdj(NotifierOOMScoreAdj)
 	}
 	if err := restrictSelf(profilePaths(profile, os.Getenv), inherited); err != nil {
 		return fmt.Errorf("%s: %w", ExecCommand, err)

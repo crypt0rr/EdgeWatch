@@ -289,16 +289,18 @@ func (s *Server) tenantNotifier(ts *store.TenantStore) *notify.TenantNotifier {
 // example after a deployment URL changed, are also listed in
 // missing_notification_destinations so the console can show them and let an
 // operator remove them. The job already exposes these selectors to the same
-// readers; no URL is added. When the destinations cannot be read, the saved
-// selection is shown as it is.
+// readers; no URL and no digest of one is added. When the destinations cannot
+// be read, the saved selection is shown without its digests.
 func (s *Server) addNotificationRouting(ctx context.Context, notifier *notify.TenantNotifier, value map[string]any) map[string]any {
 	payload, ok := value["job"].(jobPayload)
-	if !ok || payload.NotificationDestinations == nil || notifier == nil {
+	if !ok || payload.NotificationDestinations == nil {
 		return value
 	}
-	selection, missing, err := notifier.CanonicalSelection(ctx, *payload.NotificationDestinations)
-	if err != nil {
-		return value
+	selection, missing := notify.RedactSelection(*payload.NotificationDestinations), []string(nil)
+	if notifier != nil {
+		if canonical, unknown, err := notifier.CanonicalSelection(ctx, *payload.NotificationDestinations); err == nil {
+			selection, missing = canonical, unknown
+		}
 	}
 	payload.NotificationDestinations = &selection
 	value["job"] = payload

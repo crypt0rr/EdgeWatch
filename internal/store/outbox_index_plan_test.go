@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTenantOutboxQueriesAvoidAllRowsPurgeIndex(t *testing.T) {
@@ -111,6 +112,14 @@ func TestTenantOutboxQueriesAvoidAllRowsPurgeIndex(t *testing.T) {
 		[]any{deliveryMaxAttempts, DefaultTenantID}, []string{"outbox_sent_at", "outbox_terminal_due"}, "outbox_tenant_purge")
 	requireOutboxPlanAny(t, s.DB, "tenant telemetry failed", tenantOutboxFailedCountQuery,
 		[]any{deliveryMaxAttempts, DefaultTenantID}, []string{"outbox_sent_at", "outbox_terminal_due"}, "outbox_tenant_purge")
+
+	// The due deliveries are listed from the unsent rows, and a delivery is
+	// claimed by its row, so sent history and a long queue do not slow a claim.
+	now := time.Now().UTC()
+	requireOutboxPlanAny(t, s.DB, "due delivery list", oldestDueDeliveriesSQL(1), append(dueDeliveryArgs(now), "paused", 16),
+		[]string{"outbox_sent_at", "outbox_terminal_due", "outbox_due", "outbox_claim"}, "outbox_tenant_purge")
+	requireOutboxPlan(t, s.DB, "delivery claim", `SELECT id FROM outbox AS due WHERE `+dueDeliverySQL+` AND id=?`, append(dueDeliveryArgs(now), 1),
+		"SEARCH due USING INTEGER PRIMARY KEY", "outbox_")
 }
 
 func seedRetainedOutboxHistory(t *testing.T, db *sql.DB) {

@@ -17,14 +17,14 @@ const (
 	rotationNewURL = "generic://localhost/new-recipient?disabletls=yes&template=json"
 )
 
-// passWithWaitingClaims runs one delivery pass while the provider holds
-// every send to a URL that contains marker. The pass claims its whole batch
-// at once, so once every worker holds such a send, the rest of the batch is
-// claimed and waiting for a worker. change runs at that moment; the held
-// sends then finish, and the URLs of every send of the pass are returned.
-func passWithWaitingClaims(t *testing.T, notifier *Notifier, marker string, change func()) []string {
+// passWithWaitingDeliveries runs one delivery pass while the provider holds
+// every send to a URL that contains marker. Once every worker holds such a
+// send, the other deliveries wait for a worker. change runs at that moment;
+// the held sends then finish, and the URLs of every send of the pass are
+// returned.
+func passWithWaitingDeliveries(t *testing.T, notifier *Notifier, marker string, change func()) []string {
 	t.Helper()
-	started, release := make(chan struct{}, notificationBatchSize), make(chan struct{})
+	started, release := make(chan struct{}, notificationPassLimit), make(chan struct{})
 	var mu sync.Mutex
 	var sent []string
 	previous := notificationProviderSend
@@ -143,7 +143,7 @@ func TestClaimedDeliveryIsNeverSentToTheReplacementURL(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			sent := passWithWaitingClaims(t, notifier, "old-recipient", replace)
+			sent := passWithWaitingDeliveries(t, notifier, "old-recipient", replace)
 			for _, raw := range sent {
 				if strings.Contains(raw, "new-recipient") {
 					t.Errorf("an alert queued before the URL replacement was sent to the new URL: %s", raw)
@@ -228,7 +228,7 @@ func TestClaimedDeliveryOfADisabledUnitIsHeld(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sent := passWithWaitingClaims(t, notifier, "unit-b", func() {
+	sent := passWithWaitingDeliveries(t, notifier, "unit-b", func() {
 		if tenant, err = db.Platform().DisableTenant(ctx, otherTenantID, tenant.Revision, audit); err != nil {
 			t.Error(err)
 		}
@@ -361,10 +361,10 @@ func TestClaimedDeliveryOfAPausedDestinationIsHeldWithoutABudget(t *testing.T) {
 			// More pauses while the alert is claimed than the deferral limit
 			// allows deferrals.
 			for round := 1; round <= 9; round++ {
-				// The pass claims its batch while the destination is enabled,
-				// and the destination is paused before a worker reaches the
-				// delivery.
-				claimed, err := db.System().ClaimDueDeliveriesExcluding(ctx, notificationBatchSize, fmt.Sprintf("pass-%d", round), notifier.pausedDestinationKeys())
+				// The pass claims the delivery while the destination is
+				// enabled, and the destination is paused before a worker
+				// reaches the delivery.
+				claimed, err := db.System().ClaimDueDeliveries(ctx, 2, fmt.Sprintf("pass-%d", round))
 				if err != nil || len(claimed) != 1 {
 					t.Fatalf("round %d: claimed deliveries = %+v, %v", round, claimed, err)
 				}
@@ -434,7 +434,7 @@ func TestClaimedDeliveryOfALockedDestinationIsDeferred(t *testing.T) {
 		if err := notifier.Reload(ctx); err != nil {
 			t.Fatal(err)
 		}
-		claimed, err := db.System().ClaimDueDeliveriesExcluding(ctx, notificationBatchSize, fmt.Sprintf("pass-%d", round), notifier.pausedDestinationKeys())
+		claimed, err := db.System().ClaimDueDeliveries(ctx, 2, fmt.Sprintf("pass-%d", round))
 		if err != nil || len(claimed) != 1 {
 			t.Fatalf("round %d: claimed deliveries = %+v, %v", round, claimed, err)
 		}

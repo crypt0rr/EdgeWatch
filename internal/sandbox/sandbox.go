@@ -100,6 +100,12 @@ const (
 	NotifierGID = 65531
 )
 
+// NotifierOOMScoreAdj is the oom_score_adj of a notification process that is
+// restricted with Landlock. The value is that of a scanner: when memory runs
+// out, the kernel's out-of-memory killer stops one of those processes before
+// the daemon, and the one that uses the most memory first.
+const NotifierOOMScoreAdj = ScannerOOMScoreAdj
+
 // Profile names the kind of process a policy confines.
 type Profile string
 

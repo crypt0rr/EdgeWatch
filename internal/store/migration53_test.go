@@ -457,11 +457,11 @@ func TestSchema53WritersAttributeTheirTenant(t *testing.T) {
 			if _, err := s.DB.ExecContext(ctx, `UPDATE outbox SET next_at=? WHERE destination=?`, sqliteTimestamp(time.Now().Add(-time.Minute)), destination); err != nil {
 				t.Fatal(err)
 			}
-			due, err := s.System().ClaimDueDeliveriesExcluding(ctx, 1, "terminal-owner", excludeAllBut(t, s, destination))
-			if err != nil || len(due) != 1 || due[0].Destination != destination {
-				t.Fatalf("claim %s attempt %d = %#v, %v", destination, attempt, due, err)
+			due, ok, err := s.System().ClaimDelivery(ctx, outboxID(t, s, destination), "terminal-owner")
+			if err != nil || !ok || due.Destination != destination {
+				t.Fatalf("claim %s attempt %d = %#v, %t, %v", destination, attempt, due, ok, err)
 			}
-			if err := s.System().DeliveryResultClaim(ctx, due[0].ID, due[0].ClaimToken, errors.New("provider failed")); err != nil {
+			if err := s.System().DeliveryResultClaim(ctx, due.ID, due.ClaimToken, errors.New("provider failed")); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -485,11 +485,14 @@ func TestSchema53WritersAttributeTheirTenant(t *testing.T) {
 	}
 }
 
-// excludeAllBut returns every pending destination except keep, so a claim
-// takes only keep's delivery.
-func excludeAllBut(t *testing.T, s *Store, keep string) []string {
+// outboxID returns the ID of the only delivery to destination.
+func outboxID(t *testing.T, s *Store, destination string) int64 {
 	t.Helper()
-	return queryStrings(t, s.DB, `SELECT DISTINCT destination FROM outbox WHERE destination<>?`, keep)
+	var id int64
+	if err := s.DB.QueryRow(`SELECT id FROM outbox WHERE destination=?`, destination).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
 }
 
 // A quarantined delivery keeps the tenant of its outbox row.

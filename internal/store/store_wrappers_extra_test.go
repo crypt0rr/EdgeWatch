@@ -466,7 +466,7 @@ func TestLockedDeliveryAgingIsBoundedAndWakesOnRecovery(t *testing.T) {
 			}
 		}
 	}
-	if due, err := s.System().ClaimDueDeliveriesExcluding(ctx, 1, "after-locked-terminal", []string{other}); err != nil || len(due) != 0 {
+	if due, err := s.System().OldestDueDeliveries(ctx, 1, []string{other}); err != nil || len(due) != 0 {
 		t.Fatalf("terminal locked delivery was claimable: %#v, %v", due, err)
 	}
 	health, err := defaultTenant(s).ListDeliveryHealth(ctx)

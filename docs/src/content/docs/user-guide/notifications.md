@@ -319,6 +319,15 @@ for 30 minutes, at most eight times, without using an attempt. An alert that
 is delivered more than ten minutes after it was raised names the time it was
 raised.
 
+EdgeWatch sends at most four alerts at the same time. When more are due,
+business units and the platform take turns, and so do the destinations of each
+of them: the one with the fewest sends in progress goes first, then the one
+whose last turn is longest ago. Alerts to a slow destination and alerts to
+other destinations are therefore sent side by side. An alert that becomes due
+while others are being sent joins the next turn, usually within a second.
+Alerts to one destination start in the order in which they were queued.
+EdgeWatch remembers the turns until the daemon stops.
+
 A send fails when one of its requests fails: a connection that could not be
 made, or a final answer with an HTTP status outside 2xx. A Telegram
 destination with several chats sends one request for each chat, in order.
@@ -326,6 +335,16 @@ While Telegram refuses one of them, for example because the bot was removed
 from it, the chats before it can receive the alert again with every retry, and
 the chats after it may not receive it. To avoid this, use a separate
 destination for each chat.
+
+EdgeWatch reads at most 1 MiB of a provider's answer, after decompression, and
+256 KiB of its header. For a mail server, 1 MiB is the limit for everything
+that it sends during one delivery. A provider that keeps sending gets the same
+result as one that ends its answer at the limit: a generic webhook that
+answered with a 2xx status has received the alert, also when its answer does
+not end within 15 seconds, and it is not sent again. The send fails when the
+provider's answer has to be read in full, as for Matrix and Gotify. A mail
+server has received the alert when it accepted the message for the last
+recipient; what it answers after that does not count.
 
 Discord, Telegram, and Zulip refuse long messages. An alert with too many
 changes for them keeps its headline with the total, its job, and its scan,
@@ -459,6 +478,8 @@ creates a new destination at the next restart, and alerts still queued for the
 old URL are not delivered. Jobs do not follow that change: EdgeWatch logs a
 warning that names the jobs whose routing selects a destination that no longer
 exists, each affected job shows a notice in the console, and saving the job
-editor removes the missing selection. After the import, change a URL by
+editor removes the missing selection. The editor lists the missing destination
+by the ID that it had, or as `file:removed` when it was removed before
+EdgeWatch gave such destinations an ID. After the import, change a URL by
 replacing it on the **Notifications** page instead; a changed URL in
 `config.yaml` only adds another destination.

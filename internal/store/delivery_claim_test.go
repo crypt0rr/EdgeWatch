@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -79,6 +81,89 @@ func TestCheckDeliveryClaim(t *testing.T) {
 	platform := deliveries["claim-platform"]
 	if err := f.store.System().CheckDeliveryClaim(canceled, platform.ID, platform.ClaimToken); err == nil || errors.Is(err, ErrDeliveryClaimLost) || errors.Is(err, ErrDeliveryHeld) {
 		t.Errorf("check with a canceled context = %v, want the context error", err)
+	}
+}
+
+// The list of due deliveries holds the oldest of each destination, in the
+// order in which they were queued, and only those that a claim accepts. One
+// destination of two owners counts for each of them.
+func TestOldestDueDeliveriesListsWhatCanBeClaimed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openTestStore(t)
+	insertSecondTenant(t, s)
+	job := createWindowTestJob(t, defaultTenant(s), "due-deliveries", "UTC")
+	now := time.Now().UTC()
+	if _, err := s.DB.ExecContext(ctx, `INSERT INTO change_windows(id,job_id,start_at,end_at,timezone,reason,actor_label,created_at,status,end_reason,closed_at,review_state) VALUES ('open-window',?,?,?,'UTC','fixture','Operator',?,'active','','','none')`, job.ID, sqliteTimestamp(now.Add(-time.Hour)), sqliteTimestamp(now.Add(time.Hour)), sqliteTimestamp(now)); err != nil {
+		t.Fatal(err)
+	}
+	past, future := now.Add(-time.Hour).Format(time.RFC3339Nano), now.Add(time.Hour).Format(time.RFC3339Nano)
+	const secondOwner = "second owner"
+	var want []DueDelivery
+	for _, row := range []struct {
+		destination, set string
+		claimable        bool
+	}{
+		{"one", "", true},
+		{"two", "", true},
+		{"one", "", true},
+		{"one", "", false}, // the third of its destination
+		{"one", secondOwner, true},
+		{"expired-claim", "claim_token='old',claim_until='" + past + "'", true},
+		{"claimed", "claim_token='other',claim_until='" + future + "'", false},
+		{"later", "next_at='" + future + "'", false},
+		{"sent", "sent_at='" + past + "'", false},
+		{"failed", "terminal_at='" + past + "'", false},
+		{"no-attempts-left", "attempts=" + strconv.Itoa(deliveryMaxAttempts), false},
+		{"open-window", "change_window_id='open-window'", false},
+		{"skipped", "", false},
+	} {
+		owner, set := DefaultTenantID, row.set
+		if set == secondOwner {
+			owner, set = secondTenantID, ""
+		}
+		result, err := s.DB.ExecContext(ctx, `INSERT INTO outbox(destination,payload_json,next_at,tenant_id) SELECT ?,json_object('message',printf('%d',count(*))),?,? FROM outbox`, row.destination, past, owner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := result.LastInsertId()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if set != "" {
+			if _, err := s.DB.ExecContext(ctx, `UPDATE outbox SET `+set+` WHERE id=?`, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if row.claimable {
+			want = append(want, DueDelivery{ID: id, TenantID: owner, Destination: row.destination})
+		}
+	}
+	got, err := s.System().OldestDueDeliveries(ctx, 2, []string{"skipped"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("due deliveries = %+v, want %+v", got, want)
+	}
+	for _, delivery := range got {
+		if claimed, ok, err := s.System().ClaimDelivery(ctx, delivery.ID, "owner"); err != nil || !ok || claimed.ID != delivery.ID {
+			t.Fatalf("claim of the due delivery %+v = %+v, %t, %v", delivery, claimed, ok, err)
+		}
+	}
+	for _, destination := range []string{"claimed", "later", "sent", "failed", "no-attempts-left", "open-window"} {
+		if claimed, ok, err := s.System().ClaimDelivery(ctx, outboxID(t, s, destination), "owner"); err != nil || ok {
+			t.Fatalf("claim of the delivery %q = %+v, %t, %v; want none", destination, claimed, ok, err)
+		}
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.System().OldestDueDeliveries(ctx, 2, nil); err == nil {
+		t.Fatal("reading due deliveries of a closed database succeeded")
+	}
+	if _, _, err := s.System().ClaimDelivery(ctx, want[0].ID, "owner"); err == nil {
+		t.Fatal("claiming a delivery of a closed database succeeded")
 	}
 }
 

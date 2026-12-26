@@ -735,6 +735,28 @@ func TestSandboxExecRestrictsTheScannerProcess(t *testing.T) {
 	}
 }
 
+// sandbox-exec makes the out-of-memory killer prefer a notification process to
+// the daemon as well.
+func TestSandboxExecPrefersTheNotificationProcessWhenMemoryRunsOut(t *testing.T) {
+	t.Parallel()
+	abi := requireLandlock(t)
+	helper, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("/bin/cat", "/proc/self/oom_score_adj")
+	cmd.Env = []string{"PATH=/usr/bin:/bin"}
+	policy := &Policy{profile: Notifier}
+	policy.WithLandlock(helper, abi).Confine(cmd)
+	restricted, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %s", err, restricted)
+	}
+	if got := strings.TrimSpace(string(restricted)); got != strconv.Itoa(NotifierOOMScoreAdj) {
+		t.Fatalf("oom_score_adj of a restricted notification process = %q, want %d", got, NotifierOOMScoreAdj)
+	}
+}
+
 func TestSandboxExecCapsScannerFileSize(t *testing.T) {
 	helper, err := os.Executable()
 	if err != nil {

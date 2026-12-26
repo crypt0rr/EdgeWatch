@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -283,5 +284,62 @@ func TestScannerProfileWritesLimitNSEArgumentsToTheScript(t *testing.T) {
 	}
 	if _, err := tenant.UpdateScannerProfile(ctx, created.ID, stored.Revision, "Banner", "", own, "admin"); err != nil {
 		t.Fatalf("saving the profile with its own arguments = %v", err)
+	}
+}
+
+// A new or changed profile may not hold tuning values that Nmap refuses. A
+// revision stored before that check keeps loading, and its profile can still
+// be archived and restored, until an administrator saves a corrected profile.
+func TestScannerProfileWritesRefuseTuningThatNmapRefuses(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openTestStore(t)
+	defer s.Close()
+	tenant := defaultTenant(s)
+	tuned := func(timeout string) config.ScannerProfile {
+		return config.ScannerProfile{Engine: config.EngineNmap, NmapArgs: []string{config.PlaceholderAddress, config.PlaceholderPorts, config.PlaceholderStructuredOutput, "--host-timeout", timeout}}
+	}
+	if _, err := tenant.CreateScannerProfile(ctx, "Refused", "", tuned("10800"), "admin"); !errors.Is(err, ErrValidation) || !strings.Contains(err.Error(), "needs a unit") {
+		t.Fatalf("a new profile with a host timeout of 10800 = %v", err)
+	}
+	created, err := tenant.CreateScannerProfile(ctx, "Slow hosts", "", tuned("9999"), "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyRaw, err := json.Marshal(config.NormalizeScannerProfile(tuned("10800")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{`UPDATE scanner_profiles SET definition_json=? WHERE id=?`, `UPDATE scanner_profile_revisions SET definition_json=? WHERE profile_id=?`} {
+		if _, err := s.DB.ExecContext(ctx, statement, legacyRaw, created.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, err := tenant.ListScannerProfilesReport(ctx, true)
+	if err != nil || len(list.Invalid) != 0 {
+		t.Fatalf("stored profiles reported as invalid = %+v, %v", list.Invalid, err)
+	}
+	pinned, err := tenant.GetScannerProfileRevision(ctx, created.ID, created.Revision)
+	if err != nil || !slices.Contains(pinned.Definition.NmapArgs, "10800") {
+		t.Fatalf("the pinned revision = %#v, %v; want it still readable", pinned.Definition, err)
+	}
+	for _, archived := range []bool{true, false} {
+		current, err := tenant.GetScannerProfile(ctx, created.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := tenant.SetScannerProfileArchived(ctx, created.ID, archived, current.Revision, "admin"); err != nil {
+			t.Fatalf("archived=%t: %v", archived, err)
+		}
+	}
+	stored, err := tenant.GetScannerProfile(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tenant.UpdateScannerProfile(ctx, created.ID, stored.Revision, "Slow hosts", "renamed only", stored.Definition, "admin"); !errors.Is(err, ErrValidation) {
+		t.Fatalf("saving the profile again with a host timeout of 10800 = %v", err)
+	}
+	if _, err := tenant.UpdateScannerProfile(ctx, created.ID, stored.Revision, "Slow hosts", "", tuned("10800s"), "admin"); err != nil {
+		t.Fatalf("saving the corrected profile = %v", err)
 	}
 }

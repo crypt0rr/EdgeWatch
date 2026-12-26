@@ -523,12 +523,15 @@ upgrades from the previous schema; a new database starts from the frozen
 schema 54 baseline in `internal/store/schema_baseline.go`, which must not
 change, and then runs every later migration.
 
-## Unsaved monitor drafts
+## Unsaved drafts
 
-The guided setup and advanced editor share `src/hooks/useDraftNavigation.ts`.
+The guided setup, the job editor, **Incidents**, **Public status**, and
+**Scanner profiles** share `src/hooks/useDraftNavigation.ts`.
 It intercepts internal links, browser history changes, and page unloads while
-a draft is dirty or saving. Each page owns its draft, discard dialog, permitted
-creation paths, and destination state. Canceling browser Back or Forward keeps
+a draft is dirty or saving. A draft is dirty only when it differs from the saved
+values; `hasDraft` of `useServerDraft` also becomes true for an edit that was
+undone. Each page owns its draft, discard dialog, permitted
+paths, and destination state. Canceling browser Back or Forward keeps
 the restored history entry and draft; confirming repeats the original
 traversal. Entries without a React Router history index use a conservative
 URL-and-state fallback. Keep both page regressions and the shared hook tests

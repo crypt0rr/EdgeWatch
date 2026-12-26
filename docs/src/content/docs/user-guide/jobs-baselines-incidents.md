@@ -452,6 +452,9 @@ if a local time occurs twice, select which displayed UTC offset to use. These
 review fields record operator context only; they do not silence or alter
 existing alerts and reminders.
 
+Unsaved reviews are kept by incident while you change the filters or open
+another incident. EdgeWatch asks before you leave the page with one.
+
 The editor keeps the review revision from when you first change a field in a
 draft. If a refresh or another review update shows a newer revision, your
 edited fields stay in the form and the latest status, note, and follow-up time

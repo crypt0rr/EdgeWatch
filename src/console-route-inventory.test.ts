@@ -101,7 +101,7 @@ const knownGlobals: Record<string, readonly string[]> = {
   Math: ['ceil', 'floor', 'max', 'min', 'random', 'round'],
   NaN: [],
   Number: ['MAX_SAFE_INTEGER', 'NEGATIVE_INFINITY', 'NaN', 'isFinite', 'isInteger', 'isNaN', 'isSafeInteger'],
-  Object: ['entries', 'is', 'keys', 'values'],
+  Object: ['entries', 'fromEntries', 'is', 'keys', 'values'],
   Promise: ['all'],
   Set: [],
   String: [],

@@ -106,6 +106,8 @@ selected yet needs a retained successful scan before you can publish it.
 Each business unit publishes its own page; see
 [Business units](/administration/business-units/).
 
+EdgeWatch asks before you leave the page with changes that are not saved.
+
 A public-status save applies only to the configuration the editor loaded. If
 another administrator saved in the meantime, EdgeWatch rejects the stale save
 with a conflict and keeps your draft in the editor. Open **Review latest saved

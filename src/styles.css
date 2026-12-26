@@ -2461,6 +2461,10 @@ label small,
 .form-panel > fieldset { display: grid; gap: 10px; min-width: 0; margin: 0; padding: 12px 0 0; border: 0; border-top: 1px solid #1c3047; }
 .form-panel > fieldset > legend { padding: 0; color: #d4e5f6; font-size: 13px; font-weight: 600; }
 .form-panel > fieldset > .helper { margin-top: 8px; }
+.adjustable-field { display: grid; align-content: start; gap: 10px; min-width: 0; }
+/* The inputs stack in a narrow column, where 100000 would not fit in half of it. */
+.adjustable-range { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 10px; }
+.adjustable-range > .helper { grid-column: 1 / -1; margin: 0; }
 
 .host-empty-results { display: grid; justify-items: start; gap: 12px; }
 .host-empty-results > p { margin: 0; }

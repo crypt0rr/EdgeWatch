@@ -486,6 +486,20 @@ or a quote, with an `nse_args` field error; see
 [NSE scripts](/user-guide/scanning/#nse-scripts). Reading a profile, its
 revisions, or a job pinned to an existing revision is unchanged.
 
+From v0.48.0, the same requests also refuse Nmap tuning values that Nmap itself
+refuses, such as `--host-timeout 10800` without a unit or a `--min-rate` above
+the `--max-rate`, with an `nmap_args` or `enrichment_args` field error; see
+[Nmap tuning values](/user-guide/scanning/#nmap-tuning-values). Reading or
+previewing a profile, and a job pinned to an existing revision, are unchanged.
+
+From v0.48.0, a request that creates, previews, or updates a job may leave out
+fields of `tcp.naabu`, or send them as `null`, to use the values of the scanner
+profile revision that the job is pinned to. Before, an adjustable field that was
+left out got EdgeWatch's own default, such as a `rate` of 1000, also when the
+profile had another value. When the profile's value is outside the range that the
+profile sets for the field, the request is refused with an error for that field.
+Saved jobs keep their values until a client updates them.
+
 ## Session capabilities
 
 `POST /api/v1/auth/login` and `GET /api/v1/auth/session` include

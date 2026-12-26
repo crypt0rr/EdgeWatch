@@ -34,7 +34,8 @@ export function MonitorSetup() {
   const client = useQueryClient()
   const session = useQuery({ queryKey: ['session'], queryFn: getSession })
   const destinations = useQuery({ queryKey: ['notifications'], queryFn: listNotificationDestinations, staleTime: 30_000 })
-  const profiles = useQuery({ queryKey: ['scanner-profiles'], queryFn: () => listScannerProfiles(false), staleTime: 60_000 })
+  // The same query as the full editor, so that both modes share one list.
+  const profiles = useQuery({ queryKey: ['scanner-profiles', true], queryFn: () => listScannerProfiles(true), staleTime: 60_000 })
   const capabilities = useQuery({ queryKey: ['scanner-capabilities'], queryFn: scannerCapabilities, staleTime: 5 * 60_000, retry: false })
   const [step, setStep] = useState<SetupStep>('targets')
   const [fieldError, setFieldError] = useState('')
@@ -590,14 +591,10 @@ function defaultSelectedTCP(): Protocol {
   return { ports: '22,443', mode: 'connect', service_detection: false, engine: 'nmap' }
 }
 
+// The profile and every setting that belongs to it stay behind: the server
+// accepts those settings only together with their profile.
 function selectedTCPFromFull(protocol: Protocol): Protocol {
-  const selected = cloneProtocol(protocol)!
-  delete selected.profile_id
-  delete selected.profile_revision
-  delete selected.naabu
-  delete selected.naabu_args
-  delete selected.enrichment_args
-  return { ...selected, ports: '22,443', mode: protocol.mode ?? 'connect', service_detection: protocol.service_detection, engine: 'nmap' }
+  return { ...defaultSelectedTCP(), mode: protocol.mode ?? 'connect', service_detection: protocol.service_detection }
 }
 
 function protocolDetails(protocol: Protocol) {

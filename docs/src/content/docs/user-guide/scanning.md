@@ -224,10 +224,27 @@ silently change the profile revision of existing jobs. A resumable cycle uses
 the arguments with which it started; updated settings apply to a new cycle.
 
 A Naabu profile decides which discovery settings a job may tune and within
-which range. The job editor enables only those fields, shows each range, and
-keeps every field disabled until the profiles have loaded. The built-in Naabu
-profile fixes every discovery setting; an administrator can create a profile
-that allows tuning on the **Scanner profiles** page.
+which range. The profile revision that the job is pinned to decides this, also
+when the profile has a newer revision. The job editor enables only those
+fields, shows each range, and keeps every field disabled until that revision
+has loaded. A number that you leave blank takes the value of that revision, and
+the saved job shows it. To tune a field that only a newer revision allows,
+select **Apply latest profile** first. When you archive a profile, the jobs that
+use it keep it, and the job editor shows it as archived.
+
+The built-in Naabu profile fixes every discovery setting. An administrator can
+create a profile that allows tuning on the **Scanner profiles** page: tick a
+setting under **Operator-adjustable fields**, and enter the lowest and the
+highest value that a job may use. A setting that you tick starts with the
+widest range that EdgeWatch allows. For example, a minimum of `100` and a
+maximum of `2000` for `rate` let a job use any rate from 100 to 2000.
+
+Keep the profile's own value of a setting within its range. Otherwise EdgeWatch
+refuses to create or save a job with this profile until the job sets its own
+value in the full editor. The guided setup cannot set it.
+
+EdgeWatch asks before you leave the page, start a new profile, or open another
+profile with changes that are not saved.
 
 ## NSE scripts
 
@@ -243,6 +260,10 @@ arguments of its own:
 | `ssl-cert` | none |
 | `dns-recursion` | none |
 
+On the **Scanner profiles** page, enter one argument per line as `key=value`,
+for example `banner.timeout=5s`. The page names a line that has another form or
+that repeats a key, and sends nothing until you correct it.
+
 A script also reads the arguments of the NSE libraries and of other scripts,
 such as `newtargets`, which would let a script add scan targets that the
 target exclusions and probe budgets never see, so saving a profile refuses
@@ -252,6 +273,32 @@ profile revision saved before v0.36.0 with other arguments keeps
 working for the jobs that use it, and the daemon logs a warning naming those
 arguments each time such a job scans. Saving the profile again requires
 removing them; then update the jobs to the new revision.
+
+## Nmap tuning values
+
+A scanner profile can set Nmap's timing options, such as `--host-timeout` or
+`--max-rate`. Nmap itself refuses some values, and then a scan that uses the
+profile fails. EdgeWatch refuses them when you validate or save a profile:
+
+| Option | Refused | Use instead |
+| --- | --- | --- |
+| `--host-timeout` | a number of 10000 or more without a unit | `10800s` or `3h` |
+| `--initial-rtt-timeout`, `--min-rtt-timeout`, `--max-rtt-timeout` | a number of 50 or more without a unit | `500ms` or `50s` |
+| `--max-rtt-timeout` | less than 5 milliseconds | `5ms` or more |
+| Every option that takes a time | the units `us` and `ns` | `ms`, `s`, `m`, or `h` |
+| `--min-rate`, `--min-hostgroup`, `--min-parallelism` | a value above the matching `--max-` option | a value up to that maximum |
+
+A number without a unit means seconds.
+
+One combination depends on the job, so EdgeWatch does not check it when you save
+the profile. **Conservative (T2)** timing sets the maximum parallelism to 1. If a
+job with that timing uses a profile that sets `--min-parallelism` above 1, the
+profile must also set `--max-parallelism`, or every scan of the job fails.
+
+A profile revision that was saved with such a value before EdgeWatch refused it
+does not change. You can still open the profile, and the jobs that use the
+revision fail with the same Nmap error as before. To repair them, correct the
+value, save the profile, and select **Apply latest profile** in each job.
 
 ## Scanner output
 

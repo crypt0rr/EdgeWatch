@@ -727,6 +727,43 @@ describe('guided monitor creation', () => {
     expect(screen.getByTestId('creation-draft').textContent).not.toContain('smtp')
   })
 
+  it('leaves every setting of a managed profile behind when selected ports replace full discovery', async () => {
+    const managed = { ...profile, definition: {
+      ...profile.definition,
+      nmap_args: ['{address}', '{ports}', '{structured_output}', '--max-rate', '500'],
+      naabu_args: ['{targets_file}', '{ports}', '{structured_output}'],
+      enrichment_args: ['{address}', '{ports}', '{structured_output}'],
+      nse_profile: 'banner', nse_args: { 'banner.timeout': '5s' },
+    } }
+    const selectedPorts = { ports: '22,443', mode: 'connect', service_detection: false, engine: 'nmap' }
+    vi.mocked(listScannerProfiles).mockResolvedValue({ profiles: [managed] } as never)
+    renderJourney()
+    fireEvent.change(await screen.findByLabelText(/^Monitor name/), { target: { value: 'Selected ports' } })
+    fireEvent.change(screen.getByLabelText('Target 1'), { target: { value: '198.51.100.20' } })
+    fireEvent.click(screen.getByText(/Open full editor/))
+    await screen.findByText('Tuned discovery (r7)')
+    fireEvent.change(screen.getByLabelText('Scanner profile'), { target: { value: 'profile-advanced' } })
+    const managedTCP = creationDraft().tcp
+    expect(managedTCP).toMatchObject({ engine: 'naabu_nmap', profile_id: 'profile-advanced', profile_revision: 7, nmap_args: managed.definition.nmap_args, nse_profile: 'banner', nse_args: { 'banner.timeout': '5s' } })
+
+    fireEvent.click(screen.getByText(/Back to guided setup/))
+    fireEvent.click(await screen.findByText(/Continue to coverage/))
+    fireEvent.click(screen.getByLabelText(/Selected TCP ports/))
+    expect(creationDraft().tcp).toEqual(selectedPorts)
+    fireEvent.click(screen.getByLabelText(/Full TCP range/))
+    expect(creationDraft().tcp).toEqual(managedTCP)
+    fireEvent.click(screen.getByLabelText(/Selected TCP ports/))
+    fireEvent.click(screen.getByText(/Continue to schedule/))
+    fireEvent.click(screen.getByText('Use no alerts'))
+    fireEvent.click(screen.getByText(/Review monitor/))
+    // toEqual ignores keys that are undefined; the requests leave them out too.
+    const create = await screen.findByText('Create without starting')
+    expect(vi.mocked(previewJob).mock.calls.at(-1)![0].tcp).toEqual(selectedPorts)
+    fireEvent.click(create)
+    await screen.findByTestId('created-job', {}, { timeout: 10_000 })
+    expect(vi.mocked(createJob).mock.calls[0][0].tcp).toEqual(selectedPorts)
+  }, 20_000)
+
   it('creates and tests a destination in transient form state, then selects its ID', async () => {
     renderJourney()
     await goToSchedule()

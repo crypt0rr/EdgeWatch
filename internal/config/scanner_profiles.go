@@ -90,8 +90,9 @@ func NormalizeScannerProfile(profile ScannerProfile) ScannerProfile {
 // an administrator creates or changes. Its NSE arguments must also be
 // arguments of the selected script's own, with values that cannot add another
 // argument; see ValidateNSEArguments. Its Naabu arguments may hold only
-// placeholders; see NaabuVerbosityFlag. Existing revisions only need to pass
-// ValidateScannerProfile, so the jobs pinned to them keep scanning.
+// placeholders; see NaabuVerbosityFlag. Its Nmap tuning values must be values
+// that Nmap accepts; see validateNmapTuning. Existing revisions only need to
+// pass ValidateScannerProfile, so the jobs pinned to them keep scanning.
 func ValidateNewScannerProfile(profile ScannerProfile) error {
 	if err := ValidateScannerProfile(profile); err != nil {
 		return err
@@ -103,6 +104,12 @@ func ValidateNewScannerProfile(profile ScannerProfile) error {
 		if NaabuVerbosityFlag(value) {
 			return NewFieldValidationError("naabu_args", fmt.Errorf("naabu flag %q is not allowed: EdgeWatch runs Naabu with -silent, and Naabu refuses to combine it with verbose output", value))
 		}
+	}
+	if err := validateNmapTuning(profile.NmapArgs, "nmap"); err != nil {
+		return NewFieldValidationError("nmap_args", err)
+	}
+	if err := validateNmapTuning(profile.EnrichmentArgs, "nmap enrichment"); err != nil {
+		return NewFieldValidationError("enrichment_args", err)
 	}
 	return nil
 }
@@ -665,22 +672,104 @@ func validateScannerFlagOperand(label, flag, operand string) error {
 		}
 		return nil
 	}
-	durationBounds := map[string]struct {
-		min time.Duration
-		max time.Duration
-	}{
-		"--host-timeout":        {min: time.Second, max: 24 * time.Hour},
-		"--scan-delay":          {min: 0, max: time.Minute},
-		"--max-scan-delay":      {min: 0, max: time.Minute},
-		"--initial-rtt-timeout": {min: time.Millisecond, max: time.Minute},
-		"--min-rtt-timeout":     {min: time.Millisecond, max: time.Minute},
-		"--max-rtt-timeout":     {min: time.Millisecond, max: time.Minute},
-	}
-	if bounds, ok := durationBounds[flag]; ok {
+	if bounds, ok := nmapDurationBounds[flag]; ok {
 		value, err := parseNmapDuration(operand)
 		if err != nil || value < bounds.min || value > bounds.max {
 			return fmt.Errorf("%s flag %q operand must be a duration between %s and %s", label, flag, bounds.min, bounds.max)
 		}
+	}
+	return nil
+}
+
+// nmapDurationBounds holds the tuning flags that take a duration, with the
+// range that EdgeWatch allows.
+var nmapDurationBounds = map[string]struct {
+	min time.Duration
+	max time.Duration
+}{
+	"--host-timeout":        {min: time.Second, max: 24 * time.Hour},
+	"--scan-delay":          {min: 0, max: time.Minute},
+	"--max-scan-delay":      {min: 0, max: time.Minute},
+	"--initial-rtt-timeout": {min: time.Millisecond, max: time.Minute},
+	"--min-rtt-timeout":     {min: time.Millisecond, max: time.Minute},
+	"--max-rtt-timeout":     {min: time.Millisecond, max: time.Minute},
+}
+
+// validateNmapTuning refuses tuning values that validateScannerFlagOperand
+// accepts and Nmap itself does not, so that such a profile fails when it is
+// saved and not in every scan that uses it. args must already have passed
+// ValidateScannerProfile. The pairs are compared after each flag, as Nmap
+// does for the host group size. A minimum RTT timeout or a scan delay above
+// its maximum is left alone, because Nmap accepts it.
+func validateNmapTuning(args []string, label string) error {
+	limits := map[string]int{}
+	for index := 0; index < len(args); index++ {
+		flag, operand, joined := strings.Cut(args[index], "=")
+		flag = strings.TrimSpace(flag)
+		if !scannerFlagNeedsOperand(label, flag) {
+			continue
+		}
+		if !joined && index+1 < len(args) {
+			index++
+			operand = args[index]
+		}
+		operand = strings.TrimSpace(operand)
+		if err := validateNmapDurationForm(label, flag, operand); err != nil {
+			return err
+		}
+		if value, err := strconv.Atoi(operand); err == nil {
+			limits[flag] = value
+		}
+		for _, pair := range nmapRangeFlags {
+			minimum, hasMinimum := limits[pair.min]
+			maximum, hasMaximum := limits[pair.max]
+			if hasMinimum && hasMaximum && minimum > maximum {
+				return fmt.Errorf("%s flag %q (%d) must not be greater than %q (%d)", label, pair.min, minimum, pair.max, maximum)
+			}
+		}
+	}
+	return nil
+}
+
+// nmapRangeFlags are the pairs of flags whose minimum Nmap refuses above the
+// maximum.
+var nmapRangeFlags = []struct{ min, max string }{
+	{"--min-rate", "--max-rate"},
+	{"--min-hostgroup", "--max-hostgroup"},
+	{"--min-parallelism", "--max-parallelism"},
+}
+
+// nmapUnitlessLimits holds, per flag, the value from which Nmap refuses
+// seconds without a unit: it assumes that milliseconds were meant, its
+// default unit until 2010. The scan delays have such a limit too, but above
+// the minute that nmapDurationBounds allows.
+var nmapUnitlessLimits = map[string]time.Duration{
+	"--host-timeout":        10_000 * time.Second,
+	"--initial-rtt-timeout": 50 * time.Second,
+	"--min-rtt-timeout":     50 * time.Second,
+	"--max-rtt-timeout":     50 * time.Second,
+}
+
+// validateNmapDurationForm checks the unit of a duration operand, and that a
+// maximum RTT timeout is not below Nmap's own lowest value of 5 ms.
+func validateNmapDurationForm(label, flag, operand string) error {
+	if _, ok := nmapDurationBounds[flag]; !ok {
+		return nil
+	}
+	for _, unit := range []string{"ns", "us", "µs"} {
+		if strings.HasSuffix(operand, unit) {
+			return fmt.Errorf("%s flag %q operand %q has a unit that Nmap does not accept; use ms, s, m, or h", label, flag, operand)
+		}
+	}
+	value, err := parseNmapDuration(operand)
+	if err != nil {
+		return fmt.Errorf("%s flag %q: %w", label, flag, err)
+	}
+	if limit, ok := nmapUnitlessLimits[flag]; ok && value >= limit && numericScalar.MatchString(operand) {
+		return fmt.Errorf("%s flag %q operand %q needs a unit; use %ss for seconds or %sms for milliseconds", label, flag, operand, operand, operand)
+	}
+	if flag == "--max-rtt-timeout" && value < 5*time.Millisecond {
+		return fmt.Errorf("%s flag %q operand must be at least 5ms", label, flag)
 	}
 	return nil
 }

@@ -3,6 +3,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { Link, MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { APIError, getPublicDashboard, getPublicDashboardConfig, listHosts, listJobs, savePublicDashboardConfig } from '../api'
 import type { PublicDashboard, PublicDashboardConfig } from '../api'
@@ -100,7 +101,7 @@ describe('public dashboard pages', () => {
 
   async function renderPage(element: React.ReactNode) {
     await act(async () => {
-      root.render(<QueryClientProvider client={queryClient}>{element}</QueryClientProvider>)
+      root.render(<QueryClientProvider client={queryClient}><MemoryRouter initialEntries={['/public-dashboard']}>{element}</MemoryRouter></QueryClientProvider>)
     })
     // TanStack Query schedules its observer notification after the fetch
     // promise resolves; wait outside the initial render act for that update.
@@ -201,6 +202,39 @@ describe('public dashboard pages', () => {
     expect(savePublicDashboardConfig).toHaveBeenCalledWith(expect.objectContaining({ introduction: 'Line one Line two Line three' }))
     expect(vi.mocked(savePublicDashboardConfig).mock.calls[0][0].introduction).not.toMatch(/[\r\n]/)
     expect(container.textContent).toContain('Public view saved.')
+  })
+
+  it('asks before unsaved settings are lost, but not after the changes were undone', async () => {
+    vi.mocked(getPublicDashboardConfig).mockResolvedValue({ ...publicConfig, hosts: [{ job_id: 'job-1', address: '198.51.100.10' }, { job_id: 'job-4', address: '198.51.100.40' }] })
+    await renderPage(<><PublicDashboardAdmin /><Link to="/jobs">Leave</Link></>)
+    await vi.waitFor(() => expect(container.querySelector('input[id^="public-host-job-1-"]')).not.toBeNull(), { timeout: 1000 })
+    const leave = async () => { await act(async () => Array.from(container.querySelectorAll('a')).find(link => link.textContent === 'Leave')!.click()) }
+    const dialog = () => document.querySelector('[role="dialog"]')
+    const dialogButton = (label: string) => Array.from(dialog()!.querySelectorAll('button')).find(button => button.textContent === label)!
+    const title = container.querySelector('input:not([type="checkbox"])') as HTMLInputElement
+    const type = (value: string) => act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(title, value)
+      title.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+
+    type('Changed title')
+    await leave()
+    expect(dialog()?.textContent).toContain('Your changes to the public status page are not saved.')
+    await act(async () => dialogButton('Cancel').click())
+    expect(dialog()).toBeNull()
+    expect(title.value).toBe('Changed title')
+
+    // Undo the title, and select a host again after removing it: the order of
+    // the hosts is another one, but the settings are the saved ones.
+    type(publicConfig.title)
+    const host = container.querySelector('input[id^="public-host-job-1-"]') as HTMLInputElement
+    act(() => host.click())
+    await leave()
+    expect(dialog()).not.toBeNull()
+    await act(async () => dialogButton('Cancel').click())
+    act(() => host.click())
+    await leave()
+    expect(dialog()).toBeNull()
   })
 
   it('shows the field-specific reason when the API rejects the text', async () => {

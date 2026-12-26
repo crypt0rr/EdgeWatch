@@ -4,7 +4,7 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, Bell, Info, Plus, Save, Trash2, TriangleAlert } from 'lucide-react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
-import { APIError, BUILTIN_NAABU_PROFILE_ID, createJob, getJob, getSession, listNotificationDestinations, listScannerProfiles, scannerCapabilities, scheduleSuggestion, updateJob } from '../api'
+import { APIError, BUILTIN_NAABU_PROFILE_ID, createJob, getJob, getSession, listNotificationDestinations, listScannerProfileRevisions, listScannerProfiles, scannerCapabilities, scheduleSuggestion, updateJob } from '../api'
 import type { Job, Protocol } from '../types'
 import type { ScannerCapabilities, ScannerProfile } from '../api'
 import { cidrWarning, duplicateTarget, hostCeilingWarning, targetKind } from '../target'
@@ -37,7 +37,8 @@ export function JobEditor() {
   const existing = useQuery({ queryKey: ['job', id], queryFn: () => getJob(id!), enabled: edit })
   const session = useQuery({ queryKey: ['session'], queryFn: getSession })
   const notificationDestinations = useQuery({ queryKey: ['notifications'], queryFn: listNotificationDestinations, staleTime: 30_000 })
-  const scannerProfiles = useQuery({ queryKey: ['scanner-profiles'], queryFn: () => listScannerProfiles(false), staleTime: 60_000 })
+  // Archived profiles are included, because a job can still use one.
+  const scannerProfiles = useQuery({ queryKey: ['scanner-profiles', true], queryFn: () => listScannerProfiles(true), staleTime: 60_000 })
   const scannerCapabilityState = useQuery({ queryKey: ['scanner-capabilities'], queryFn: scannerCapabilities, staleTime: 5 * 60_000, retry: false })
   const [defaults] = useState(() => ({ ...initialDraft.fields }))
   const [targets, setTargets] = useState<string[]>(() => [...initialDraft.targets])
@@ -481,14 +482,26 @@ function ProtocolCard({ label, enabled, onToggle, protocol, setProtocol, profile
   const engine = protocol?.engine ?? 'nmap'
   const selectedProfile = profiles.find(profile => profile.id === protocol?.profile_id)
   const profileOptions = profiles.filter(profile => !profile.archived && profile.definition.engine === engine)
+  // A profile the select does not offer, but that this job uses: an archived
+  // one, or one whose current revision has another engine.
+  const retainedProfile = selectedProfile && !profileOptions.includes(selectedProfile) ? selectedProfile : undefined
+  // The list holds the current revision of each profile. The server applies
+  // the revision that the job pins, so load that one when it is another.
+  const pinnedRevision = protocol?.profile_revision ?? selectedProfile?.revision
+  const usesOtherRevision = engine === 'naabu_nmap' && !!selectedProfile && pinnedRevision !== selectedProfile.revision
+  const revisions = useQuery({ queryKey: ['scanner-profiles', 'revisions', selectedProfile?.id], queryFn: () => listScannerProfileRevisions(selectedProfile!.id), enabled: usesOtherRevision })
+  const definition = usesOtherRevision ? revisions.data?.revisions.find(item => item.revision === pinnedRevision)?.definition : selectedProfile?.definition
+  const tuningState = profilesState !== 'ready' || !usesOtherRevision || definition ? profilesState : revisions.isFetching ? 'loading' : 'error'
+  const tunedBy = usesOtherRevision ? `Revision r${pinnedRevision} of the scanner profile` : 'The selected scanner profile'
   const defaults = { scan_type: 'connect', rate: 1000, workers: 25, retries: 3, timeout_ms: 1000, warm_up_seconds: 2, verify: true, address_batch_size: 16 }
-  const naabu = { ...defaults, ...(selectedProfile?.definition.naabu ?? {}), ...(protocol?.naabu ?? {}) }
-  const adjustable = selectedProfile?.definition.operator_adjustable ?? []
-  // The server applies only the fields the selected profile marks adjustable
-  // and silently keeps the profile value for every other field. Until the
-  // profile is known, no field can be tuned, so nothing typed is discarded.
-  const canTune = (field: string) => profilesState === 'ready' && !!selectedProfile && adjustable.includes(field)
-  const bounds = (field: NaabuNumberField, fallback: { min: number; max: number }) => selectedProfile?.definition.operator_bounds?.[field] ?? fallback
+  const naabu = { ...defaults, ...(definition?.naabu ?? {}), ...(protocol?.naabu ?? {}) }
+  const adjustable = definition?.operator_adjustable ?? []
+  // The server applies only the fields the job's profile revision marks
+  // adjustable and silently keeps the profile value for every other field.
+  // Until that revision is known, no field can be tuned, so nothing typed is
+  // discarded.
+  const canTune = (field: string) => tuningState === 'ready' && adjustable.includes(field)
+  const bounds = (field: NaabuNumberField, fallback: { min: number; max: number }) => definition?.operator_bounds?.[field] ?? fallback
   const updateNaabu = (field: string, value: number | string | boolean | undefined) => setProtocol({ ...protocol!, naabu: { ...naabu, [field]: value } })
   const profileValues = (profile?: ScannerProfile, fallbackEngine = engine) => ({
     profile_id: profile?.id,
@@ -534,16 +547,16 @@ function ProtocolCard({ label, enabled, onToggle, protocol, setProtocol, profile
     {enabled && protocol && <div className="protocol-options">
       {label === 'TCP' && <>
         <label>TCP engine<select value={engine} onChange={(event) => setEngine(event.target.value)}><option value="nmap">Nmap only</option><option value="naabu_nmap">Naabu discovery → Nmap</option></select><small>Nmap confirms monitored state. Naabu mode always discovers TCP ports 1–65535.</small></label>
-        <label>Scanner profile<select value={protocol.profile_id ?? ''} onChange={(event) => setProfile(event.target.value)} disabled={profileOptions.length === 0}><option value="">{engine === 'naabu_nmap' ? 'Choose a managed profile' : 'Built-in Nmap defaults'}</option>{profileOptions.map(profile => <option key={profile.id} value={profile.id}>{profile.name} (r{profile.revision})</option>)}</select>{selectedProfile && <small>Revision r{protocol.profile_revision ?? selectedProfile.revision} is pinned to this job. {protocol.profile_update_available ? <><span> A newer revision (r{protocol.profile_latest_revision}) is available.</span> <button type="button" className="link-button" onClick={applyLatestProfile}>Apply latest profile</button></> : ''}</small>}</label>
+        <label>Scanner profile<select value={protocol.profile_id ?? ''} onChange={(event) => setProfile(event.target.value)} disabled={profileOptions.length === 0}><option value="">{engine === 'naabu_nmap' ? 'Choose a managed profile' : 'Built-in Nmap defaults'}</option>{profileOptions.map(profile => <option key={profile.id} value={profile.id}>{profile.name} (r{profile.revision})</option>)}{retainedProfile && <option value={retainedProfile.id}>{retainedProfile.name} (r{pinnedRevision}{retainedProfile.archived ? ', archived' : ''})</option>}</select>{selectedProfile && <small>Revision r{pinnedRevision} is pinned to this job. {selectedProfile.archived ? 'The profile is archived: only jobs that already use it can keep it.' : protocol.profile_update_available ? <><span> A newer revision (r{protocol.profile_latest_revision}) is available.</span> <button type="button" className="link-button" onClick={applyLatestProfile}>Apply latest profile</button></> : ''}</small>}</label>
         {engine === 'naabu_nmap' && <div className="notice"><Info size={15} /><span>Full-range discovery scope is fixed at TCP 1–65535. Connect mode works with the default Compose capabilities; SYN needs NET_ADMIN and NET_RAW.</span></div>}
       </>}
       <label>Ports<input disabled={engine === 'naabu_nmap'} value={engine === 'naabu_nmap' ? '1-65535' : protocol.ports} onChange={(event) => setProtocol({ ...protocol, ports: event.target.value })} placeholder="1-1024,8080" /><small>Ranges and comma-separated ports, 1–65535.</small></label>
       {label === 'TCP' && <label>Connection mode<select value={protocol.mode ?? 'syn'} onChange={(event) => setProtocol({ ...protocol, mode: event.target.value })}><option value="syn">SYN (requires NET_RAW)</option><option value="connect">TCP connect</option></select></label>}
       <label className="switch-row"><input type="checkbox" checked={protocol.service_detection} onChange={(event) => setProtocol({ ...protocol, service_detection: event.target.checked })} /><span><strong>Service detection</strong><small>Identify likely services on open ports.</small></span></label>
       {engine === 'naabu_nmap' && <>
-        {profilesState === 'loading' && <p className="helper" role="status">Loading scanner profiles… Discovery tuning is available once the profile is known.</p>}
-        {profilesState === 'error' && <div className="notice warning" role="alert"><TriangleAlert size={15} /><span>Scanner profiles could not be loaded, so discovery tuning is unavailable. The job still saves with the profile’s settings. <button type="button" className="link-button" onClick={onRetryProfiles}>Retry</button></span></div>}
-        {profilesState === 'ready' && <p className="helper">{adjustable.length ? 'The selected scanner profile allows the enabled fields to be tuned within the ranges shown. Leave a number blank to use the profile’s default.' : 'The selected scanner profile fixes every discovery setting.'}</p>}
+        {tuningState === 'loading' && <p className="helper" role="status">Loading scanner profiles… Discovery tuning is available once the profile is known.</p>}
+        {tuningState === 'error' && <div className="notice warning" role="alert"><TriangleAlert size={15} /><span>{profilesState === 'error' ? 'Scanner profiles' : tunedBy} could not be loaded, so discovery tuning is unavailable. The job still saves with the profile’s settings. <button type="button" className="link-button" onClick={profilesState === 'error' ? onRetryProfiles : () => void revisions.refetch()}>Retry</button></span></div>}
+        {tuningState === 'ready' && <p className="helper">{tunedBy} {adjustable.length ? 'allows the enabled fields to be tuned within the ranges shown. Leave a number blank to use the profile’s default.' : 'fixes every discovery setting.'}</p>}
         <div className="two-fields">
           <label>Discovery type<select value={naabu.scan_type} disabled={!canTune('scan_type')} onChange={(event) => updateNaabu('scan_type', event.target.value)}><option value="connect">Connect</option><option value="syn">SYN</option></select>{fieldErrors.scan_type && <small className="field-error">{fieldErrors.scan_type}</small>}</label>
           {naabuNumberFields.map(({ field, label: fieldLabel, min: fallbackMin, max: fallbackMax }) => {

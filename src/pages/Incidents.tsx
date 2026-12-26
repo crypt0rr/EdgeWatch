@@ -9,6 +9,7 @@ import { ActionDialog } from '../components/ActionDialog'
 import { ErrorNotice } from '../components/ErrorNotice'
 import { Pagination } from '../components/Pagination'
 import { formatDateTime } from '../format'
+import { useDraftNavigation } from '../hooks/useDraftNavigation'
 import { useServerDraft, type ServerDraftSnapshot } from '../hooks/useServerDraft'
 import { incidentDateTimeCandidates, incidentDateTimeInput, incidentTimeOffset, incidentTimeZone } from '../incident-time'
 import { changeKindLabel, changeTargetLabel, severityLabel, severityTone } from '../status'
@@ -28,6 +29,15 @@ const kinds = ['port', 'port-address', 'service', 'host', 'dns-added', 'dns-remo
 type ConflictRefresh = { token: string; status: 'loading' | 'found' | 'missing' | 'error'; expectedRevision: number | null; pageQueryID: string; pageDataUpdatedAt: number }
 type ReviewDraft = { rebasedToRevision?: number; status: IncidentReviewUpdate['status']; note: string; dueLocal: string; ambiguousChoice: string }
 type ReviewDraftSnapshot = ServerDraftSnapshot<ReviewDraft, number>
+
+/** Drafts are kept by occurrence, so another filter, page or selection of the inbox loses none. */
+function keepsReviewDrafts(path: string) {
+  return path === '/incidents' || path.startsWith('/incidents?')
+}
+function sameReview(left: ReviewDraft, right: ReviewDraft) {
+  return left.status === right.status && left.note === right.note && left.dueLocal === right.dueLocal && left.ambiguousChoice === right.ambiguousChoice
+}
+
 const statusLabels: Record<string, string> = {
   needs_review: 'Needs review',
   investigating: 'Investigating',
@@ -176,6 +186,9 @@ export function Incidents() {
   const [selectedSnapshot, setSelectedSnapshot] = useState<IncidentInboxItem | null>(null)
   const [conflictRefreshes, setConflictRefreshes] = useState<Record<string, ConflictRefresh>>({})
   const [reviewDrafts, setReviewDrafts] = useState<Record<string, ReviewDraftSnapshot>>({})
+  const [savingReviews, setSavingReviews] = useState(0)
+  const draftCount = Object.keys(reviewDrafts).length
+  const { discardNavigation, confirmDiscard, cancelDiscard } = useDraftNavigation({ dirty: draftCount > 0, saving: savingReviews > 0, allowDestination: keepsReviewDrafts })
   const conflictLookupGenerationRef = useRef<Record<string, number>>({})
   const [actionError, setActionError] = useState('')
   const actionErrorRef = useRef<HTMLDivElement>(null)
@@ -476,12 +489,13 @@ export function Incidents() {
               {hasConflictRefresh && conflictRefresh.status === 'missing' && <p className="incident-context-notice" role="status">This occurrence is no longer active. Your draft is kept for reference, but it cannot be saved because the active occurrence has changed or closed.</p>}
               {hasConflictRefresh && conflictRefresh.status === 'error' && <div className="incident-context-notice" role="status"><p>Could not verify the latest active occurrence. Your draft is kept, and saving is disabled until the exact lookup succeeds.</p><button className="button secondary" type="button" onClick={() => evidenceItem && void lookupOccurrence(evidenceItem.occurrence_token, evidenceItem.job_id, conflictRefresh.expectedRevision)}>Retry exact occurrence check</button></div>}
               {selectionOutOfResults && !hasConflictRefresh && <p className="incident-context-notice" role="status">This incident is no longer in the selected view or page. Its evidence stays open here; close the panel to keep your filters and page, or use All active to locate it again.</p>}
-              <EvidencePanel item={evidenceItem} canManage={canManage} readOnly={selectionOutOfResults || (!!conflictRefresh && conflictRefresh.status !== 'found')} draft={reviewDrafts[evidenceItem.occurrence_token]} onDraftChange={updateReviewDraft} conflictRefresh={conflictRefresh} onConflictCheck={lookupOccurrence} onClearConflict={clearConflict} onAction={actionFor} onSaved={review => setSelectedSnapshot(current => current?.occurrence_token === evidenceItem.occurrence_token ? { ...current, review, view_status: reviewViewStatus(review, estimatedServerNow) } : current)} />
+              <EvidencePanel item={evidenceItem} canManage={canManage} readOnly={selectionOutOfResults || (!!conflictRefresh && conflictRefresh.status !== 'found')} draft={reviewDrafts[evidenceItem.occurrence_token]} onDraftChange={updateReviewDraft} conflictRefresh={conflictRefresh} onConflictCheck={lookupOccurrence} onClearConflict={clearConflict} onAction={actionFor} onSaving={change => setSavingReviews(current => current + change)} onSaved={review => setSelectedSnapshot(current => current?.occurrence_token === evidenceItem.occurrence_token ? { ...current, review, view_status: reviewViewStatus(review, estimatedServerNow) } : current)} />
             </> : <div className="inline-empty" role="status">This occurrence is not available in the selected view or page. Close the panel or use All active to locate it again.</div>}
           </aside>}
         </div>
       </>}
     </>}
+    {discardNavigation && <ActionDialog title="Discard unsaved changes?" description={draftCount === 1 ? 'The review of an incident has changes that are not saved. Leave this page and discard them?' : `The reviews of ${draftCount} incidents have changes that are not saved. Leave this page and discard them?`} confirmLabel="Discard changes" destructive onConfirm={confirmDiscard} onCancel={cancelDiscard} />}
     {pendingAction && <ActionDialog title={pendingAction.action === 'accept' ? 'Accept this change?' : 'Suppress this incident for one scan?'} description={pendingAction.action === 'accept' ? `Accept this change into the baseline for “${pendingAction.row.job}”? Future scans will treat it as expected.` : 'The incident will be suppressed for the next successful scan. If it is still present after that scan, it will be reported again.'} confirmLabel={pendingAction.action === 'accept' ? 'Accept change' : 'Suppress 1 scan'} destructive={pendingAction.action === 'suppress'} onConfirm={() => act(pendingAction.row, pendingAction.action)} onCancel={() => { setPendingAction(null); setActionError('') }} error={actionError} />}
   </section>
 }
@@ -509,7 +523,7 @@ function IncidentCard({ item, selected, onOpen }: { item: IncidentInboxItem; sel
   </article>
 }
 
-function EvidencePanel({ item, canManage, readOnly, draft, onDraftChange, conflictRefresh, onConflictCheck, onClearConflict, onAction, onSaved }: { item: IncidentInboxItem; canManage: boolean; readOnly: boolean; draft?: ReviewDraftSnapshot; onDraftChange: (token: string, draft: ReviewDraftSnapshot | null) => void; conflictRefresh: ConflictRefresh | null; onConflictCheck: (token: string, jobID: string, expectedRevision: number | null) => Promise<void>; onClearConflict: (token: string) => void; onAction: (item: IncidentInboxItem, action: 'accept' | 'suppress') => void; onSaved: (review: IncidentReview) => void }) {
+function EvidencePanel({ item, canManage, readOnly, draft, onDraftChange, conflictRefresh, onConflictCheck, onClearConflict, onAction, onSaving, onSaved }: { item: IncidentInboxItem; canManage: boolean; readOnly: boolean; draft?: ReviewDraftSnapshot; onDraftChange: (token: string, draft: ReviewDraftSnapshot | null) => void; conflictRefresh: ConflictRefresh | null; onConflictCheck: (token: string, jobID: string, expectedRevision: number | null) => Promise<void>; onClearConflict: (token: string) => void; onAction: (item: IncidentInboxItem, action: 'accept' | 'suppress') => void; onSaving: (change: 1 | -1) => void; onSaved: (review: IncidentReview) => void }) {
   const change = item.incident.change
   const sourceScan = item.incident.scan_id
   const sourceScanAvailable = !!sourceScan && item.opening_scan_available
@@ -543,12 +557,12 @@ function EvidencePanel({ item, canManage, readOnly, draft, onDraftChange, confli
       </nav>
       {item.review.note && <section className="incident-shared-note" aria-labelledby="current-review-note"><h3 id="current-review-note">Shared reviewer note</h3><p>{item.review.note}</p></section>}
     </section>
-    {canManage ? <ReviewEditor key={item.occurrence_token} item={item} readOnly={readOnly} draft={draft} onDraftChange={onDraftChange} conflictRefresh={conflictRefresh} onConflictCheck={onConflictCheck} onClearConflict={onClearConflict} onSaved={onSaved} /> : <p className="muted">You can read this review. Saving review status, notes, or follow-up times requires incident management permission.</p>}
+    {canManage ? <ReviewEditor key={item.occurrence_token} item={item} readOnly={readOnly} draft={draft} onDraftChange={onDraftChange} conflictRefresh={conflictRefresh} onConflictCheck={onConflictCheck} onClearConflict={onClearConflict} onSaving={onSaving} onSaved={onSaved} /> : <p className="muted">You can read this review. Saving review status, notes, or follow-up times requires incident management permission.</p>}
     {canManage && !readOnly && <div className="incident-resolution-actions"><p className="eyebrow">Baseline actions</p><p className="muted">Accepting or suppressing changes remains a separate decision from investigation status.</p><button className="button secondary" type="button" disabled={!change.key} onClick={() => onAction(item, 'accept')}>Accept change</button><button className="button ghost" type="button" disabled={!change.key} onClick={() => onAction(item, 'suppress')}>Suppress 1 scan</button>{!change.key && <p className="muted">This legacy incident has no actionable key. A newer scan is needed before accepting or suppressing it.</p>}</div>}
   </>
 }
 
-function ReviewEditor({ item, readOnly, draft: draftSnapshot, onDraftChange, conflictRefresh, onConflictCheck, onClearConflict, onSaved }: { item: IncidentInboxItem; readOnly: boolean; draft?: ReviewDraftSnapshot; onDraftChange: (token: string, draft: ReviewDraftSnapshot | null) => void; conflictRefresh: ConflictRefresh | null; onConflictCheck: (token: string, jobID: string, expectedRevision: number | null) => Promise<void>; onClearConflict: (token: string) => void; onSaved: (review: IncidentReview) => void }) {
+function ReviewEditor({ item, readOnly, draft: draftSnapshot, onDraftChange, conflictRefresh, onConflictCheck, onClearConflict, onSaving, onSaved }: { item: IncidentInboxItem; readOnly: boolean; draft?: ReviewDraftSnapshot; onDraftChange: (token: string, draft: ReviewDraftSnapshot | null) => void; conflictRefresh: ConflictRefresh | null; onConflictCheck: (token: string, jobID: string, expectedRevision: number | null) => Promise<void>; onClearConflict: (token: string) => void; onSaving: (change: 1 | -1) => void; onSaved: (review: IncidentReview) => void }) {
   const client = useQueryClient()
   const timezone = incidentTimeZone()
   const initialDraft: ReviewDraft = {
@@ -584,7 +598,10 @@ function ReviewEditor({ item, readOnly, draft: draftSnapshot, onDraftChange, con
   const queryKey = ['incidents', 'inbox']
 
   function patchDraft(patch: Partial<ReviewDraft>) {
-    setDraft(current => ({ ...current, ...patch }))
+    // A draft that says what is saved is none: it follows the server again and
+    // does not ask before the page is left.
+    if (!remoteChanged && sameReview({ ...draft, ...patch }, initialDraft)) discard()
+    else setDraft(current => ({ ...current, ...patch }))
     setSaved('')
     setError('')
   }
@@ -605,7 +622,9 @@ function ReviewEditor({ item, readOnly, draft: draftSnapshot, onDraftChange, con
     event.preventDefault()
     if (!canSave) return
     const expectedRevision = baseRevision
-    if (!hasDraft) setDraft(draft)
+    // Pin what is sent, so that a conflict can show it next to the newer review.
+    const pinned = !hasDraft
+    if (pinned) setDraft(draft)
     const update: IncidentReviewUpdate = {
       key: item.incident.change.key,
       occurrence_token: item.occurrence_token,
@@ -615,6 +634,7 @@ function ReviewEditor({ item, readOnly, draft: draftSnapshot, onDraftChange, con
       follow_up_at: status === 'investigating' && selectedDue ? selectedDue : null,
     }
     setSaving(true)
+    onSaving(1)
     setError('')
     setSaved('')
     try {
@@ -631,13 +651,15 @@ function ReviewEditor({ item, readOnly, draft: draftSnapshot, onDraftChange, con
           : 'Another reviewer saved an update first. The current review is refreshing; your draft remains here.')
         await onConflictCheck(item.occurrence_token, item.job_id, update.expected_revision)
         await client.invalidateQueries({ queryKey })
-      } else if (cause instanceof APIError && cause.code === 'incident_review_invalid') {
-        setError(cause.message || 'The review could not be saved. Check the note and follow-up time.')
       } else {
-        setError(cause instanceof Error ? cause.message : 'The review could not be saved.')
+        if (pinned) discard()
+        setError(cause instanceof APIError && cause.code === 'incident_review_invalid'
+          ? cause.message || 'The review could not be saved. Check the note and follow-up time.'
+          : cause instanceof Error ? cause.message : 'The review could not be saved.')
       }
     } finally {
       setSaving(false)
+      onSaving(-1)
     }
   }
 

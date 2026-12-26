@@ -48,6 +48,20 @@ describe('notification delivery outcomes', () => {
     return panel
   }
 
+  it('says why the last delivery failed, also with terminal failures', async () => {
+    const health = async (changes: object) => {
+      vi.mocked(listNotificationDestinations).mockResolvedValue({ ...response, destinations: [{ ...destination, last_failure_at: '2026-10-04T12:00:00Z', last_error_code: 'delivery_failed', ...changes }] } as never)
+      const view = renderWithProviders(<Notifications />)
+      const text = (await screen.findByText('Delivery health')).parentElement!.textContent
+      view.unmount()
+      return text
+    }
+    expect(await health({ last_error_class: 'credentials' })).toMatch(/2 terminal failuresLast failure .+ · Credentials or access refused$/)
+    expect(await health({ terminal_failures: 0, last_error_class: 'rate_limited' })).toMatch(/Last failure .+ · No more messages accepted for now$/)
+    expect(await health({ last_error_class: 'provider' })).toMatch(/Last failure .+ · delivery_failed$/)
+    expect(await health({ terminal_failures: 0, last_success_at: '2026-10-04T12:00:00Z', last_error_code: 'partly_delivered', last_error_class: 'recipients' })).toMatch(/Last success .+Last failure .+ · Not accepted for every recipient$/)
+  })
+
   it('lists a destination’s failed alerts by their metadata and pages through them', async () => {
     const panel = await openFailedAlerts()
     expect(within(panel).getByText('Update available')).toBeInTheDocument()

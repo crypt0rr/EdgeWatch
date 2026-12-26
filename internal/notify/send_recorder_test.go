@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -72,7 +73,7 @@ func (s *providerServer) dial(ctx context.Context, network, address string) (net
 
 func newProviderServer(t *testing.T) *providerServer {
 	t.Helper()
-	hosts := []string{"target.example", "outlook.office.com"}
+	hosts := []string{"target.example", "outlook.office.com", "script.google.com", "script.googleusercontent.com", "accounts.google.com"}
 	for _, fixed := range fixedHostDestinations {
 		hosts = append(hosts, fixed...)
 	}
@@ -226,6 +227,293 @@ func TestSendRecorderFollowsEveryRequestOfASend(t *testing.T) {
 				t.Errorf("%s, %s = %v after %d requests, want failed = %t after %d", path, tc.name, err, len(server.requests()), tc.failed, tc.requests)
 			}
 		}
+	}
+}
+
+// redirectTo answers with a redirect.
+func redirectTo(status int, address string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", address)
+		w.WriteHeader(status)
+	}
+}
+
+// receivedRequests answers with first, and then with the other handlers in
+// turn, and notes the method, address, and body of every request.
+func receivedRequests(t *testing.T, server *providerServer, answers ...http.HandlerFunc) *[]string {
+	t.Helper()
+	received := &[]string{}
+	server.set(false, func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		answer := answers[min(len(*received), len(answers)-1)]
+		*received = append(*received, r.Method+" "+r.Host+r.URL.Path+" "+string(body))
+		answer(w, r)
+	})
+	return received
+}
+
+// A redirect that the client would follow without the message is a failure,
+// whatever the page behind it answers, and that page is not requested. A
+// redirect that keeps the message leads to a delivery.
+func TestRedirectWithoutTheMessageIsAFailure(t *testing.T) {
+	server := newProviderServer(t)
+	accepted := answerWith(http.StatusOK, "<html>Sign in</html>")
+	for path, send := range childSends(t) {
+		for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodGet} {
+			for status, delivered := range map[int]bool{
+				http.StatusMovedPermanently: false, http.StatusFound: false, http.StatusSeeOther: false,
+				http.StatusTemporaryRedirect: true, http.StatusPermanentRedirect: true,
+			} {
+				name := fmt.Sprintf("%s, %s with status %d", path, method, status)
+				received := receivedRequests(t, server, redirectTo(status, "/login"), accepted)
+				err := send("generic://target.example/hook?method=" + method)
+				if delivered {
+					want := []string{method + " target.example/hook m", method + " target.example/login m"}
+					if err != nil || !slices.Equal(*received, want) {
+						t.Errorf("%s = %v after %q, want a delivery after %q", name, err, *received, want)
+					}
+					continue
+				}
+				if !errors.Is(err, errMessageNotRedirected) || failureClass(err) != store.DeliveryClassRedirect {
+					t.Errorf("%s = %v, want a redirect failure", name, err)
+				}
+				if want := []string{method + " target.example/hook m"}; !slices.Equal(*received, want) {
+					t.Errorf("%s: the server received %q, want %q", name, *received, want)
+				}
+			}
+		}
+		// The message can also get lost at a later redirect.
+		receivedRequests(t, server, redirectTo(http.StatusTemporaryRedirect, "/moved"), redirectTo(http.StatusFound, "/login"), accepted)
+		if err := send("generic://target.example/hook"); !errors.Is(err, errMessageNotRedirected) {
+			t.Errorf("%s, a second redirect = %v, want a redirect failure", path, err)
+		}
+	}
+}
+
+// A redirect that drops the message fails for every provider, also for one
+// that reads only the status.
+func TestEveryHTTPProviderReportsARedirectWithoutTheMessage(t *testing.T) {
+	server := newProviderServer(t)
+	for path, send := range childSends(t) {
+		for provider := range providerExampleURLs {
+			switch provider {
+			case "logger", "smtp": // no HTTP
+				continue
+			case "matrix": // starts with a request without a message
+				continue
+			}
+			server.set(false, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/login" {
+					answerWith(http.StatusOK, telegramSuccess)(w, r)
+					return
+				}
+				redirectTo(http.StatusFound, "/login")(w, r)
+			})
+			if err := send(providerURL(server, path, provider)); err == nil || failureClass(err) != store.DeliveryClassRedirect {
+				t.Errorf("%s: %s = %v, want a redirect failure", path, provider, err)
+			}
+			if got := server.requests(); slices.Contains(got, "/login") {
+				t.Errorf("%s: %s requested %v without a message", path, provider, got)
+			}
+		}
+	}
+}
+
+// Google runs an Apps Script web app before it redirects to the output of the
+// script, so that one redirect does not mean that the message got lost. Any
+// other redirect of a web app does.
+func TestAppsScriptOutputIsADelivery(t *testing.T) {
+	server := newProviderServer(t)
+	const webApp, output = "script.google.com/macros/s/id/exec", "https://script.googleusercontent.com/macros/echo?user_content_key=key"
+	success := answerWith(http.StatusOK, "ok")
+	for path, send := range childSends(t) {
+		for _, tc := range []struct {
+			name, rawURL string
+			answers      []http.HandlerFunc
+			class        string
+			requests     int
+		}{
+			{"output of the script", "generic://" + webApp, []http.HandlerFunc{redirectTo(http.StatusFound, output), success}, "", 2},
+			{"output that is gone", "generic://" + webApp, []http.HandlerFunc{redirectTo(http.StatusFound, output), answerWith(http.StatusInternalServerError, "")}, store.DeliveryClassServerError, 2},
+			{"sign-in page", "generic://" + webApp, []http.HandlerFunc{redirectTo(http.StatusFound, "https://accounts.google.com/ServiceLogin"), success}, store.DeliveryClassRedirect, 1},
+			{"output without TLS", "generic://" + webApp, []http.HandlerFunc{redirectTo(http.StatusFound, strings.Replace(output, "https:", "http:", 1)), success}, store.DeliveryClassRedirect, 1},
+			{"web app without TLS", "generic://" + webApp + "?disabletls=yes", []http.HandlerFunc{redirectTo(http.StatusFound, output), success}, store.DeliveryClassRedirect, 1},
+			{"other host", "generic://target.example/exec", []http.HandlerFunc{redirectTo(http.StatusFound, output), success}, store.DeliveryClassRedirect, 1},
+			// A script does not see the body of a GET.
+			{"GET", "generic://" + webApp + "?method=GET", []http.HandlerFunc{redirectTo(http.StatusFound, output), success}, store.DeliveryClassRedirect, 1},
+		} {
+			received := receivedRequests(t, server, tc.answers...)
+			err := send(tc.rawURL)
+			class := ""
+			if err != nil {
+				class = failureClass(err)
+			}
+			if class != tc.class || len(*received) != tc.requests {
+				t.Errorf("%s, %s = %v after %q, want class %q after %d requests", path, tc.name, err, *received, tc.class, tc.requests)
+			}
+		}
+	}
+}
+
+// Matrix asks how to log in before it sends anything. That request has no
+// message to lose, so a redirect of it is followed. A redirect of the login or
+// the alert itself is a failure.
+func TestMatrixLoginFollowsARedirectWithoutAMessage(t *testing.T) {
+	server := newProviderServer(t)
+	matrix := func(redirected string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			step := r.Method + " " + r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+			switch {
+			case r.URL.Path == "/moved":
+				answerWith(http.StatusOK, `{"flows":[{"type":"m.login.password"}]}`)(w, r)
+			case step == redirected:
+				redirectTo(http.StatusFound, "/moved")(w, r)
+			case step == "GET login":
+				answerWith(http.StatusOK, `{"flows":[{"type":"m.login.password"}]}`)(w, r)
+			default:
+				answerWith(http.StatusOK, `{"access_token":"token","home_server":"test","user_id":"@user:test","room_id":"!room:test","event_id":"$event"}`)(w, r)
+			}
+		}
+	}
+	for path, send := range childSends(t) {
+		for step, class := range map[string]string{
+			"": "", "GET login": "", "POST login": store.DeliveryClassRedirect, "POST m.room.message": store.DeliveryClassRedirect,
+		} {
+			server.set(false, matrix(step))
+			err := send(providerURL(server, path, "matrix"))
+			if got := server.requests(); step == "GET login" && !slices.Contains(got, "/moved") {
+				t.Errorf("%s: the redirect of the login was not followed: %q", path, got)
+			}
+			if (err != nil) != (class != "") || err != nil && failureClass(err) != class {
+				t.Errorf("%s, redirect of %q = %v after %q, want class %q", path, step, err, server.requests(), class)
+			}
+		}
+	}
+}
+
+// useChildInProcess sends as the notification child does, in this process,
+// and reports the outcome as the child's exit status does.
+func useChildInProcess(t *testing.T) {
+	t.Helper()
+	originalIsTestBinary, originalRunner := notificationIsTestBinary, notificationProcessRunner
+	notificationIsTestBinary = func() bool { return false }
+	notificationProcessRunner = func(_ context.Context, rawURL, message string) error {
+		if err := sendFromChild(rawURL, message); err != nil {
+			return childFailure(notificationChildExitCode(err))
+		}
+		return nil
+	}
+	t.Cleanup(func() {
+		notificationIsTestBinary, notificationProcessRunner = originalIsTestBinary, originalRunner
+	})
+}
+
+// storedNotificationText returns everything that the database holds about
+// deliveries, except the encrypted destination.
+func storedNotificationText(t *testing.T, db *store.Store) string {
+	t.Helper()
+	var text strings.Builder
+	for _, query := range []string{
+		`SELECT COALESCE(group_concat(last_error||' '||CAST(payload_json AS TEXT)),'') FROM outbox`,
+		`SELECT COALESCE(group_concat(last_error_code||' '||last_error_fingerprint),'') FROM notification_delivery_health`,
+		`SELECT COALESCE(group_concat(CAST(payload_json AS TEXT)),'') FROM events`,
+		`SELECT COALESCE(group_concat(detail),'') FROM security_audit`,
+	} {
+		var value string
+		if err := db.DB.QueryRow(query).Scan(&value); err != nil {
+			t.Fatal(err)
+		}
+		text.WriteString(value + "\n")
+	}
+	return text.String()
+}
+
+// The health of a destination and its test name the class of a failure, and
+// neither they, the error that the daemon logs, nor the database hold
+// anything of the provider's answer or the URL.
+func TestDestinationShowsTheClassOfAFailure(t *testing.T) {
+	server := newProviderServer(t)
+	useChildInProcess(t)
+	ctx := context.Background()
+	const answer = "answer-of-the-provider"
+	for _, rawURL := range []string{"generic://%s/private-path", "ntfy://%s/private-path"} {
+		seen := map[string]string{}
+		for _, tc := range []struct {
+			name, host string
+			status     int
+			class      string
+		}{
+			{"wrong password", "target.example", http.StatusUnauthorized, store.DeliveryClassCredentials},
+			{"bad request", "target.example", http.StatusBadRequest, store.DeliveryClassRejected},
+			{"rate limit", "target.example", http.StatusTooManyRequests, store.DeliveryClassRateLimited},
+			{"server error", "target.example", http.StatusServiceUnavailable, store.DeliveryClassServerError},
+			{"unknown address", "target.example", http.StatusNotFound, store.DeliveryClassNotFound},
+			{"refused connection", "target.example", 0, store.DeliveryClassConnect},
+			{"untrusted certificate", "other.example", http.StatusOK, store.DeliveryClassTLS},
+		} {
+			name := rawURL + ", " + tc.name
+			server.set(tc.status == 0, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, `{"error":"`+answer+`"}`)
+			})
+			notifier, db, created := queuedManagedDelivery(t, fmt.Sprintf(rawURL, tc.host))
+			drainErr := notifier.Drain(ctx)
+			testErr := defaultNotifier(notifier).TestDestination(ctx, created.ID)
+			var failure *store.DeliveryFailure
+			if !errors.As(testErr, &failure) || !errors.Is(testErr, store.ErrDeliveryProvider) || failure.Class != tc.class {
+				t.Errorf("%s: test = %v, want class %q", name, testErr, tc.class)
+			}
+			view, err := defaultNotifier(notifier).Destination(ctx, created.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if view.LastErrorClass != tc.class || view.LastErrorCode != "delivery_failed" || view.LastFailureAt == "" {
+				t.Errorf("%s: destination = %+v, want class %q", name, view, tc.class)
+			}
+			if other, ok := seen[view.LastErrorClass]; ok {
+				t.Errorf("%s has the same class as %s", name, other)
+			}
+			seen[view.LastErrorClass] = name
+			shown := fmt.Sprintf("%v\n%v\n%+v\n%s", drainErr, testErr, view, storedNotificationText(t, db))
+			for _, private := range []string{answer, "private-path", tc.host, fmt.Sprint(" ", tc.status, " "), http.StatusText(tc.status)} {
+				if private != "" && strings.Contains(shown, private) {
+					t.Errorf("%s: %q is in %s", name, private, shown)
+				}
+			}
+		}
+	}
+}
+
+// Every client that a provider uses names the class of an answer, and so does
+// a policy's own failure.
+func TestFailureClassNamesTheAnswer(t *testing.T) {
+	server := newProviderServer(t)
+	for path, send := range childSends(t) {
+		for _, provider := range []string{"generic", "gotify", "matrix", "ntfy", "telegram"} {
+			for status, want := range map[int]string{
+				http.StatusUnauthorized: store.DeliveryClassCredentials, http.StatusForbidden: store.DeliveryClassCredentials,
+				http.StatusNotFound: store.DeliveryClassNotFound, http.StatusGone: store.DeliveryClassNotFound,
+				http.StatusBadRequest: store.DeliveryClassRejected, http.StatusRequestEntityTooLarge: store.DeliveryClassRejected,
+				http.StatusTooManyRequests:     store.DeliveryClassRateLimited,
+				http.StatusInternalServerError: store.DeliveryClassServerError, http.StatusBadGateway: store.DeliveryClassServerError,
+				http.StatusNotModified: store.DeliveryClassRedirect,
+			} {
+				// The text of an answer does not decide the class.
+				server.set(false, answerWith(status, `{"error":"x509: certificate, dial tcp"}`))
+				if err := send(providerURL(server, path, provider)); err == nil || failureClass(err) != want {
+					t.Errorf("%s: %s with status %d = %v, want class %q", path, provider, status, err, want)
+				}
+			}
+		}
+	}
+	if got := statusClass(600); got != store.DeliveryClassProvider {
+		t.Errorf("an unknown status has class %q", got)
+	}
+	if got := failureClass(fmt.Errorf("lookup: %w", destinationDNSFailure())); got != store.DeliveryClassDNS {
+		t.Errorf("a name that the policy could not check has class %q", got)
 	}
 }
 

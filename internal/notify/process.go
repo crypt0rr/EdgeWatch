@@ -11,6 +11,8 @@ import (
 	"io"
 	"io/fs"
 	"net"
+	"net/http"
+	"net/textproto"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -78,7 +80,31 @@ const (
 	// provider timeout. The provider may have accepted the message.
 	childExitTimeout  = 13
 	childExitExcluded = 14
+	// These report the answer of a provider that refused the message.
+	childExitCredentials = 15
+	childExitNotFound    = 16
+	childExitRejected    = 17
+	childExitRateLimited = 18
+	childExitServerError = 19
+	childExitRedirect    = 20
+	// childExitRecipients reports a message that reached some of its
+	// recipients, so the daemon does not send it again.
+	childExitRecipients = 21
 )
+
+var childExitCodes = map[string]int{
+	store.DeliveryClassDNS:         childExitDNS,
+	store.DeliveryClassConnect:     childExitConnect,
+	store.DeliveryClassTLS:         childExitTLS,
+	store.DeliveryClassTimeout:     childExitTimeout,
+	store.DeliveryClassCredentials: childExitCredentials,
+	store.DeliveryClassNotFound:    childExitNotFound,
+	store.DeliveryClassRejected:    childExitRejected,
+	store.DeliveryClassRateLimited: childExitRateLimited,
+	store.DeliveryClassServerError: childExitServerError,
+	store.DeliveryClassRedirect:    childExitRedirect,
+	store.DeliveryClassRecipients:  childExitRecipients,
+}
 
 // ChildExitError is the error of a failed send in the notification child.
 // ExitCode is the exit status that reports its class to the daemon.
@@ -94,43 +120,38 @@ func (e *ChildExitError) Unwrap() error { return e.err }
 // ExitCode is the exit status of the notification child for the failure.
 func (e *ChildExitError) ExitCode() int { return e.code }
 
-// childExitCode is the exit status that reports a failure class.
-func childExitCode(class string) int {
-	switch class {
-	case store.DeliveryClassDNS:
-		return childExitDNS
-	case store.DeliveryClassConnect:
-		return childExitConnect
-	case store.DeliveryClassTLS:
-		return childExitTLS
-	case store.DeliveryClassTimeout:
-		return childExitTimeout
-	}
-	return 1
-}
-
 func notificationChildExitCode(err error) int {
 	if errors.Is(err, ErrDestinationExcluded) {
 		return childExitExcluded
 	}
-	return childExitCode(failureClass(err))
+	if code, ok := childExitCodes[failureClass(err)]; ok {
+		return code
+	}
+	return 1
 }
 
 // childFailure is the redacted failure that a child's exit status reports.
 func childFailure(code int) error {
-	switch code {
-	case childExitDNS:
-		return &store.DeliveryFailure{Err: store.ErrDeliveryProvider, Class: store.DeliveryClassDNS}
-	case childExitConnect:
-		return &store.DeliveryFailure{Err: store.ErrDeliveryProvider, Class: store.DeliveryClassConnect}
-	case childExitTLS:
-		return &store.DeliveryFailure{Err: store.ErrDeliveryProvider, Class: store.DeliveryClassTLS}
-	case childExitTimeout:
-		return providerTimeoutFailure()
-	case childExitExcluded:
+	if code == childExitExcluded {
 		return ErrDestinationExcluded
 	}
-	return &store.DeliveryFailure{Err: store.ErrDeliveryProvider, Class: store.DeliveryClassProvider}
+	for class, classCode := range childExitCodes {
+		if classCode == code {
+			return failureOfClass(class)
+		}
+	}
+	return failureOfClass(store.DeliveryClassProvider)
+}
+
+// failureOfClass is the redacted failure of a class.
+func failureOfClass(class string) error {
+	switch class {
+	case store.DeliveryClassTimeout:
+		return providerTimeoutFailure()
+	case store.DeliveryClassRecipients:
+		return &store.DeliveryFailure{Err: store.ErrDeliveryPartial, Class: class}
+	}
+	return &store.DeliveryFailure{Err: store.ErrDeliveryProvider, Class: class}
 }
 
 // runNotificationProcess executes provider code in a short-lived child. A
@@ -247,11 +268,15 @@ func runSendChild(input io.Reader, guardedSend func(context.Context, string, str
 
 // failureClass names the class of a provider error: a name that could not be
 // resolved, a connection that could not be made, a failed certificate check
-// or TLS handshake, a provider that did not answer in time, or any other
-// failure. It reads the type of the error and, for a provider that formats
-// the error of its client into its own instead of wrapping it, the error
-// text, which never leaves the process: only the class does.
+// or TLS handshake, a provider that did not answer in time, an answer that
+// refuses the message, or any other failure. It reads the type of the error
+// and, for a provider that formats the error of its client into its own
+// instead of wrapping it, the error text, which never leaves the process:
+// only the class does.
 func failureClass(err error) string {
+	var redacted *store.DeliveryFailure
+	var statusErr *statusError
+	var mailReply *textproto.Error
 	var dnsErr *net.DNSError
 	var verifyErr *tls.CertificateVerificationError
 	var authorityErr x509.UnknownAuthorityError
@@ -263,6 +288,17 @@ func failureClass(err error) string {
 	switch {
 	case errors.Is(err, errProviderTimeout):
 		return store.DeliveryClassTimeout
+	case errors.Is(err, errPartialDelivery):
+		return store.DeliveryClassRecipients
+	case errors.Is(err, errMessageNotRedirected):
+		return store.DeliveryClassRedirect
+	case errors.As(err, &statusErr):
+		return statusClass(statusErr.status)
+	case errors.As(err, &mailReply):
+		return mailReplyClass(mailReply.Code)
+	case errors.As(err, &redacted):
+		// The destination policy reports its own failures with their class.
+		return redacted.Class
 	case errors.As(err, &dnsErr):
 		return store.DeliveryClassDNS
 	case errors.As(err, &verifyErr), errors.As(err, &authorityErr), errors.As(err, &hostnameErr), errors.As(err, &invalidErr), errors.As(err, &recordErr), errors.As(err, &alertErr):
@@ -271,6 +307,39 @@ func failureClass(err error) string {
 		return store.DeliveryClassConnect
 	}
 	return failureClassFromText(err.Error())
+}
+
+// statusClass names the class of an HTTP status outside 2xx.
+func statusClass(status int) string {
+	switch {
+	case status >= 300 && status <= 399:
+		return store.DeliveryClassRedirect
+	case status == http.StatusUnauthorized, status == http.StatusForbidden:
+		return store.DeliveryClassCredentials
+	case status == http.StatusNotFound, status == http.StatusGone:
+		return store.DeliveryClassNotFound
+	case status == http.StatusTooManyRequests:
+		return store.DeliveryClassRateLimited
+	case status >= 400 && status <= 499:
+		return store.DeliveryClassRejected
+	case status >= 500 && status <= 599:
+		return store.DeliveryClassServerError
+	}
+	return store.DeliveryClassProvider
+}
+
+// mailReplyClass names the class of a mail server's error reply. The codes
+// from 400 are temporary: the server may accept the same message later.
+func mailReplyClass(code int) string {
+	switch {
+	case code == 530, code == 534, code == 535, code == 538:
+		return store.DeliveryClassCredentials
+	case code >= 400 && code <= 499:
+		return store.DeliveryClassServerError
+	case code >= 500 && code <= 599:
+		return store.DeliveryClassRejected
+	}
+	return store.DeliveryClassProvider
 }
 
 // failureClassFromText classifies the text of a Go network or TLS error that

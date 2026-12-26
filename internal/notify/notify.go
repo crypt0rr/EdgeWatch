@@ -134,6 +134,7 @@ type DestinationView struct {
 	LastFailureAt        string    `json:"last_failure_at,omitempty"`
 	LastTerminalAt       string    `json:"last_terminal_at,omitempty"`
 	LastErrorCode        string    `json:"last_error_code,omitempty"`
+	LastErrorClass       string    `json:"last_error_class,omitempty"`
 	LastErrorFingerprint string    `json:"last_error_fingerprint,omitempty"`
 }
 
@@ -552,6 +553,7 @@ func applyDeliveryHealth(view *DestinationView, health store.DeliveryHealth) {
 		view.LastTerminalAt = health.LastTerminalAt.UTC().Format(time.RFC3339Nano)
 	}
 	view.LastErrorCode = health.LastErrorCode
+	view.LastErrorClass = health.LastErrorClass
 	view.LastErrorFingerprint = health.LastErrorFingerprint
 }
 
@@ -1010,7 +1012,13 @@ func (n *Notifier) deliverOne(ctx context.Context, delivery store.Delivery, dest
 		deferErr := n.releaseClaim(ctx, delivery, store.ErrDeliveryIndeterminate, notificationIndeterminateDelay)
 		return errors.Join(sendErr, deferErr)
 	}
-	return errors.Join(sendErr, n.recordResult(ctx, delivery, sendErr))
+	recordErr := n.recordResult(ctx, delivery, sendErr)
+	if errors.Is(sendErr, store.ErrDeliveryPartial) {
+		// The alert is sent. The destination's health shows that some of its
+		// recipients did not get it, and there is nothing left to retry.
+		return recordErr
+	}
+	return errors.Join(sendErr, recordErr)
 }
 
 // alertMessage formats the message of an alert. An alert that is delivered
@@ -1031,9 +1039,12 @@ func alertMessage(event model.Event, now time.Time, limit int) string {
 // messageLimits are the message sizes in UTF-8 bytes above which a provider
 // refuses a message. Shoutrrr sends nothing to Telegram or Zulip then. Discord
 // and Telegram count the title as well; Shoutrrr adds it to a Telegram message
-// after its own check of the 4096 characters.
+// after its own check of the 4096 characters. By default, an ntfy server makes
+// an attachment of a message above 4096 bytes, and refuses it when it has no
+// storage for attachments. Older versions do that at 4096 bytes already.
 var messageLimits = map[string]int{
 	"discord":  discordMessageLimit - len(notificationTitle),
+	"ntfy":     4095,
 	"telegram": 4096 - len(notificationTitle+"\n"),
 	"zulip":    10000,
 }
@@ -1062,7 +1073,7 @@ func (n *Notifier) recordResult(ctx context.Context, delivery store.Delivery, se
 			return err
 		}
 		if !time.Now().Add(delay).Before(deadline) {
-			if sendErr == nil {
+			if sendErr == nil || errors.Is(sendErr, store.ErrDeliveryPartial) {
 				return fmt.Errorf("%w: %w", ErrDeliveryResultNotRecorded, err)
 			}
 			return err
@@ -1139,12 +1150,13 @@ func sendInProcessForChild(rawURL, message string) error {
 // errProviderTimeout when the provider does not answer within the provider
 // timeout.
 func sendInProcess(rawURL, message string) error {
-	return sendWithProvider(rawURL, message, nil, &sendRecorder{})
+	recorder := &sendRecorder{}
+	return recorder.result(sendWithProvider(rawURL, message, nil, recorder))
 }
 
 // sendWithProvider runs the provider code of a destination. The HTTP client
 // that a provider creates for itself gets the guards of policy, which may be
-// nil, and the answer limit.
+// nil, the answer limit, and the recorder.
 func sendWithProvider(rawURL, message string, policy *destinationPolicy, recorder *sendRecorder) error {
 	return withProviderTimeout(func() error {
 		// Some providers contact their server while their URL is parsed, so
@@ -1158,7 +1170,7 @@ func sendWithProvider(rawURL, message string, policy *destinationPolicy, recorde
 				return err
 			}
 		}
-		limitProviderClient(service)
+		recorder.watchProviderClient(service)
 		return sendToService(service, rawURL, message, recorder)
 	})
 }
@@ -1292,11 +1304,7 @@ func redactedFailure(err error) error {
 	case errors.Is(err, store.ErrDeliveryProviderPanic):
 		return &store.DeliveryFailure{Err: store.ErrDeliveryProviderPanic}
 	}
-	class := failureClass(err)
-	if class == store.DeliveryClassTimeout {
-		return providerTimeoutFailure()
-	}
-	return &store.DeliveryFailure{Err: store.ErrDeliveryProvider, Class: class}
+	return failureOfClass(failureClass(err))
 }
 
 // sendContext sends one message under the caller's hard bound. The send does
@@ -1372,7 +1380,8 @@ type TestSummary struct {
 	// Tested is the number of enabled, usable destinations the test covered.
 	Tested int `json:"tested"`
 	// Failed is the number of tested destinations whose test message was not
-	// delivered, including any the test deadline stopped before sending.
+	// delivered, or not to every recipient, including any the test deadline
+	// stopped before sending.
 	Failed int `json:"failed"`
 	// Locked is the number of enabled web-managed destinations that could not
 	// be tested because their credentials cannot be decrypted.

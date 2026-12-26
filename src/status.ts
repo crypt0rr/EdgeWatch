@@ -144,3 +144,22 @@ const eventLabels: Record<string, string> = {
 export function eventTypeLabel(type: string) {
   return eventLabels[type] ?? type.replace(/[-_.]+/g, ' ')
 }
+
+const deliveryFailureLabels: Record<string, string> = {
+  dns: 'Server name did not resolve',
+  connect: 'No connection to the server',
+  tls: 'Certificate or TLS connection not accepted',
+  timeout: 'No answer in time',
+  credentials: 'Credentials or access refused',
+  not_found: 'Address not known to the provider',
+  rejected: 'Message refused',
+  rate_limited: 'No more messages accepted for now',
+  server_error: 'Problem at the provider',
+  redirect: 'Redirected without the message',
+  recipients: 'Not accepted for every recipient',
+}
+
+/** Why the last delivery to a destination failed. A failure without a class that has a label is shown by its error code. */
+export function deliveryFailureLabel(destination: { last_error_class?: string; last_error_code?: string }) {
+  return deliveryFailureLabels[destination.last_error_class ?? ''] ?? destination.last_error_code ?? ''
+}

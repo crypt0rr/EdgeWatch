@@ -159,6 +159,71 @@ func TestDestinationTestTimeoutIsReportedAsATimeout(t *testing.T) {
 	}
 }
 
+// A failed destination test says why it failed, with a text of its own for
+// each class. A failure without a class keeps the general text, also when
+// its error names something else.
+func TestDestinationTestNamesTheFailure(t *testing.T) {
+	t.Parallel()
+	server, _, _ := newUsersTestServer(t)
+	const general = "notification destination delivery failed"
+	message := func(err error) string {
+		t.Helper()
+		recorder := httptest.NewRecorder()
+		server.writeNotificationError(recorder, err)
+		var body struct {
+			Error struct{ Code, Message string } `json:"error"`
+		}
+		if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if recorder.Code != http.StatusBadGateway || body.Error.Code != "notification_failed" {
+			t.Errorf("%v = %d: %s", err, recorder.Code, recorder.Body.String())
+		}
+		return body.Error.Message
+	}
+	seen := map[string]string{}
+	for _, class := range store.DeliveryFailureClasses() {
+		sentinel := store.ErrDeliveryProvider
+		if class == store.DeliveryClassRecipients {
+			sentinel = store.ErrDeliveryPartial
+		}
+		got := message(&store.DeliveryFailure{Err: sentinel, Class: class})
+		if class == store.DeliveryClassProvider {
+			if got != general {
+				t.Errorf("a failure without a known reason = %q", got)
+			}
+			continue
+		}
+		if !strings.HasPrefix(got, general+": ") {
+			t.Errorf("class %q = %q, want a reason", class, got)
+		}
+		if other, used := seen[got]; used {
+			t.Errorf("classes %q and %q have the same text", class, other)
+		}
+		seen[got] = class
+	}
+	if got := message(&store.DeliveryFailure{Err: store.ErrDeliveryProvider, Class: "https://hooks.example/secret"}); got != general {
+		t.Errorf("an unknown class = %q", got)
+	}
+}
+
+// A real test of a unit's destination ends in such an answer.
+func TestDestinationTestReportsARefusedConnection(t *testing.T) {
+	t.Parallel()
+	f := newPlatformFixture(t)
+	closed := httptest.NewServer(http.NotFoundHandler())
+	address := closed.Listener.Addr().String()
+	closed.Close()
+	destination, err := f.server.App.Notifier.Tenant(f.a).CreateManagedWithAudit(context.Background(), "Closed", "generic://"+address+"/hook?disabletls=yes", true, store.AuditEntry{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := f.call(t, actorAdminA, http.MethodPost, "/notifications/destinations/"+destination.ID+"/test", "")
+	if response.Code != http.StatusBadGateway || !strings.Contains(response.Body.String(), "no connection to the server") || strings.Contains(response.Body.String(), address) {
+		t.Fatalf("a refused connection = %d: %s", response.Code, response.Body.String())
+	}
+}
+
 // With the default target exclusions, a unit administrator cannot create or
 // repoint a destination at a loopback or link-local address; the answer is a
 // fixed validation error that does not echo the URL. A public address is

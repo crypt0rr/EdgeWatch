@@ -13,7 +13,8 @@ credentials are never returned by the API or written to logs.
 Choose a built-in provider to enter connection details in separate fields:
 
 - **Email (SMTP):** server, sender address, recipients, and optional login.
-  Recipients can be comma-separated. The port defaults to 25; StartTLS is
+  Recipients can be comma-separated; see [Several mail
+  recipients](#several-mail-recipients). The port defaults to 25; StartTLS is
   enabled when the server advertises support.
 - **Discord webhook:** paste the HTTPS webhook URL for a Discord channel.
 - **ntfy:** enter a topic and, when needed, a server and login. A blank server
@@ -31,11 +32,13 @@ edit it and enter all fields for its new provider configuration; leaving the
 Advanced URL blank keeps its existing credentials. Replacing credentials
 discards alerts queued for the old credentials unless you choose to keep them;
 see [Changing destinations](#changing-destinations). A successful test means
-the provider accepted the test send; check the recipient to confirm the
-message arrived. A test that the provider does not answer within 15 seconds
-reports that the destination did not answer in time: nothing was saved, and
-the message may still arrive. Destinations added after existing job routing
-is frozen remain opt-in. Select a destination in each job that should use it.
+the provider accepted the test send; check the recipient to confirm the message
+arrived. A test that fails says why, as far as EdgeWatch knows; see [Why a
+delivery failed](#why-a-delivery-failed). A test that the provider does not
+answer within 15 seconds reports that the destination did not answer in time:
+nothing was saved, and the message may still arrive. Destinations added after
+existing job routing is frozen remain opt-in. Select a destination in each job
+that should use it.
 
 ## Destination addresses
 
@@ -331,11 +334,22 @@ Alerts to one destination start in the order in which they were queued.
 EdgeWatch remembers the turns until the daemon stops.
 
 A send fails when one of its requests fails: a connection that could not be
-made, or a final answer with an HTTP status outside 2xx. A Telegram
-destination with several chats sends one request for each chat, in order.
-While Telegram refuses one of them, for example because the bot was removed
-from it, the chats before it can receive the alert again with every retry, and
-the chats after it may not receive it. To avoid this, use a separate
+made, or a final answer with an HTTP status outside 2xx. It also fails when the
+provider answers with a redirect that does not lead the alert to the new
+address. After the statuses 301, 302, and 303, a client requests the new
+address without the message, for example the sign-in page of a proxy, so
+EdgeWatch does not follow them. Enter the final address in the destination, or
+let the server answer with 307 or 308, which keep the message. There is one
+exception: a Google Apps Script web app runs its script with the alert first,
+and then redirects from `https://script.google.com` to
+`https://script.googleusercontent.com`, where the output of the script is. That
+alert is delivered when the output can be read. A web app that asks for a
+sign-in redirects to another address, and its alerts fail.
+
+A Telegram destination with several chats sends one request for each chat, in
+order. While Telegram refuses one of them, for example because the bot was
+removed from it, the chats before it can receive the alert again with every
+retry, and the chats after it may not receive it. To avoid this, use a separate
 destination for each chat.
 
 EdgeWatch reads at most 1 MiB of a provider's answer, after decompression, and
@@ -345,24 +359,8 @@ result as one that ends its answer at the limit: a generic webhook that
 answered with a 2xx status has received the alert, also when its answer does
 not end within 15 seconds, and it is not sent again. The send fails when the
 provider's answer has to be read in full, as for Matrix and Gotify. A mail
-server has received the alert when it accepted the message for the last
-recipient; what it answers after that does not count.
-
-Discord, Telegram, and Zulip refuse long messages. An alert with too many
-changes for them keeps its headline with the total, its job, and its scan,
-lists the changes that fit with critical changes first, and ends with a line
-such as `and 214 more changes (see the console)`. For the rest, open the scan
-that the alert names or the job's incidents. A Discord message has room for
-5,991 bytes, a Telegram message for 4,086, and a Zulip message for 10,000.
-
-Discord shows an alert as one block, and continues an alert of more than 4,096
-bytes in another block of the same message. The `splitLines` and `json`
-settings of a Discord URL have no effect.
-
-EdgeWatch does not shorten alerts for other destinations, and their own limits
-apply. An alert with more than 64 KiB of detail, which is several hundred
-changes, lists no changes at any destination: its headline gives the total and
-says `(details truncated)`.
+server has received the alert when it accepted the message; what it answers
+after that does not count.
 
 Delivery is at least once. After a provider accepts an alert, EdgeWatch
 retries recording the delivery for up to a minute if the database is busy.
@@ -377,13 +375,73 @@ accepts an alert without answering in time can also receive it twice.
 
 Terminal failures are visible in the console without exposing provider errors
 or destination secrets. Each destination shows its pending and retrying
-alerts, terminal failures, and last success or failure with its error code on
-its unit's **Notifications** page, or on the platform console for
-platform-owned destinations. The API also returns an error fingerprint that
-identifies the kind of the last failure, such as a name that did not resolve,
-a refused connection, a certificate that is not trusted, or a provider that
-did not answer in time. It is the same for every destination that fails the
-same way and is derived from nothing that identifies the destination.
+alerts, terminal failures, and last success or failure on its unit's
+**Notifications** page, or on the platform console for platform-owned
+destinations.
+
+### Several mail recipients
+
+An e-mail destination sends a message to each of its recipients, in order.
+When the mail server refuses one of them, for example because the mailbox was
+closed, EdgeWatch goes on with the others. When the server ends the connection,
+the recipients that follow get a new one. The alert counts as sent as soon as
+the server accepted it for one recipient, so EdgeWatch does not send it again.
+The destination then shows a last failure, "Not accepted for every recipient",
+without the address, until an alert reaches every recipient. The log of the
+mail server names the address.
+
+EdgeWatch does not try the missing recipients again, also when the server
+refused them only for now, or when the 15 seconds that all recipients of a
+destination share were over. An alert that the server accepts for nobody is
+retried as any other. Use a separate destination for a recipient that must not
+miss an alert: each destination has its own retries.
+
+### Long alerts
+
+Discord, Telegram, and Zulip refuse long messages, and ntfy makes an attachment
+of a long message, or refuses it when the server has no storage for
+attachments. An alert with too many changes for them keeps its headline with
+the total, its job, and its scan, lists the changes that fit with critical
+changes first, and ends with a line such as `and 214 more changes (see the
+console)`. For the rest, open the scan that the alert names or the job's
+incidents. A Discord message has room for 5,991 bytes, a Telegram message for
+4,086, an ntfy message for 4,095, and a Zulip message for 10,000. The size for
+ntfy fits the default `message-size-limit` of its server, and also applies to a
+server with a higher one.
+
+Discord shows an alert as one block, and continues an alert of more than 4,096
+bytes in another block of the same message. The `splitLines` and `json`
+settings of a Discord URL have no effect.
+
+EdgeWatch does not shorten alerts for other destinations, and their own limits
+apply. An alert with more than 64 KiB of detail, which is several hundred
+changes, lists no changes at any destination: its headline gives the total and
+says `(details truncated)`.
+
+### Why a delivery failed
+
+The last failure of a destination names its cause, from a fixed list. A failed
+destination test names it too. EdgeWatch derives it from the kind of the error
+or the status code only, and never shows or stores the provider's answer.
+
+| Last failure | `last_error_class` | Meaning | What to do |
+| --- | --- | --- | --- |
+| Server name did not resolve | `dns` | The name of the server has no address, or the lookup failed. | Check the server name and the DNS of the host. |
+| No connection to the server | `connect` | The server refused the connection or could not be reached. | Check the address, the port, and the firewall. |
+| Certificate or TLS connection not accepted | `tls` | The certificate is not trusted, does not match the name, or the TLS connection failed. | Renew the certificate, or trust its authority. |
+| No answer in time | `timeout` | The provider did not answer within 15 seconds. The message may have arrived. | Wait. Check the provider when it happens again. |
+| Credentials or access refused | `credentials` | HTTP status 401 or 403, or a mail server that refused the login. | Replace the credentials of the destination, or allow it to send. |
+| Address not known to the provider | `not_found` | HTTP status 404 or 410, for example a deleted webhook. | Create a new webhook, or correct the URL. |
+| Message refused | `rejected` | Another HTTP status from 400, or a mail server that refused the sender, the recipients, or the message. | Check the settings of the destination and the log of the provider. |
+| No more messages accepted for now | `rate_limited` | HTTP status 429. | Wait. EdgeWatch tries again. |
+| Problem at the provider | `server_error` | An HTTP status from 500, or a mail server that refused the message only for now. | Wait. EdgeWatch tries again. |
+| Redirected without the message | `redirect` | The provider answered with a redirect that EdgeWatch cannot follow with the message. | Enter the final address in the destination. |
+| Not accepted for every recipient | `recipients` | Some recipients of an e-mail destination did not get the alert, and the others did. The error code is `partly_delivered`. | Correct the recipients of the destination. |
+| An error code, such as `delivery_failed` | `provider`, or none | Any other failure, such as an answer that says in its text only that it is an error. | Check the log of the provider. |
+
+The API also returns an error fingerprint that identifies the kind of the last
+failure. It is the same for every destination that fails the same way and is
+derived from nothing that identifies the destination.
 
 ### Failed alerts
 

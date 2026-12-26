@@ -132,13 +132,13 @@ func TestRunSendChildOwnsDestinationGuardsUntilProcessExit(t *testing.T) {
 	if net.DefaultResolver == originalResolver {
 		t.Fatal("child restored DefaultResolver before process exit")
 	}
-	recorder, ok := http.DefaultClient.Transport.(*sendRecorder)
+	recorded, ok := http.DefaultClient.Transport.(*recordedTransport)
 	if !ok || http.DefaultClient.CheckRedirect == nil || defaultTransport.DialContext == nil {
 		t.Fatal("child restored HTTP guards before process exit")
 	}
-	limiter, ok := recorder.next.(*answerLimiter)
+	limiter, ok := recorded.next.(*answerLimiter)
 	if !ok {
-		t.Fatalf("child transport = %T, want the answer limit", recorder.next)
+		t.Fatalf("child transport = %T, want the answer limit", recorded.next)
 	}
 	// The limit uses a copy of the default transport with the same guards.
 	limited, ok := limiter.next.(*http.Transport)

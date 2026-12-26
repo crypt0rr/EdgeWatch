@@ -19,15 +19,18 @@ import (
 // destination. Destination identity is an internal stable selector; callers
 // should join it to a named destination before returning it over HTTP.
 type DeliveryHealth struct {
-	DestinationIdentity  string
-	Pending              int
-	Retrying             int
-	Deferrals            int
-	TerminalFailures     int
-	LastSuccessAt        time.Time
-	LastFailureAt        time.Time
-	LastTerminalAt       time.Time
-	LastErrorCode        string
+	DestinationIdentity string
+	Pending             int
+	Retrying            int
+	Deferrals           int
+	TerminalFailures    int
+	LastSuccessAt       time.Time
+	LastFailureAt       time.Time
+	LastTerminalAt      time.Time
+	LastErrorCode       string
+	// LastErrorClass is the class of the last failure, one of the
+	// DeliveryClass names, or "" for a failure without one.
+	LastErrorClass       string
 	LastErrorFingerprint string
 }
 
@@ -65,7 +68,7 @@ func eventOwner(event model.Event) string {
 
 // deliveryErrorCodes are the codes that deliveryErrorCode returns for a
 // failure.
-var deliveryErrorCodes = []string{"canceled", "timeout", "destination_locked", "destination_missing", "destination_excluded", "provider_panic", "worker_panic", "payload_invalid", "provider_timeout", "delivery_indeterminate", "delivery_failed"}
+var deliveryErrorCodes = []string{"canceled", "timeout", "destination_locked", "destination_missing", "destination_excluded", "provider_panic", "worker_panic", "payload_invalid", "provider_timeout", "delivery_indeterminate", "partly_delivered", "delivery_failed"}
 
 func deliveryErrorCode(err error) string {
 	if err == nil {
@@ -94,6 +97,8 @@ func deliveryErrorCode(err error) string {
 		return "provider_timeout"
 	case errors.Is(err, ErrDeliveryIndeterminate):
 		return "delivery_indeterminate"
+	case errors.Is(err, ErrDeliveryPartial):
+		return "partly_delivered"
 	case errors.Is(err, ErrDeliveryProvider):
 		return "delivery_failed"
 	}
@@ -101,18 +106,41 @@ func deliveryErrorCode(err error) string {
 }
 
 // The classes of a failed send that the notification child reports, without
-// provider text: the provider's name could not be resolved, it could not be
-// reached, its certificate or TLS handshake failed, it did not answer in
-// time, or it answered with a failure or failed in another way.
+// provider text. The list is fixed, so a class that is stored, logged, or
+// returned by the API reveals nothing about a destination or an answer.
 const (
-	DeliveryClassDNS      = "dns"
-	DeliveryClassConnect  = "connect"
-	DeliveryClassTLS      = "tls"
-	DeliveryClassTimeout  = "timeout"
+	// The provider's name could not be resolved, it could not be reached,
+	// its certificate or TLS handshake failed, or it did not answer in time.
+	DeliveryClassDNS     = "dns"
+	DeliveryClassConnect = "connect"
+	DeliveryClassTLS     = "tls"
+	DeliveryClassTimeout = "timeout"
+	// The provider refused the credentials or the access, does not know the
+	// address of the destination, refused the message, accepts no more
+	// messages for now, or had a problem of its own.
+	DeliveryClassCredentials = "credentials"
+	DeliveryClassNotFound    = "not_found"
+	DeliveryClassRejected    = "rejected"
+	DeliveryClassRateLimited = "rate_limited"
+	DeliveryClassServerError = "server_error"
+	// The provider answered with a redirect that does not lead the message
+	// to another address.
+	DeliveryClassRedirect = "redirect"
+	// Some recipients of the destination did not get the alert, and others
+	// did.
+	DeliveryClassRecipients = "recipients"
+	// The send failed in another way.
 	DeliveryClassProvider = "provider"
 )
 
-var deliveryFailureClasses = []string{DeliveryClassDNS, DeliveryClassConnect, DeliveryClassTLS, DeliveryClassTimeout, DeliveryClassProvider}
+// DeliveryFailureClasses returns every class of a failed send.
+func DeliveryFailureClasses() []string {
+	return []string{
+		DeliveryClassDNS, DeliveryClassConnect, DeliveryClassTLS, DeliveryClassTimeout,
+		DeliveryClassCredentials, DeliveryClassNotFound, DeliveryClassRejected, DeliveryClassRateLimited, DeliveryClassServerError,
+		DeliveryClassRedirect, DeliveryClassRecipients, DeliveryClassProvider,
+	}
+}
 
 // DeliveryFailure is a redacted send failure: one of the delivery error
 // sentinels, such as ErrDeliveryProvider, and the class of the failure, one
@@ -136,7 +164,7 @@ func (f *DeliveryFailure) Unwrap() error { return f.Err }
 // when err has none.
 func deliveryErrorClass(err error) string {
 	var failure *DeliveryFailure
-	if errors.As(err, &failure) && slices.Contains(deliveryFailureClasses, failure.Class) {
+	if errors.As(err, &failure) && slices.Contains(DeliveryFailureClasses(), failure.Class) {
 		return failure.Class
 	}
 	return ""
@@ -159,26 +187,28 @@ func errorKindFingerprint(code, class string) string {
 }
 
 // errorKindFingerprints holds every fingerprint that deliveryErrorFingerprint
-// can return.
-var errorKindFingerprints = sync.OnceValue(func() map[string]struct{} {
-	fingerprints := map[string]struct{}{}
+// can return, with the class that it was made of.
+var errorKindFingerprints = sync.OnceValue(func() map[string]string {
+	fingerprints := map[string]string{}
 	for _, code := range deliveryErrorCodes {
-		for _, class := range append([]string{""}, deliveryFailureClasses...) {
-			fingerprints[errorKindFingerprint(code, class)] = struct{}{}
+		for _, class := range append(DeliveryFailureClasses(), "") {
+			fingerprints[errorKindFingerprint(code, class)] = class
 		}
 	}
 	return fingerprints
 })
 
-// currentErrorFingerprint returns a stored fingerprint when it is one that
-// deliveryErrorFingerprint returns, and "" otherwise. Earlier releases stored
-// a digest of the error text, which held a digest of the destination URL, so
-// such a value is never returned.
-func currentErrorFingerprint(stored string) string {
-	if _, ok := errorKindFingerprints()[stored]; ok {
-		return stored
+// currentErrorFingerprint returns a stored fingerprint and its class when it
+// is one that deliveryErrorFingerprint returns, and "" otherwise. The class is
+// not stored by itself: only a fixed fingerprint names one. Earlier releases
+// stored a digest of the error text, which held a digest of the destination
+// URL, so such a value is never returned.
+func currentErrorFingerprint(stored string) (fingerprint, class string) {
+	class, known := errorKindFingerprints()[stored]
+	if !known {
+		return "", ""
 	}
-	return ""
+	return stored, class
 }
 
 func deliverySelectorFingerprint(selector string) string {
@@ -193,6 +223,16 @@ func ensureDeliveryHealthTx(ctx context.Context, tx contextExecer, selector stri
 	}
 	_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO notification_delivery_health(destination_identity,updated_at) VALUES(?,?)`, identity, now.UTC().Format(time.RFC3339Nano))
 	return err
+}
+
+// recordDeliverySentTx records in the health of a destination that an alert was
+// sent, and why some of its recipients did not get it when sendErr is
+// ErrDeliveryPartial.
+func recordDeliverySentTx(ctx context.Context, tx contextExecer, selector string, sendErr error, now time.Time) error {
+	if err := recordDeliverySuccessTx(ctx, tx, selector, now); err != nil || sendErr == nil {
+		return err
+	}
+	return recordDeliveryFailureTx(ctx, tx, selector, sendErr, false, now)
 }
 
 func recordDeliverySuccessTx(ctx context.Context, tx contextExecer, selector string, now time.Time) error {
@@ -302,7 +342,7 @@ func listDeliveryHealth(ctx context.Context, reader *sql.DB, healthQuery string,
 			rows.Close()
 			return nil, err
 		}
-		item.LastErrorFingerprint = currentErrorFingerprint(item.LastErrorFingerprint)
+		item.LastErrorFingerprint, item.LastErrorClass = currentErrorFingerprint(item.LastErrorFingerprint)
 		item.LastSuccessAt = scanTime(success)
 		item.LastFailureAt = scanTime(failure)
 		item.LastTerminalAt = scanTime(terminal)

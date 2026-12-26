@@ -1,5 +1,6 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { changeKindLabel, changeTargetLabel, hostHasNoRoute, hostPortsLabel, hostStatusLabel, jobStatePresentation, scanOutcomeTone, severityLabel, severityTone, statusReasonLabel } from './status'
+import { changeKindLabel, changeTargetLabel, deliveryFailureLabel, hostHasNoRoute, hostPortsLabel, hostStatusLabel, jobStatePresentation, scanOutcomeTone, severityLabel, severityTone, statusReasonLabel } from './status'
 
 describe('shared status presentation', () => {
   it('uses consistent job labels and tones', () => {
@@ -70,5 +71,22 @@ describe('shared status presentation', () => {
     expect(statusReasonLabel('no-link-response')).toBe('no answer at this address on the local network')
     expect(statusReasonLabel('nmap-host-timeout')).toBe('nmap-host-timeout')
     expect(statusReasonLabel()).toBeUndefined()
+  })
+
+  it('says why a delivery failed for every class that the server knows', () => {
+    const source = readFileSync('internal/store/notification_delivery.go', 'utf8')
+    const classes = [...source.matchAll(/^\tDeliveryClass\w+\s*= "(\w+)"$/gm)].map(match => match[1])
+    expect(classes).toContain('credentials')
+    expect(classes).toContain('provider')
+    const labels = classes.filter(name => name !== 'provider').map(name => deliveryFailureLabel({ last_error_class: name, last_error_code: 'delivery_failed' }))
+    expect(labels).not.toContain('delivery_failed')
+    expect(new Set(labels).size).toBe(classes.length - 1)
+  })
+
+  it('shows the error code of a failure without a class that has a label', () => {
+    expect(deliveryFailureLabel({ last_error_class: 'provider', last_error_code: 'delivery_failed' })).toBe('delivery_failed')
+    expect(deliveryFailureLabel({ last_error_class: 'added_later', last_error_code: 'delivery_failed' })).toBe('delivery_failed')
+    expect(deliveryFailureLabel({ last_error_code: 'destination_excluded' })).toBe('destination_excluded')
+    expect(deliveryFailureLabel({})).toBe('')
   })
 })

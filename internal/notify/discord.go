@@ -31,7 +31,7 @@ func sendToService(service types.Service, rawURL, message string, recorder *send
 	case *discord.Service:
 		return service.SendItems(discordEmbeds(message), params)
 	case *smtp.Service:
-		return sendMail(rawURL, message, recorder.accept)
+		return sendMail(rawURL, message, recorder)
 	case *generic.Service:
 		recorder.acceptOnStatus()
 	}

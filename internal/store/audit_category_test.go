@@ -150,6 +150,10 @@ var notAuditActions = map[string]bool{
 	"liveness.lock":               true, // Scanner identity liveness reference lock file.
 	"banner.ports":                true, // NSE script arguments.
 	"banner.timeout":              true,
+
+	// The hosts of a Google Apps Script web app and of its output.
+	"script.google.com":            true,
+	"script.googleusercontent.com": true,
 }
 
 // Every string in the non-test sources that looks like an audit action is

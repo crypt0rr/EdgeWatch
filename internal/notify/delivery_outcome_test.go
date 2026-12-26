@@ -94,6 +94,13 @@ func TestNotificationChildExitStatusReportsFailureClass(t *testing.T) {
 		{childExitConnect, store.ErrDeliveryProvider, store.DeliveryClassConnect},
 		{childExitTLS, store.ErrDeliveryProvider, store.DeliveryClassTLS},
 		{childExitTimeout, ErrNotificationProviderTimeout, store.DeliveryClassTimeout},
+		{childExitCredentials, store.ErrDeliveryProvider, store.DeliveryClassCredentials},
+		{childExitNotFound, store.ErrDeliveryProvider, store.DeliveryClassNotFound},
+		{childExitRejected, store.ErrDeliveryProvider, store.DeliveryClassRejected},
+		{childExitRateLimited, store.ErrDeliveryProvider, store.DeliveryClassRateLimited},
+		{childExitServerError, store.ErrDeliveryProvider, store.DeliveryClassServerError},
+		{childExitRedirect, store.ErrDeliveryProvider, store.DeliveryClassRedirect},
+		{childExitRecipients, store.ErrDeliveryPartial, store.DeliveryClassRecipients},
 		{1, store.ErrDeliveryProvider, store.DeliveryClassProvider},
 		{2, store.ErrDeliveryProvider, store.DeliveryClassProvider},
 	} {
@@ -106,6 +113,25 @@ func TestNotificationChildExitStatusReportsFailureClass(t *testing.T) {
 		if tc.status == childExitTimeout && !errors.Is(err, ErrNotificationSendIndeterminate) {
 			t.Errorf("exit %d: a provider timeout must stay indeterminate: %v", tc.status, err)
 		}
+	}
+}
+
+// Every class except the general one has its own exit status.
+func TestEveryFailureClassHasAnExitStatus(t *testing.T) {
+	t.Parallel()
+	statuses := map[int]string{0: "success", 1: "general failure", 2: "crash", childExitExcluded: "excluded"}
+	for _, class := range store.DeliveryFailureClasses() {
+		code, ok := childExitCodes[class]
+		if class == store.DeliveryClassProvider {
+			if ok {
+				t.Errorf("the general class has the exit status %d", code)
+			}
+			continue
+		}
+		if other, used := statuses[code]; !ok || used {
+			t.Errorf("class %q has the exit status %d of %q", class, code, other)
+		}
+		statuses[code] = class
 	}
 }
 
@@ -352,6 +378,25 @@ func TestSentDeliveryResultSurvivesWriterContention(t *testing.T) {
 				t.Fatalf("delivery = %+v, want it unrecorded", row)
 			}
 		})
+	}
+}
+
+// An alert that only some recipients received is reported too when its result
+// cannot be recorded, because it may be sent again.
+func TestPartialDeliveryThatIsNotRecordedIsReported(t *testing.T) {
+	previousWindow, previousDelay := deliveryResultRetryWindow, deliveryResultRetryDelay
+	deliveryResultRetryWindow, deliveryResultRetryDelay = 0, 0
+	t.Cleanup(func() { deliveryResultRetryWindow, deliveryResultRetryDelay = previousWindow, previousDelay })
+	notifier, db, _ := queuedManagedDelivery(t, "generic://203.0.113.10/alerts")
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	delivery := store.Delivery{ID: 1, ClaimToken: "claim"}
+	if err := notifier.recordResult(context.Background(), delivery, failureOfClass(store.DeliveryClassRecipients)); !errors.Is(err, ErrDeliveryResultNotRecorded) {
+		t.Fatalf("result = %v, want a sent alert that is not recorded", err)
+	}
+	if err := notifier.recordResult(context.Background(), delivery, failureOfClass(store.DeliveryClassRejected)); err == nil || errors.Is(err, ErrDeliveryResultNotRecorded) {
+		t.Fatalf("result = %v, want the failure of the database only", err)
 	}
 }
 

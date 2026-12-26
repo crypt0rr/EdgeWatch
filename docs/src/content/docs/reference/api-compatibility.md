@@ -563,6 +563,14 @@ routes for a unit's destinations:
 | `last_error_code` in destination responses | Can be `provider_timeout`, for a provider that did not answer in time, and `destination_excluded`. |
 | `last_error_fingerprint` in destination responses | Identifies the kind of failure: its error code and class only, the same for every destination. A fingerprint stored by an earlier release, which the destination URL determined, is left out. |
 
+v0.48.0 adds why a delivery failed:
+
+| Endpoint | Change |
+| --- | --- |
+| `last_error_class` in destination responses | New. The class of the last failure, from a fixed list: `dns`, `connect`, `tls`, `timeout`, `credentials`, `not_found`, `rejected`, `rate_limited`, `server_error`, `redirect`, `recipients`, or `provider` for any other failure of a send. [Why a delivery failed](/user-guide/notifications/#why-a-delivery-failed) explains them. It is left out when the last failure has no class and after a delivery that succeeded. A failure from before the upgrade has the class that was known then, such as `dns` or `provider`. A later release can add classes. |
+| `last_error_code` in destination responses | Can be `partly_delivered`: the last alert was sent, but not every recipient of an e-mail destination received it. It comes with a `last_success_at` of the same time and uses no retry. |
+| `POST /api/v1/notifications/destinations/{id}/test` | The message of `502 notification_failed` ends with the reason, such as "notification destination delivery failed: the provider refused the credentials or the access". The texts are fixed and never repeat the provider or the URL. A test that not every recipient received gets this answer too. |
+
 `GET /api/v1/notifications/destinations/{id}/deliveries` and
 `POST /api/v1/notifications/destinations/{id}/deliveries/redeliver` need
 `notifications.manage`, so only a unit's administrators can use them; an

@@ -338,18 +338,37 @@ in-process helpers restore the guards when their send returns.
 A nil error from a provider does not prove delivery: Shoutrrr's Telegram
 service returns nil after a refused connection and after an error answer that
 is not Telegram's JSON. The child therefore puts a `sendRecorder` in front of
-the default HTTP client's transport, with and without a destination policy,
-and reports the first request that failed when the provider reports nothing.
+the transport of the default HTTP client, and of a client that a provider
+creates for itself, with and without a destination policy, and reports the
+first request that failed when the provider reports nothing.
 `TestEveryHTTPProviderReportsAFailedRequest` sends through every HTTP provider
 and fails when one of them hides a refused connection or an error status. The
 recorder does not read answers, so a Telegram answer with status 200 that is
 not a success, such as a page from a proxy on the way, still counts as a
 delivery.
 
+The recorder also refuses a redirect after which Go's client would send no
+message, because the page that it leads to can answer with 200. The one
+exception, `isAppsScriptOutput`, is the redirect of a Google Apps Script web
+app, which [Google
+documents](https://developers.google.com/apps-script/guides/content#redirects)
+for the output of a script that has run.
+
+The child reports the class of a failure with its exit status, and the daemon
+learns nothing else about it. The classes are the `DeliveryClass` names in
+`internal/store/notification_delivery.go`. `failureClass` in
+`internal/notify/process.go` takes them from the type of an error, from the HTTP
+status that the recorder saw, or from the reply code of a mail server. The
+database stores a class only as part of the error fingerprint, which
+`ListDeliveryHealth` turns back into it. A new class needs an exit status, a
+text in `deliveryFailureReasons` for a destination test and in `src/status.ts`
+for the console, and a row in the [notifications
+guide](/user-guide/notifications/#why-a-delivery-failed). Never derive a text
+from an answer.
+
 `limitAnswers` in `internal/notify/answers.go` limits what the child reads of an
 answer: the body to `maxProviderAnswer`, and the header to
-`maxProviderAnswerHeader`. It is behind the recorder on the default client, and
-`limitProviderClient` adds it to a client that a provider creates for itself.
+`maxProviderAnswerHeader`. It is behind the recorder on each client.
 The provider sees a complete answer that ends at the limit. When a provider
 timeout ends a send, the recorder still reports a delivery if the provider had
 accepted the alert: `sendToService` tells it that a generic webhook accepts an
@@ -359,7 +378,11 @@ every HTTP provider to a server that does not stop answering.
 Shoutrrr's SMTP service offers no way to limit what it reads. `sendMail` in
 `internal/notify/mail.go` therefore has its own session, with the settings that
 Shoutrrr reads from the URL, on a connection that has the limit.
-`TestMailMatchesShoutrrrService` compares what both send.
+`TestMailMatchesShoutrrrService` compares what both send. Shoutrrr's service
+also stops at the first recipient that the server refuses. `sendMail` goes on
+with the others, and with a new session when the server ends one. A send that
+reached some recipients is `store.ErrDeliveryPartial`: the delivery is recorded
+as sent, and the destination's health keeps the failure.
 
 `Notifier.deliverDue` claims one delivery for each free worker, and
 `deliveryTurns` in `internal/notify/turns.go` chooses it from the oldest due
@@ -371,7 +394,9 @@ Shoutrrr refuses a message above 4,096 bytes for Telegram and above 10,000
 bytes for Zulip before it sends anything, and Discord refuses a message above
 6,000 characters. `messageLimits` in `internal/notify/notify.go` holds these
 limits, less the title that Discord and Telegram count too, and
-`engine.FormatEventWithin` shortens an alert to them.
+`engine.FormatEventWithin` shortens an alert to them. The limit for ntfy is one
+byte below the default `message-size-limit` of its server, because older
+versions treat a message of exactly that size as too long.
 
 EdgeWatch does not use the message splitting of Shoutrrr's Discord service,
 which overwrites lines that it has not sent yet. `discordEmbeds` in

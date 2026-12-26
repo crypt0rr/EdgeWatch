@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"io"
 	"net/http"
 	"regexp"
 	"slices"
@@ -21,7 +22,11 @@ import (
 const (
 	discordExample = "discord://token@id"
 	zulipExample   = "zulip://mail:key@target.example/?stream=foo&topic=bar"
+	ntfyExample    = "ntfy://target.example/alerts"
 )
+
+// ntfyMessageLimit is the default message-size-limit of an ntfy server.
+const ntfyMessageLimit = 4096
 
 // acceptedBy answers as the provider does when it accepts a message.
 func acceptedBy(provider string) http.HandlerFunc {
@@ -51,6 +56,15 @@ func receivedText(t *testing.T, provider string, r *http.Request) string {
 			t.Error(err)
 		}
 		return r.PostForm.Get("content")
+	case "ntfy":
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		if len(body) >= ntfyMessageLimit {
+			t.Errorf("ntfy receives %d bytes, which some versions do not accept as a message", len(body))
+		}
+		return string(body)
 	}
 	var payload struct {
 		Text      string `json:"text"`
@@ -67,8 +81,8 @@ func receivedText(t *testing.T, provider string, r *http.Request) string {
 
 // An alert with many changes reaches the providers that refuse a long
 // message: the test sends it through their own code and applies the limits of
-// Discord and of Telegram, 4096 UTF-16 units including the title, to what they
-// receive.
+// Discord, of Telegram, 4096 UTF-16 units including the title, and of ntfy to
+// what they receive.
 func TestAlertWithManyChangesFitsTheProvider(t *testing.T) {
 	server := newProviderServer(t)
 	policy := destinationTestPolicy(t)
@@ -89,6 +103,9 @@ func TestAlertWithManyChangesFitsTheProvider(t *testing.T) {
 		{"zulip", zulipExample, 100, false, false},
 		{"zulip", zulipExample, 300, false, true},
 		{"zulip", zulipExample, 300, true, true},
+		{"ntfy", ntfyExample, 40, false, false},
+		{"ntfy", ntfyExample, 200, false, true},
+		{"ntfy", ntfyExample, 200, true, true},
 	} {
 		name := fmt.Sprintf("%s, %d changes, late = %t", tc.provider, tc.changes, tc.late)
 		var text string
@@ -130,7 +147,7 @@ func TestAlertWithManyChangesFitsTheProvider(t *testing.T) {
 // The delivery of a queued alert applies the limit of its destination.
 func TestQueuedAlertWithManyChangesIsDelivered(t *testing.T) {
 	server := newProviderServer(t)
-	for provider, rawURL := range map[string]string{"discord": discordExample, "telegram": telegramOneChat} {
+	for provider, rawURL := range map[string]string{"discord": discordExample, "ntfy": ntfyExample, "telegram": telegramOneChat} {
 		var text string
 		server.set(false, func(w http.ResponseWriter, r *http.Request) {
 			text = receivedText(t, provider, r)
@@ -167,7 +184,7 @@ func TestQueuedAlertWithManyChangesIsDelivered(t *testing.T) {
 func TestMessageLimitIncludesTheLateAlertLine(t *testing.T) {
 	t.Parallel()
 	for provider, rawURL := range providerExampleURLs {
-		want := map[string]int{"discord": 5991, "telegram": 4086, "zulip": 10000}[provider]
+		want := map[string]int{"discord": 5991, "ntfy": 4095, "telegram": 4086, "zulip": 10000}[provider]
 		if got := messageLimit(rawURL); got != want {
 			t.Errorf("%s: limit = %d, want %d", provider, got, want)
 		}

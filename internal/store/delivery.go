@@ -190,8 +190,13 @@ var (
 	// is an address that the deployment's target policy refuses.
 	ErrDeliveryDestinationExcluded = errors.New("notification destination address is not allowed")
 	ErrDeliveryProvider            = errors.New("notification provider failed")
-	ErrDeliveryProviderPanic       = errors.New("notification provider panicked")
-	ErrDeliveryIndeterminate       = errors.New("notification send outcome is indeterminate")
+	// ErrDeliveryPartial reports an alert that some of the recipients of one
+	// destination received. The delivery is sent, because a retry would
+	// repeat the alert for them, and the destination's health shows the
+	// failure.
+	ErrDeliveryPartial       = errors.New("notification did not reach every recipient")
+	ErrDeliveryProviderPanic = errors.New("notification provider panicked")
+	ErrDeliveryIndeterminate = errors.New("notification send outcome is indeterminate")
 	// ErrDeliveryProviderTimeout reports a provider that did not answer
 	// within its timeout. It is indeterminate, because the provider may have
 	// accepted the message, but it is the provider's failure, not the
@@ -841,7 +846,8 @@ func (ss *SystemStore) DeliveryResult(ctx context.Context, id int64, sendErr err
 }
 
 // DeliveryResultClaim records the outcome of the claimed delivery: sent, or
-// a failure that is retried later or ends the delivery for good.
+// a failure that is retried later or ends the delivery for good. With
+// ErrDeliveryPartial it is sent, with a failure in the destination's health.
 func (ss *SystemStore) DeliveryResultClaim(ctx context.Context, id int64, claim string, sendErr error) error {
 	if claim == "" {
 		return ErrDeliveryClaimLost
@@ -860,6 +866,7 @@ func (ss *SystemStore) DeliveryResultClaim(ctx context.Context, id int64, claim 
 		return err
 	}
 	now := time.Now().UTC()
+	sent := sendErr == nil || errors.Is(sendErr, ErrDeliveryPartial)
 	if windowID != "" {
 		var linkedWindowID string
 		if err := tx.QueryRowContext(ctx, `SELECT quiet.id FROM change_windows AS quiet JOIN jobs AS j ON j.id=quiet.job_id WHERE quiet.id=? AND j.tenant_id=?`, windowID, tenantID).Scan(&linkedWindowID); err != nil {
@@ -871,7 +878,7 @@ func (ss *SystemStore) DeliveryResultClaim(ctx context.Context, id int64, claim 
 	}
 	if changeWindowEventType(eventType) {
 		if coalesceAfter != 0 {
-			if sendErr == nil {
+			if sent {
 				result, err := applyOutboxTransition(ctx, tx, outboxCompleteCoalesced,
 					`id=? AND sent_at IS NULL AND claim_token=?`, []any{id, claim},
 					outboxChange("sent_at", outboxSet, "?", now.Format(time.RFC3339Nano)),
@@ -887,7 +894,7 @@ func (ss *SystemStore) DeliveryResultClaim(ctx context.Context, id int64, claim 
 				if affected, _ := result.RowsAffected(); affected != 1 {
 					return ErrDeliveryClaimLost
 				}
-				if err := recordDeliverySuccessTx(ctx, tx, destination, now); err != nil {
+				if err := recordDeliverySentTx(ctx, tx, destination, sendErr, now); err != nil {
 					return err
 				}
 				return tx.Commit()
@@ -906,7 +913,7 @@ func (ss *SystemStore) DeliveryResultClaim(ctx context.Context, id int64, claim 
 			return tx.Commit()
 		}
 	}
-	if sendErr == nil {
+	if sent {
 		result, err := applyOutboxTransition(ctx, tx, outboxCompleteSent,
 			`id=? AND sent_at IS NULL AND claim_token=?`, []any{id, claim},
 			outboxChange("sent_at", outboxSet, "?", now.Format(time.RFC3339Nano)),
@@ -921,7 +928,7 @@ func (ss *SystemStore) DeliveryResultClaim(ctx context.Context, id int64, claim 
 		if affected, _ := result.RowsAffected(); affected != 1 {
 			return ErrDeliveryClaimLost
 		}
-		if err := recordDeliverySuccessTx(ctx, tx, destination, now); err != nil {
+		if err := recordDeliverySentTx(ctx, tx, destination, sendErr, now); err != nil {
 			return err
 		}
 		return tx.Commit()

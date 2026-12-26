@@ -610,12 +610,12 @@ func (s *Server) writeNotificationError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusGatewayTimeout, "notification_timeout", "the destination did not answer in time; the message may still arrive", nil)
 	case isUnique(err):
 		writeError(w, http.StatusConflict, "conflict", "notification name is already in use", map[string]string{"name": "notification name is already in use"})
-	case errors.Is(err, store.ErrDeliveryProvider), strings.Contains(lower, "notification delivery failed"):
+	case errors.Is(err, store.ErrDeliveryPartial), errors.Is(err, store.ErrDeliveryProvider), strings.Contains(lower, "notification delivery failed"):
 		// A managed destination test reached the provider, but the provider
 		// rejected or could not deliver the message. Report this as a bad
 		// gateway so clients can distinguish destination failures from an
 		// EdgeWatch configuration/server error (500).
-		writeError(w, http.StatusBadGateway, "notification_failed", "notification destination delivery failed", nil)
+		writeError(w, http.StatusBadGateway, "notification_failed", deliveryFailureMessage(err), nil)
 	case strings.Contains(lower, "notification url"), strings.Contains(lower, "notification name"):
 		field := "url"
 		if strings.Contains(lower, "name") {
@@ -625,6 +625,34 @@ func (s *Server) writeNotificationError(w http.ResponseWriter, err error) {
 	default:
 		writeError(w, http.StatusInternalServerError, "notification_failed", "notification configuration could not be saved", nil)
 	}
+}
+
+// deliveryFailureReasons explains the classes of a failed send. The texts are
+// fixed: the class is all that is known about a failure, so an answer cannot
+// repeat the provider or name the URL.
+var deliveryFailureReasons = map[string]string{
+	store.DeliveryClassDNS:         "the server's name did not resolve",
+	store.DeliveryClassConnect:     "no connection to the server",
+	store.DeliveryClassTLS:         "the server's certificate or TLS connection was not accepted",
+	store.DeliveryClassTimeout:     "the provider did not answer in time",
+	store.DeliveryClassCredentials: "the provider refused the credentials or the access",
+	store.DeliveryClassNotFound:    "the provider does not know the destination's address",
+	store.DeliveryClassRejected:    "the provider refused the message",
+	store.DeliveryClassRateLimited: "the provider accepts no more messages for now",
+	store.DeliveryClassServerError: "the provider reported a problem of its own",
+	store.DeliveryClassRedirect:    "the provider redirected the request without the message; use the final address",
+	store.DeliveryClassRecipients:  "the mail server did not accept the message for every recipient; the others received it",
+}
+
+func deliveryFailureMessage(err error) string {
+	const message = "notification destination delivery failed"
+	var failure *store.DeliveryFailure
+	if errors.As(err, &failure) {
+		if reason, ok := deliveryFailureReasons[failure.Class]; ok {
+			return message + ": " + reason
+		}
+	}
+	return message
 }
 
 // allowNotificationTest rate-limits by session, or by resolved client address

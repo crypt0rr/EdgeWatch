@@ -62,9 +62,12 @@ func (a *App) maintenanceLogger() *slog.Logger {
 	return a.Logger
 }
 
-// runMaintenancePass prunes expired sessions and history and expires scan
-// cycles. Each step recovers from its own panic, so a defect in one does not
-// skip the others; panicked reports whether one did.
+// runMaintenancePass prunes expired sessions and history, gives free database
+// space back to the file system, and expires scan cycles. Each step recovers
+// from its own panic, so a defect in one does not skip the others; panicked
+// reports whether one did. The free space comes before the history: the space
+// that is free then is what a day of scans did not use, and the space that the
+// expired history leaves is for the next day of scans.
 func (a *App) runMaintenancePass(ctx context.Context, system *store.SystemStore, pruneHistory func(context.Context, time.Time) (store.PruneStats, error), startup bool) (panicked bool) {
 	logger := a.maintenanceLogger()
 	step := func(name string, run func()) {
@@ -75,6 +78,7 @@ func (a *App) runMaintenancePass(ctx context.Context, system *store.SystemStore,
 		finished = true
 	}
 	step("sessions", func() { a.pruneExpiredSessions(ctx, logger, startup) })
+	step("free-space", func() { returnFreeDatabaseSpace(ctx, logger, system, startup) })
 	step("retention", func() { a.pruneRetainedHistory(ctx, logger, pruneHistory, startup) })
 	step("cycle-expiry", func() { expireScanCycles(ctx, logger, system, startup) })
 	return panicked
@@ -98,6 +102,24 @@ func (a *App) pruneExpiredSessions(ctx context.Context, logger *slog.Logger, sta
 	}
 }
 
+func returnFreeDatabaseSpace(ctx context.Context, logger *slog.Logger, system *store.SystemStore, startup bool) {
+	stats, err := system.ReturnFreeSpace(ctx)
+	if err != nil && !errors.Is(err, context.Canceled) {
+		message := "returning free database space failed"
+		if startup {
+			message = "startup " + message
+		}
+		logger.Error(message, "error", err)
+	}
+	if stats.ReturnedPages > 0 || stats.Deferred {
+		message := "free database space returned"
+		if startup {
+			message = "startup " + message
+		}
+		logger.Info(message, "bytes", stats.ReturnedBytes, "pages", stats.ReturnedPages, "free_pages", stats.FreePages, "deferred", stats.Deferred)
+	}
+}
+
 func (a *App) pruneRetainedHistory(ctx context.Context, logger *slog.Logger, pruneHistory func(context.Context, time.Time) (store.PruneStats, error), startup bool) {
 	stats, err := pruneHistory(ctx, time.Now().Add(-a.Config.Retention.Value()))
 	if err != nil {
@@ -113,7 +135,7 @@ func (a *App) pruneRetainedHistory(ctx context.Context, logger *slog.Logger, pru
 		if startup {
 			message = "startup " + message
 		}
-		logger.Info(message, "rows", stats.Total(), "scans", stats.Scans, "events", stats.Events, "sent_outbox", stats.SentOutbox, "failed_outbox", stats.FailedOutbox, "quarantined_outbox", stats.QuarantinedOutbox, "revisions", stats.Revisions, "cycles", stats.Cycles, "fts_optimized", stats.FTSOptimized, "reclaimed_pages", stats.ReclaimedPages)
+		logger.Info(message, "rows", stats.Total(), "scans", stats.Scans, "events", stats.Events, "sent_outbox", stats.SentOutbox, "failed_outbox", stats.FailedOutbox, "quarantined_outbox", stats.QuarantinedOutbox, "revisions", stats.Revisions, "cycles", stats.Cycles, "fts_optimized", stats.FTSOptimized)
 	}
 }
 

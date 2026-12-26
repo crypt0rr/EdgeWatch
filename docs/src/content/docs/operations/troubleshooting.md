@@ -53,7 +53,8 @@ failures. Once the daemon has opened its database, the status-known metric is
 present whenever scheduled backups are enabled; it is zero when the status
 file is missing, unreadable, belongs to another configured directory, or has
 no recorded outcome. This keeps an unavailable status visible while the
-failure and last-success metrics are omitted. For example:
+failure and last-success metrics are omitted. Alert on the time of the last
+success too, because backups that stopped add no failure. For example:
 
 ```yaml
 groups:
@@ -69,6 +70,12 @@ groups:
         annotations:
           summary: EdgeWatch scheduled backups are failing
           description: The scheduled backup failure count is {{ $value }}.
+      - alert: EdgeWatchBackupOverdue
+        # Replace 172800 seconds with two intervals of your backup.schedule.
+        expr: time() - edgewatch_backup_last_success_timestamp_seconds > 172800 and edgewatch_backup_last_success_timestamp_seconds > 0
+        annotations:
+          summary: EdgeWatch scheduled backups are overdue
+          description: The newest good scheduled backup is {{ $value | humanizeDuration }} old.
       - alert: EdgeWatchScannerIdentitiesUnreachable
         # Replace 40 with your scheduler.max_concurrent_scans.
         expr: sum without (state) (edgewatch_scanner_identities{state=~"active|free"}) < 40
@@ -82,7 +89,11 @@ outcome. A failure alert remains active when that outcome still reports
 failures. Both clear after a successful backup is recorded for the configured
 directory; a directory change, a timestamp without a backup filename, or a
 missing status file does not count as recovery. The daemon's durable
-deployment alert follows the same recovery rule.
+deployment alert follows the same recovery rule. The overdue alert covers a
+host or container that is off at each planned time: a
+[missed backup](/operations/backup-recovery/#scheduled-backups) is not a
+failure. It stays silent until the first backup succeeds; the unknown-status
+alert covers that time.
 
 The Prometheus rule compares shared pool capacity with
 `scheduler.max_concurrent_scans`: `active` plus `free` excludes quarantined
@@ -358,3 +369,11 @@ rollback-journal database, SQLite may leave a hot `-journal` file. The next
 daemon start rolls back that incomplete transaction before checking the daemon
 lease; it still refuses startup if the lease is live or malformed. The
 read-only `edgewatch verify` command does not recover the live database.
+
+## The database file stays large
+
+The file does not shrink at once after you delete a job or shorten
+`retention`. SQLite keeps the space inside the file and uses it again, and the
+daily cleanup gives back what is too much. See
+[Free space in the database file](/operations/backup-recovery/#free-space-in-the-database-file)
+for how long that takes, and for the way to get a compact file at once.

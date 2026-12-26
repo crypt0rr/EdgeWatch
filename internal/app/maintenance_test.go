@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -169,6 +171,94 @@ func TestRunMaintenancePassContinuesAfterFailures(t *testing.T) {
 		if !strings.Contains(logs.String(), expected) {
 			t.Errorf("maintenance log missing %q: %s", expected, logs.String())
 		}
+	}
+}
+
+// freeDatabasePages fills about the number of pages given and drops the rows
+// again, as the deletion of a job does with its history. It returns the number
+// of free pages in the database file.
+func freeDatabasePages(ctx context.Context, t *testing.T, db *store.Store, pages int) int {
+	t.Helper()
+	for _, statement := range []string{
+		`CREATE TABLE deleted_history(content BLOB)`,
+		`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<` + strconv.Itoa(pages) + `) INSERT INTO deleted_history SELECT zeroblob(3000) FROM seq`,
+		`DROP TABLE deleted_history`,
+	} {
+		if _, err := db.DB.ExecContext(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	return freeDatabasePageCount(ctx, t, db)
+}
+
+func freeDatabasePageCount(ctx context.Context, t *testing.T, db *store.Store) int {
+	t.Helper()
+	var free int
+	if err := db.DB.QueryRowContext(ctx, `PRAGMA freelist_count`).Scan(&free); err != nil {
+		t.Fatal(err)
+	}
+	return free
+}
+
+// The daily cleanup gives free space back to the file system also on a day
+// without expired history. It does so before it deletes expired history, so
+// the space that this leaves is there for the next scans.
+func TestRunMaintenancePassReturnsFreeSpaceBeforeRetention(t *testing.T) {
+	t.Parallel()
+	var logs bytes.Buffer
+	a, db := newLifecycleTestApp(t, schedulerFake{}, &logs)
+	ctx := context.Background()
+	free := freeDatabasePages(ctx, t, db, 1500)
+	if _, err := db.DB.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(db.FilePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	freeAtRetention := -1
+	if a.runMaintenancePass(ctx, db.System(), func(ctx context.Context, before time.Time) (store.PruneStats, error) {
+		freeAtRetention = freeDatabasePageCount(ctx, t, db)
+		return db.System().PruneWithStats(ctx, before)
+	}, false) {
+		t.Fatal("the pass panicked")
+	}
+	if freeAtRetention < 0 || freeAtRetention >= free {
+		t.Fatalf("%d pages are free when retention starts, %d before the pass; want fewer", freeAtRetention, free)
+	}
+	after, err := os.Stat(db.FilePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Size() >= before.Size() {
+		t.Fatalf("the database file has %d bytes after the pass, %d before", after.Size(), before.Size())
+	}
+	for _, expected := range []string{"free database space returned", "deferred=false", "history pruned", "scans=0"} {
+		if !strings.Contains(logs.String(), expected) {
+			t.Errorf("maintenance log missing %q: %s", expected, logs.String())
+		}
+	}
+
+	// The next pass has nothing to return and does not mention free space.
+	logs.Reset()
+	a.runMaintenancePass(ctx, db.System(), db.System().PruneWithStats, true)
+	if strings.Contains(logs.String(), "free database space") {
+		t.Errorf("a pass without free space logged it: %s", logs.String())
+	}
+
+	// A failure is logged, and a shutdown is not one.
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	returnFreeDatabaseSpace(canceled, a.Logger, db.System(), true)
+	if strings.Contains(logs.String(), "free database space") {
+		t.Errorf("a canceled pass logged free space: %s", logs.String())
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	returnFreeDatabaseSpace(ctx, a.Logger, db.System(), true)
+	if !strings.Contains(logs.String(), "startup returning free database space failed") {
+		t.Errorf("maintenance log misses the failure: %s", logs.String())
 	}
 }
 

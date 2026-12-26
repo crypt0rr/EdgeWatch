@@ -28,7 +28,6 @@ type PruneStats struct {
 	RDAPCache          int64
 	FTSOptimized       bool
 	FTSDeferred        bool
-	ReclaimedPages     int64
 }
 
 // retentionBatchSize bounds both lock duration and rollback cost. Retention
@@ -66,9 +65,10 @@ var defaultRetentionOptions = retentionOptions{parentBatchSize: retentionBatchSi
 // index cannot be optimized within this bounded window.
 const ftsMaintenanceBudget = 10 * time.Second
 
-// incrementalVacuumPageLimit caps the amount of file reclamation performed by
-// one retention pass. Full VACUUM is intentionally not run by the daemon: it
-// requires an exclusive lock and can pause scans for the size of the database.
+// incrementalVacuumPageLimit caps the free pages that one step of an
+// incremental vacuum returns to the file system. Full VACUUM is intentionally
+// not run by the daemon: it requires an exclusive lock and can pause scans for
+// the size of the database.
 const incrementalVacuumPageLimit = 1000
 
 // ftsMergePageLimit bounds the amount of FTS5 segment work performed for one
@@ -258,7 +258,6 @@ func (ss *SystemStore) pruneWithStats(ctx context.Context, before time.Time, opt
 		maintenance, maintenanceErr := ss.store.maintainSearchIndexes(ctx)
 		stats.FTSOptimized = maintenance.Optimized
 		stats.FTSDeferred = maintenance.Deferred
-		stats.ReclaimedPages = maintenance.ReclaimedPages
 		if maintenanceErr != nil {
 			return stats, maintenanceErr
 		}
@@ -310,17 +309,15 @@ func (ss *SystemStore) deleteIncidentReviewRetentionBatches(ctx context.Context,
 }
 
 type searchMaintenanceStats struct {
-	Optimized      bool
-	Deferred       bool
-	ReclaimedPages int64
+	Optimized bool
+	Deferred  bool
 }
 
-// maintainSearchIndexes compacts FTS5 segments after retention deletes and
-// performs a bounded incremental page vacuum when the database was created
-// with incremental auto-vacuum enabled. The operation is deliberately
-// best-effort in scope but returns errors so callers can surface a retryable
-// maintenance failure; all history deletions have already committed in
-// bounded transactions by this point.
+// maintainSearchIndexes compacts FTS5 segments after retention deletes. The
+// operation is deliberately best-effort in scope but returns errors so callers
+// can surface a retryable maintenance failure; all history deletions have
+// already committed in bounded transactions by this point. The pages that
+// both leave free stay in the file for the next scans; see ReturnFreeSpace.
 func (s *Store) maintainSearchIndexes(ctx context.Context) (searchMaintenanceStats, error) {
 	var stats searchMaintenanceStats
 	if err := ctx.Err(); err != nil {
@@ -339,31 +336,6 @@ func (s *Store) maintainSearchIndexes(ctx context.Context) (searchMaintenanceSta
 		}
 	}
 	stats.Optimized = true
-
-	var autoVacuum int64
-	if err := s.DB.QueryRowContext(maintenanceCtx, "PRAGMA auto_vacuum").Scan(&autoVacuum); err != nil {
-		return stats, maintenanceError(ctx, maintenanceCtx, &stats, "read auto-vacuum mode", err)
-	}
-	if autoVacuum != 2 { // SQLITE_AUTO vacuum incremental
-		return stats, nil
-	}
-	var before int64
-	if err := s.DB.QueryRowContext(maintenanceCtx, "PRAGMA freelist_count").Scan(&before); err != nil {
-		return stats, maintenanceError(ctx, maintenanceCtx, &stats, "read freelist", err)
-	}
-	if before == 0 {
-		return stats, nil
-	}
-	if _, err := s.DB.ExecContext(maintenanceCtx, fmt.Sprintf("PRAGMA incremental_vacuum(%d)", incrementalVacuumPageLimit)); err != nil {
-		return stats, maintenanceError(ctx, maintenanceCtx, &stats, "incremental vacuum", err)
-	}
-	var after int64
-	if err := s.DB.QueryRowContext(maintenanceCtx, "PRAGMA freelist_count").Scan(&after); err != nil {
-		return stats, maintenanceError(ctx, maintenanceCtx, &stats, "read freelist after vacuum", err)
-	}
-	if before > after {
-		stats.ReclaimedPages = before - after
-	}
 	return stats, nil
 }
 

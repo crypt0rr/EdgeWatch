@@ -122,11 +122,13 @@ export type ScheduledBackupStatus = {
   schedule: string
   keep: number
   next_run_at?: string
+  first_run_at?: string
   last_success_at?: string
   last_backup?: string
   last_backup_bytes?: number
   last_backup_schema_version?: number
   last_success_age_seconds?: number
+  overdue?: boolean
   last_failure_at?: string
   last_error?: string
   consecutive_failures: number

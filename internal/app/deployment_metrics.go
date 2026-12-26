@@ -55,7 +55,7 @@ func (a *App) deploymentHealthObservation(ctx context.Context, now time.Time) de
 			known := status.ConsecutiveFailures > 0 || status.hasSuccessfulBackup()
 			scheduleOnly := !status.NextRunAt.IsZero() && status.LastSuccessAt.IsZero() && status.LastBackup == "" && status.ConsecutiveFailures == 0
 			if known || scheduleOnly {
-				observed.backups = status.reported(now)
+				observed.backups = status.reported(now, backupLocation(a.Config))
 			}
 			// A schedule-only record can show when the first copy is due,
 			// but it cannot clear an existing failure or claim recovery.

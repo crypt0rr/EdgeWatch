@@ -24,7 +24,10 @@ func TestNewStoreEnablesIncrementalAutoVacuum(t *testing.T) {
 	}
 }
 
-func TestPruneOptimizesFTSAndReclaimsPages(t *testing.T) {
+// A retention pass that removes scans compacts the search indexes. The pages
+// that this leaves free stay in the file for the next scans; the next daily
+// cleanup gives back what those did not use, see ReturnFreeSpace.
+func TestPruneOptimizesFTSAndKeepsFreePages(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := filepath.Join(t.TempDir(), "retention.db")
@@ -79,8 +82,8 @@ func TestPruneOptimizesFTSAndReclaimsPages(t *testing.T) {
 	if err := s.DB.QueryRowContext(ctx, "PRAGMA page_count").Scan(&afterPages); err != nil {
 		t.Fatal(err)
 	}
-	if afterPages >= beforePages {
-		t.Fatalf("page count after retention = %d, before = %d; incremental vacuum did not reclaim storage", afterPages, beforePages)
+	if free := freePageCount(t, s); free == 0 || afterPages != beforePages {
+		t.Fatalf("page count after retention = %d with %d free, before = %d; want the free pages kept in the file", afterPages, free, beforePages)
 	}
 }
 

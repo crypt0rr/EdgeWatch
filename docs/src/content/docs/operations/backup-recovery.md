@@ -98,13 +98,68 @@ A restore, and its dry run, still validate a staged copy of the backup before
 anything is replaced, so a backup that `verify --from` accepted is checked
 again when it is restored.
 
-`edgewatch verify` also reports the database's `auto_vacuum` mode. A
-database created by v0.18.31 or later has `incremental` and returns the pages
-it frees to the filesystem; an older one has `none` and keeps them in the
-file, with the rows they held, until SQLite reuses them. A backup made with
-the backup command holds no free pages, but a raw copy of `./data` holds the
-entire database file. Deleting a business unit leaves no free page with the
+## Free space in the database file
+
+When history is deleted, SQLite keeps its space inside the database file as
+free pages and uses them again for new scans. The file therefore does not
+shrink at once after you delete a job or shorten `retention`. What happens to
+the free pages depends on the database's `auto_vacuum` mode, which
+`edgewatch verify` reports:
+
+- `incremental`, in a database created by v0.18.31 or later: the daily cleanup
+  gives free pages back to the filesystem while more than 10% of the file, and
+  more than about 4 MB, is free. The rest stays in the file for the next
+  scans.
+- `none`, in an older database: the free pages stay in the file until SQLite
+  uses them again.
+
+The cleanup runs when the daemon starts and then every 24 hours. It gives
+space back in small steps with pauses, so that scans and the console keep
+working, and stops after five minutes; the next cleanup continues.
+
+SQLite searches its list of free pages for each page that it gives back, so
+the cleanup is slower the more pages are free. About 1 GB of free pages usually
+goes back within a few days. With 4 GB free, one cleanup gives back only about
+10 to 200 MB, depending on the load of the host and on where the free pages are
+in the file, so several gigabytes can take weeks or months. To shrink such a
+file, [restore a fresh backup](#get-a-compact-file-at-once) instead.
+
+Two more things delay the cleanup:
+
+- It gives space back before it deletes expired history, because the next scans
+  can use the space of that history. After you shorten `retention`, the file
+  starts to shrink one day later.
+- A running backup keeps the file at its size. The cleanup waits for the
+  backup, within its five minutes.
+
+The daemon logs `free database space returned` with the number of `bytes`, the
+`free_pages` that are left, and `deferred=true` when the next cleanup has to
+continue.
+
+A raw copy of `./data` holds the entire database file, with its free pages and
+the rows they held. Deleting a business unit leaves no free page with the
 unit's rows in either mode.
+
+### Get a compact file at once
+
+A backup made with the backup command holds no free pages, so restoring a fresh
+one gives a compact file, in either mode. Stop the service before you take this
+backup, because the restore drops everything that is stored later. The backup
+command then needs `docker compose run`, since `exec` works only while the
+service runs:
+
+```console
+docker compose stop edgewatch
+docker compose run --rm --no-deps -T edgewatch backup \
+  --config /etc/edgewatch/config.yaml \
+  --out /var/lib/edgewatch/backups/edgewatch-compact.db \
+  --output json
+```
+
+Then [restore this backup](#restore-a-backup) and start the service again. A
+restore also signs everyone out and holds back pending notifications by
+default, and it needs disk space for the backup and one more copy of it. The
+`auto_vacuum` mode stays the same.
 
 ## Scheduled backups
 
@@ -133,14 +188,36 @@ with the host's own tools.
 Each scheduled backup is written as `edgewatch-scheduled-YYYYMMDDTHHMMSSZ.db`,
 with the UTC time it started, through the same code as the backup command, and
 checked in the same way before it is published. After a backup succeeds, the
-daemon removes its scheduled backups beyond `keep`, preserving the copy just
-verified even if the system clock moved backward and its filename sorts older
-than an existing copy. It considers only regular files with exactly that name
-and mode `0600`, so it never removes another file in the directory, such as a
-backup taken with the backup command under another name; do not give your own
-files that name. Retention is skipped if the verified copy is missing or is
-not eligible for rotation. A failed backup removes nothing, so the older good
-backups stay.
+daemon removes its scheduled backups beyond `keep`. It considers only regular
+files with exactly that name and mode `0600`, so it never removes another file
+in the directory, such as a backup taken with the backup command under another
+name; do not give your own files that name. A failed backup removes nothing,
+so the older good backups stay. A backup counts as failed too when the
+verified copy is no longer in the directory.
+
+The daemon always keeps the copy it just verified. It fills the other places
+with the newest copies dated before that one. Copies with a later date come
+last. They exist when the system clock moved back after they were made, for
+example because it was ahead for some time. The daemon logs a warning while
+there are such copies. After a small correction of the clock, a copy that is
+slightly newer can therefore go before older ones. When a copy with the time
+of the new backup exists already, the name of the new one gets the next free
+second.
+
+Some file systems, such as a CIFS share, give every file the same mode. A
+backup there is still a good one, but the daemon cannot recognize its own
+files, so it removes no old copy and the copies pile up. It logs a warning
+with the mode after each backup. Mount the CIFS share with `file_mode=0600`,
+or remove old copies yourself.
+
+A missed backup is not made up for. When the host or the container is off at
+the planned time, the daemon plans the next backup when it starts again, and
+takes no extra copy. While the daemon runs, it reads the clock at least once a
+minute. So a backup that became due while the machine was suspended, or when
+the clock was corrected, starts within about a minute. When the clock moves
+back by less than one interval of `backup.schedule`, the daemon does not
+repeat the last backup. After a longer jump back, it follows the schedule from
+the new time, so it can take a backup again for a time that already came.
 
 When an existing database needs a schema upgrade, the daemon also writes a
 verified backup immediately before migration starts. It is named
@@ -210,17 +287,32 @@ reported. `edgewatch health` prints it in `backups`: the `directory`,
 `schedule`, `keep`, `next_run_at`, the newest good backup as `last_backup`
 with `last_success_at`, `last_success_age_seconds`, its size, and its schema
 version, and the latest failure as `last_failure_at` and `last_error`, with
-`consecutive_failures` since the newest good backup. While the latest backup
-has failed, health adds a warning; it stays healthy, because monitoring still
-runs. The console shows the same failure as a banner on the platform status
-page and, in a deployment with one business unit, on the Overview of its
-administrators. Before the first attempt, health reports `next_run_at` while
-the backup outcome remains unknown; the console shows when that first attempt
-is due and asks administrators to confirm it succeeds before relying on the
-directory for recovery. Scheduled backups are logged, not recorded in the
-security audit. A scheduled backup holds every unit's data and needs
-`notification.key` and `auth.key` to restore. Keep the directory as private as
-`./data`, and copy the backups and the keys off the host.
+`consecutive_failures` since the newest good backup. Until a backup succeeds,
+`first_run_at` is the time planned for the first one.
+
+Health adds a warning while the latest backup has failed. Without a failure,
+it warns that backups are overdue when `overdue` is `true`, which means one of
+these:
+
+- the newest good backup is older than two backup intervals: `backup.schedule`
+  planned two backups since then;
+- no backup succeeded, although the time in `first_run_at` has passed. This
+  includes the minutes in which the first backup still runs.
+
+The next good backup ends both warnings. A machine that is off for several
+days on purpose shows the overdue warning until then. Health stays healthy in
+both cases, because monitoring still runs. The console shows the same warnings
+as a banner on the platform status page and, in a deployment with one business
+unit, on the Overview of its administrators. To get an alert, use the
+[example Prometheus rules](/operations/troubleshooting/#monitor-the-monitor).
+
+Before the first attempt, health reports `next_run_at` while the backup
+outcome remains unknown; the console shows when that first attempt is due and
+asks administrators to confirm it succeeds before relying on the directory for
+recovery. Scheduled backups are logged, not recorded in the security audit. A
+scheduled backup holds every unit's data and needs `notification.key` and
+`auth.key` to restore. Keep the directory as private as `./data`, and copy the
+backups and the keys off the host.
 
 ## Restore a backup
 

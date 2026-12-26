@@ -644,6 +644,16 @@ function sessionIdentity(session: SessionUser | null | undefined) {
  */
 const reconnectInterval = 3_000
 
+/** Whether EdgeWatch answered a read, but refused it as one too many from the client's address. */
+function isRateLimited(error: unknown): error is APIError {
+  return error instanceof APIError && error.status === 429
+}
+
+/** The wait before a failed setup status read is repeated: a rate limit's Retry-After, up to a minute. */
+export function setupStatusRetryInterval(error: unknown) {
+  return isRateLimited(error) && error.retryAfterSeconds ? Math.min(error.retryAfterSeconds, 60) * 1000 : reconnectInterval
+}
+
 function reconnectWhileFailing(query: { state: { status: string; data: unknown; error: unknown } }) {
   // An initial transient failure has no cached data either. Only a 401 is an
   // authoritative sign-out; other failures can recover while the cookie is
@@ -671,7 +681,7 @@ export function AppContent() {
   // service is unavailable on the very first page load (there is no cached
   // value yet). Keep retrying this safe, unauthenticated endpoint while it
   // fails so the connection screen can return to the application on its own.
-  const status = useQuery({ queryKey: ['setup-status'], queryFn: setupStatus, retry: false, refetchInterval: query => query.state.status === 'error' ? reconnectInterval : false, enabled: !isPublic })
+  const status = useQuery({ queryKey: ['setup-status'], queryFn: setupStatus, retry: false, refetchInterval: query => query.state.status === 'error' ? setupStatusRetryInterval(query.state.error) : false, enabled: !isPublic })
   const session = useQuery({ queryKey: ['session'], queryFn: async () => { const value = await getSession(); setCSRF(value.csrf_token); return value }, retry: false, refetchInterval: reconnectWhileFailing, enabled: !isPublic })
   useEffect(() => {
     // A session that ends on the server, by idle expiry, revocation, or its
@@ -723,7 +733,12 @@ export function AppContent() {
   // 5xx, keeps the console and what was typed in it, says that it
   // reconnects, and is repeated until EdgeWatch answers.
   const authenticated = !signedOut && !!session.data
-  const reconnecting = (!!session.data && (session.isError || session.failureCount > 0)) || (!!status.data && (status.isError || status.failureCount > 0))
+  // EdgeWatch limits the setup status reads of an address that carry no valid
+  // session. A refused read is an answer, so the page does not call it an
+  // outage.
+  const statusFailing = !!status.data && (status.isError || status.failureCount > 0)
+  const statusRateLimited = isRateLimited(status.failureReason ?? status.error)
+  const reconnecting = (!!session.data && (session.isError || session.failureCount > 0)) || (statusFailing && !statusRateLimited)
   // An activation or password-reset link sets the password of the account it
   // was issued for, so a browser that holds a session keeps it until the
   // visitor signs out instead of opening the signed-in console on it.
@@ -734,13 +749,28 @@ export function AppContent() {
   }
   if (isPublic) return <PublicDashboard slug={publicSlug} />
   if (status.isLoading || session.isLoading) return <Loading />
-  if (status.error && !status.data) return <main className="connection-error-page"><section className="connection-error-card"><div className="brand light"><span className="brand-mark"><Wifi size={19} /></span><span>EdgeWatch</span></div><div><p className="eyebrow">Service connection</p><h1>EdgeWatch is not responding</h1><p className="muted">Check that the service is running, then retry. The page will also reconnect automatically.</p></div><ErrorNotice message="Unable to contact EdgeWatch." retryLabel="Reload status" onRetry={() => status.refetch()} /></section></main>
-  const notice = reconnecting ? <div className="connection-notice" role="status">Cannot reach EdgeWatch. Reconnecting…</div> : null
+  if (status.error && !status.data) return <ConnectionErrorPage rateLimited={statusRateLimited} onRetry={() => status.refetch()} />
+  const noticeText = reconnecting ? 'Cannot reach EdgeWatch. Reconnecting…' : statusFailing ? 'Too many requests from your network address. Trying again shortly…' : null
+  const notice = noticeText && <div className="connection-notice" role="status">{noticeText}</div>
   if (!status.data?.configured || !authenticated) return <>{notice}<AuthGate statusConfigured={!!status.data?.configured} /></>
   if (activationLink) return <>{notice}<SignedInActivation displayName={session.data?.display_name} username={session.data?.username ?? ''} onSignOut={handleLogout} /></>
   // Another account's session mounts a new console, which keeps nothing of
   // the previous account's pages.
   return <>{notice}<ProtectedApp key={sessionIdentity(session.data)} onLogout={handleLogout} /></>
+}
+
+// What a visitor sees when the first read of the setup status fails.
+function ConnectionErrorPage({ rateLimited, onRetry }: { rateLimited: boolean; onRetry: () => Promise<unknown> }) {
+  return <main className="connection-error-page"><section className="connection-error-card">
+    <div className="brand light"><span className="brand-mark"><Wifi size={19} /></span><span>EdgeWatch</span></div>
+    {rateLimited ? <>
+      <div><p className="eyebrow">Request limit</p><h1>Too many requests</h1><p className="muted">EdgeWatch is running, but it received too many requests from your network address, which other people may share. The page opens automatically, usually within a minute.</p></div>
+      <ErrorNotice message="EdgeWatch refused this request for now." retryLabel="Try again" onRetry={onRetry} />
+    </> : <>
+      <div><p className="eyebrow">Service connection</p><h1>EdgeWatch is not responding</h1><p className="muted">Check that the service is running, then retry. The page will also reconnect automatically.</p></div>
+      <ErrorNotice message="Unable to contact EdgeWatch." retryLabel="Reload status" onRetry={onRetry} />
+    </>}
+  </section></main>
 }
 
 function AuthGate({ statusConfigured }: { statusConfigured: boolean }) { return <AuthRoutes configured={statusConfigured} /> }

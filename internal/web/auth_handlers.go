@@ -38,7 +38,11 @@ func (s *Server) withAuth(w http.ResponseWriter, r *http.Request, fn func(http.R
 }
 
 func (s *Server) setupStatus(w http.ResponseWriter, r *http.Request) {
-	if !s.allowAnonymousRequest(r, "setup-status") {
+	// The console reads this status on each load, also for a signed-in user. The
+	// limit is for anonymous requests: one with a valid session is neither
+	// counted nor refused, so the other clients of a shared address cannot keep
+	// that user out. A cookie that names no valid session counts as anonymous.
+	if _, signedIn := s.Auth.AuthenticateReadOnly(r.Context(), r); !signedIn && !s.allowAnonymousRequest(r, "setup-status") {
 		w.Header().Set("Retry-After", "60")
 		writeError(w, http.StatusTooManyRequests, "rate_limited", "setup status requests are temporarily rate limited", nil)
 		return

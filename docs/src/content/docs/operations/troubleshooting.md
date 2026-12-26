@@ -233,6 +233,34 @@ then recreate the container after editing configuration. Follow
 [Reverse proxies](/deployment/reverse-proxies/) for the two-request diagnostic,
 forwarded HTTPS handling, and trusted client attribution.
 
+## Sign-in answers that the request origin is not allowed
+
+Sign-in, setup, or an account link fails with `request origin is not allowed`, a
+`403` with the code `origin`, while the pages themselves load. The proxy sends
+EdgeWatch another `Host` than the one that the browser uses. Do one of these:
+
+- Forward the browser's `Host` with its port. In nginx, that is
+  `proxy_set_header Host $http_host;`. `$host` drops the port, and without a
+  `Host` line nginx sends the address of EdgeWatch. HTTP/3 needs
+  [another line](/deployment/reverse-proxies/#live-updates).
+- List the address of the proxy in `web.trusted_proxies` and the public name in
+  `web.allowed_hosts`, and let the proxy send `X-Forwarded-Proto: https`.
+  EdgeWatch then accepts HTTPS pages with that name on any port.
+
+Open the console by the listed name, over HTTPS.
+[The origin of the browser](/deployment/reverse-proxies/#the-origin-of-the-browser)
+has the full rules and a check with `curl`.
+
+## The console says "Too many requests"
+
+EdgeWatch answers 120 requests a minute for the setup status from one client
+address, or one IPv6 /64, when they carry no valid session. The sign-in page
+needs that status, so it opens by itself once the limit allows it, usually within
+a minute. EdgeWatch itself is running. Signed-in users are neither counted nor
+refused. When this happens often, many people share the address: a proxy that is
+not listed in `web.trusted_proxies` makes all its clients one address. See
+[Reverse proxies](/deployment/reverse-proxies/).
+
 ## A proxy in another container cannot reach the console
 
 A `502 Bad Gateway` from a proxy in another container means that the proxy gets
@@ -334,11 +362,17 @@ terminal failures, destination addresses, and legacy-import warnings.
 ## RDAP is unavailable behind a proxy
 
 RDAP lookups ignore `HTTPS_PROXY` and the other proxy variables and need
-direct HTTPS egress to IANA and the regional registries. When only a proxy
-reaches the internet, host pages show RDAP as unavailable and the daemon logs
+direct HTTPS egress to IANA and the regional registries, and to
+`rdap.registro.br` for addresses in Brazil. When only a proxy reaches the
+internet, host pages show RDAP as unavailable and the daemon logs
 "RDAP lookups ignore the proxy environment" at startup. Set
 `enrichment.rdap.enabled: false` in
 [deployment configuration](/reference/configuration/).
+
+A host page that shows `redirect target is not an allowed HTTPS endpoint` is
+another case: the regional registry referred the lookup to a server that
+EdgeWatch does not contact. Only the national registry `rdap.registro.br` is
+allowed besides the servers in IANA's list.
 
 ## Upgrade or restore needs migration
 

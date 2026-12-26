@@ -368,6 +368,22 @@ expires both cookie names. Keep the HTTPS hostname scoped to the intended
 EdgeWatch host and trust only proxies that sanitize the forwarded scheme and
 host headers.
 
+The requests that change state without a session are the first-run setup, the
+platform setup, sign-in, and account activation. They have no CSRF token, so
+EdgeWatch checks the browser's `Origin` header instead. It accepts the origin
+with exactly the host and port of the received `Host`. Otherwise it accepts only
+an HTTPS origin whose host name is in `web.allowed_hosts`, and only when the
+directly connected peer is in `web.trusted_proxies` and reports HTTPS in
+`X-Forwarded-Proto` or `Forwarded`, because such a proxy may drop the port from
+`Host` or send its own upstream address. Every other origin gets `403 origin`:
+a foreign name, `null`, a plain HTTP origin that is not the received `Host`, a
+peer that is not trusted, and a trusted proxy that does not report HTTPS. A
+request without an `Origin` header, which browsers always send here, is allowed
+for command-line clients. The second rule ignores the port, so a page on another
+port of a listed name can send these requests, but cannot read the answer. List
+only names whose HTTPS services you control. Every change in a session still
+needs its CSRF token, whatever the origin.
+
 The daemon also reports the deployment's own health to the platform
 destinations that platform administrators select for deployment alerts: a
 scanner or notification sandbox that lost confinement since the last alert,
@@ -412,7 +428,10 @@ only lies in a trusted network keeps the limits below when the proxy overwrites
 the forwarding header. When the proxy appends to it, on any listener, such a
 client counts as a proxy and can name another address as its own. For per-client
 rate limits and audit identities, configure only the actual proxy addresses in
-`web.trusted_proxies` and the sanitized `web.forwarded_header`.
+`web.trusted_proxies` and the sanitized `web.forwarded_header`. An entry of that
+header that names no readable address, such as an element of `Forwarded` without
+`for`, keeps its place as a hop: EdgeWatch uses the address of the proxy after it
+and reads no entry before it.
 A client identified by its own address has a budget of five failed sign-ins
 in five minutes. Every failed sign-in costs it the same, whether the username
 is unknown, the account is disabled or its unit is not active, or the
@@ -443,7 +462,9 @@ address of one /64 shares one budget, and rotating the addresses of a
 network gains nothing; IPv4 and loopback addresses are counted as they are.
 The same identity applies to the limits of the setups, activation, the
 password and TOTP confirmations, and the anonymous requests for the public
-pages and the setup status. Set the prefix to 128 to count each IPv6
+pages and the setup status. A request for the setup status with a valid session
+is not anonymous: it is neither counted nor refused, while one whose cookie names
+no valid session is both. Set the prefix to 128 to count each IPv6
 address on its own, for example when unrelated clients share one /64. Audit
 records and the untrusted-proxy notice keep the full address. EdgeWatch
 keeps these limits for an address that is not loopback, except for the shared
@@ -1355,6 +1376,11 @@ use the daemon's proxy variables. RDAP lookups ignore them and connect
 directly to IANA and the regional registries, to the addresses they resolved
 and checked, so a proxy cannot carry a lookup past the refusal of private and
 special-use addresses; disable RDAP where only a proxy reaches the internet.
+A lookup follows at most three redirects, over HTTPS only, to the servers in
+IANA's list and to a fixed list of national registries to which a regional
+registry refers some addresses. That list holds only `rdap.registro.br`. The
+address checks apply to each of them, and a redirect to any other server is
+refused before a connection.
 
 Retention pruning deliberately keeps the security audit log indefinitely.
 Only completed scans, historical events, sent or terminally failed outbox

@@ -196,6 +196,22 @@ describe('the console session', { timeout: 20_000 }, () => {
       client.clear()
     })
 
+    it('says that requests are rate limited, not that EdgeWatch is down, on the open sign-in page', async () => {
+      vi.mocked(getSession).mockRejectedValue(new APIError('authentication required', 'unauthorized', undefined, 401))
+      const client = createQueryClient()
+      const view = renderWithProviders(<><AppContent /><CurrentPath /></>, { route: ['/login'], client })
+      fireEvent.change(await screen.findByLabelText('Password', undefined, loaded), { target: { value: 'half a passw' } })
+
+      vi.mocked(setupStatus).mockRejectedValue(new APIError('setup status requests are temporarily rate limited', 'rate_limited', undefined, 429, 60))
+      await readAgainOnFocus(client, [['setup-status']])
+      expect(await screen.findByText('Too many requests from your network address. Trying again shortly…', undefined, loaded)).toHaveAttribute('role', 'status')
+      expect(screen.queryByText('Cannot reach EdgeWatch. Reconnecting…')).not.toBeInTheDocument()
+      expect(screen.getByLabelText('Password')).toHaveValue('half a passw')
+
+      view.unmount()
+      client.clear()
+    })
+
     it('still signs out when the session read finds the session ended', async () => {
       vi.mocked(getSession).mockResolvedValue(riley)
       const client = createQueryClient()

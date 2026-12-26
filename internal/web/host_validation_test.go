@@ -108,7 +108,7 @@ func TestValidateBrowserOriginRequiresExactRequestOrigin(t *testing.T) {
 			if test.origin != "" {
 				req.Header.Set("Origin", test.origin)
 			}
-			if got := validateBrowserOrigin(req); got != test.want {
+			if got := (&Server{}).validateBrowserOrigin(req); got != test.want {
 				t.Fatalf("validateBrowserOrigin(%q, %q) = %v, want %v", test.origin, test.host, got, test.want)
 			}
 		})
@@ -116,7 +116,7 @@ func TestValidateBrowserOriginRequiresExactRequestOrigin(t *testing.T) {
 	urlFallback := httptest.NewRequest(http.MethodPost, "https://console.example.test:8443/api/v1/auth/login", nil)
 	urlFallback.Host = ""
 	urlFallback.Header.Set("Origin", "https://console.example.test:8443")
-	if !validateBrowserOrigin(urlFallback) {
+	if !(&Server{}).validateBrowserOrigin(urlFallback) {
 		t.Fatal("browser origin did not use URL host fallback")
 	}
 }

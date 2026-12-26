@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
@@ -167,6 +168,56 @@ func TestAnonymousLimitsGroupIPv6Networks(t *testing.T) {
 	bare := &Server{}
 	if got := bare.rateLimitIdentity(from("[2001:db8:5:6::1]:1000")); got != "2001:db8:5:6::1" {
 		t.Fatalf("identity without an authentication manager = %q", got)
+	}
+}
+
+// The console reads the setup status on each load, also while signed in. A
+// request with a valid session is neither counted nor refused, for every role.
+// Requests from the same address without one, also with a cookie that names no
+// session or one that ended, share the anonymous budget.
+func TestSetupStatusLimitCountsOnlyRequestsWithoutASession(t *testing.T) {
+	t.Parallel()
+	server, accounts := newRouteMatrixSessions(t)
+	now := time.Now().UTC()
+	server.now = func() time.Time { return now }
+	send := func(cookie string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, consoleAPIBase+"/setup/status", nil)
+		r.RemoteAddr = "127.0.0.1:9000"
+		if cookie != "" {
+			addTestSessionCookie(r, cookie)
+		}
+		recorder := httptest.NewRecorder()
+		server.api(recorder, r)
+		return recorder
+	}
+	ended := signIn(t, server, store.RoleAdministrator, "admin", "administrator password", "")
+	logout := httptest.NewRequest(http.MethodPost, consoleAPIBase+"/auth/logout", nil)
+	addTestSessionCookie(logout, ended.raw)
+	if err := server.Auth.Logout(context.Background(), logout); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := range anonymousRequestLimit + 1 {
+		if response := send(accounts[0].raw); response.Code != http.StatusOK {
+			t.Fatalf("signed-in request %d = %d %s, want 200", i+1, response.Code, response.Body.String())
+		}
+	}
+	anonymous := []string{"", "no-such-session", ended.raw}
+	for i := range anonymousRequestLimit {
+		if response := send(anonymous[i%len(anonymous)]); response.Code != http.StatusOK {
+			t.Fatalf("request %d without a session = %d %s, want 200", i+1, response.Code, response.Body.String())
+		}
+	}
+	for _, cookie := range anonymous {
+		response := send(cookie)
+		if response.Code != http.StatusTooManyRequests || response.Header().Get("Retry-After") != "60" || !strings.Contains(response.Body.String(), `"code":"rate_limited"`) {
+			t.Errorf("request beyond the limit with cookie %q = %d %s, want 429 rate_limited", cookie, response.Code, response.Body.String())
+		}
+	}
+	for _, account := range accounts {
+		if response := send(account.raw); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"configured":true`) {
+			t.Errorf("setup status as %s beyond the anonymous limit = %d %s, want 200", account.role, response.Code, response.Body.String())
+		}
 	}
 }
 

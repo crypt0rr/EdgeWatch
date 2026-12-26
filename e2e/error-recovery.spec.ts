@@ -81,9 +81,10 @@ test.describe('load and save error recovery (#982)', () => {
   test('the startup connection screen retries automatically when service status returns', async ({ page }) => {
     await mockConsole(page)
     let statusRequests = 0
+    let available = false
     await page.route('**/api/v1/setup/status', async route => {
       statusRequests += 1
-      if (statusRequests === 1) {
+      if (!available) {
         await route.fulfill({ status: 503, json: { error: { code: 'unavailable', message: 'temporarily unavailable' } } })
         return
       }
@@ -93,7 +94,32 @@ test.describe('load and save error recovery (#982)', () => {
     await page.goto('/login')
     await expect(page.getByRole('heading', { name: 'EdgeWatch is not responding' })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Reload status' })).toBeVisible()
-    await expect(page.getByRole('heading', { name: 'Good day, administrator' })).toBeVisible({ timeout: 10_000 })
+    available = true
+    await expect(page.getByRole('heading', { name: 'Good day, administrator' })).toBeVisible({ timeout: 20_000 })
+    expect(statusRequests).toBeGreaterThanOrEqual(2)
+  })
+
+  test('the startup screen names a request limit and opens automatically after it', async ({ page }) => {
+    // The test skips the minute of Retry-After, so a slow run has time to see
+    // the notice before the page opens.
+    await page.clock.install()
+    await mockConsole(page)
+    let statusRequests = 0
+    await page.route('**/api/v1/setup/status', async route => {
+      statusRequests += 1
+      if (statusRequests === 1) {
+        await route.fulfill({ status: 429, headers: { 'Retry-After': '60' }, json: { error: { code: 'rate_limited', message: 'setup status requests are temporarily rate limited' } } })
+        return
+      }
+      await route.fallback()
+    })
+
+    await page.goto('/login')
+    await expect(page.getByRole('heading', { name: 'Too many requests' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible()
+    await expect(page.getByText('EdgeWatch is not responding')).toHaveCount(0)
+    await page.clock.fastForward(61_000)
+    await expect(page.getByRole('heading', { name: 'Good day, administrator' })).toBeVisible({ timeout: 20_000 })
     expect(statusRequests).toBeGreaterThanOrEqual(2)
   })
 

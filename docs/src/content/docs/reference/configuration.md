@@ -108,6 +108,9 @@ Jobs are configured in the console, which enforces these limits:
   explicitly listed in `web.trusted_proxies`. By default, EdgeWatch reads only
   `web.forwarded_header: x-forwarded-for`; set it to `forwarded` only when your
   trusted proxy controls that header, or `none` to ignore forwarded client IPs.
+  Each entry of the header is one hop. A hop without a readable address, such as
+  an element of `Forwarded` without `for`, ends the chain: EdgeWatch then uses
+  the address of the proxy after it, and the clients of that proxy share it.
   EdgeWatch never combines the two conventions, so configure the header that
   your proxy sanitizes or constructs for the trusted proxy chain.
 - Session cookies use the same trusted-proxy boundary for forwarded HTTPS
@@ -115,6 +118,11 @@ Jobs are configured in the console, which enforces these limits:
   `X-Forwarded-Proto: https` or `Forwarded: ...;proto=https` when it forwards a
   loopback `Host`; otherwise EdgeWatch keeps the direct-loopback HTTP behavior.
   On a listener that is not loopback, only loopback peers get that behavior.
+- Sign-in, setup, and account activation accept a browser only from the origin
+  that the received `Host` header names, with its port. When a trusted proxy
+  reports HTTPS as above, they also accept an HTTPS origin whose name is in
+  `web.allowed_hosts`, on any port, also when the proxy rewrites `Host`. See
+  [The origin of the browser](/deployment/reverse-proxies/#the-origin-of-the-browser).
 - If a tunnel or reverse proxy is not listed in `web.trusted_proxies`, every
   client may appear as the same loopback peer. After five failed login or TOTP
   attempts within five minutes, all logins through that shared peer receive a
@@ -162,7 +170,9 @@ Jobs are configured in the console, which enforces these limits:
 - The rate limits count an IPv6 client by its network of
   `web.ipv6_rate_limit_prefix` bits, a /64 by default, so all addresses of
   one /64 share the sign-in budget and the other per-client limits, including
-  the anonymous limits of the public pages. IPv4 and loopback addresses are
+  the anonymous limits of the public pages and of the setup status, which the
+  console reads on each load. A request for the setup status with a valid session
+  is neither counted nor refused. IPv4 and loopback addresses are
   counted as they are, and audit records keep the full address. Set
   `web.ipv6_rate_limit_prefix: 128` when unrelated clients share one /64, or
   a shorter prefix, down to 32, when one client holds a larger network.
@@ -289,7 +299,11 @@ Jobs are configured in the console, which enforces these limits:
   deployments. RDAP lookups need direct HTTPS egress to IANA and the regional
   registries: they ignore `HTTPS_PROXY` and the other proxy variables, which
   update checks use, because a proxy would resolve and connect to the registry
-  itself, past the checks that keep lookups away from private addresses.
+  itself, past the checks that keep lookups away from private addresses. A
+  regional registry can refer a lookup to a national registry. EdgeWatch follows
+  such a referral only to `rdap.registro.br`, to which LACNIC refers addresses in
+  Brazil. A referral to any other server outside IANA's list is refused, and the
+  host page shows RDAP as unavailable with the reason.
   Unit-managed notification destinations with the target policy connect
   directly; an environment proxy selected by an HTTP provider causes that
   send to fail closed, while `NO_PROXY` can select direct egress. Platform,

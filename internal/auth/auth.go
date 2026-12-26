@@ -499,6 +499,13 @@ func (m *Manager) IsTrustedProxy(request *http.Request) bool {
 	return ipInNetworks(peer, m.forwardingPolicy().trusted)
 }
 
+// TrustedForwardedHTTPS reports whether the request comes directly from a
+// configured proxy that says the browser used HTTPS. The protocol headers of
+// any other peer are ignored.
+func (m *Manager) TrustedForwardedHTTPS(request *http.Request) bool {
+	return m.IsTrustedProxy(request) && forwardedRequestIsHTTPS(request)
+}
+
 // SessionCookieSecure reports whether a request should use the Secure session
 // cookie name. Forwarded protocol headers affect this decision only when the
 // request came directly from a configured proxy. On a listener that is not
@@ -509,8 +516,7 @@ func (m *Manager) SessionCookieSecure(request *http.Request) bool {
 			return true
 		}
 	}
-	trustedForwardedTLS := m != nil && m.IsTrustedProxy(request) && forwardedRequestIsHTTPS(request)
-	return SessionCookieSecure(request, trustedForwardedTLS)
+	return SessionCookieSecure(request, m.TrustedForwardedHTTPS(request))
 }
 
 // SessionCookieSecure reports whether a request is secure based on its TLS
@@ -712,14 +718,13 @@ func forwardedCandidatesFor(request *http.Request, header string) []string {
 		var candidates []string
 		for _, value := range values {
 			for _, element := range strings.Split(value, ",") {
-				for _, parameter := range strings.Split(element, ";") {
-					key, raw, ok := strings.Cut(strings.TrimSpace(parameter), "=")
-					if !ok || !strings.EqualFold(key, "for") {
-						continue
-					}
-					candidates = append(candidates, parseForwardedAddress(raw))
-					break
+				// A proxy that appends to a header it did not receive starts it
+				// with an empty element. That is no hop in front of the first
+				// one, so it must not make the client look like a proxy.
+				if len(candidates) == 0 && strings.TrimSpace(element) == "" {
+					continue
 				}
+				candidates = append(candidates, forwardedElementAddress(element))
 			}
 		}
 		return candidates
@@ -737,6 +742,19 @@ func forwardedCandidatesFor(request *http.Request, header string) []string {
 		return candidates
 	}
 	return nil
+}
+
+// forwardedElementAddress returns the address in the "for" parameter of one
+// element of the Forwarded header. An element without that parameter, which RFC
+// 7239 allows, is a hop that names no address, so it is "" and keeps its place
+// in the chain, like a malformed hop of X-Forwarded-For.
+func forwardedElementAddress(element string) string {
+	for _, parameter := range strings.Split(element, ";") {
+		if key, raw, ok := strings.Cut(strings.TrimSpace(parameter), "="); ok && strings.EqualFold(key, "for") {
+			return parseForwardedAddress(raw)
+		}
+	}
+	return ""
 }
 
 // parseForwardedAddress returns the address of one hop, with its IPv6 zone if it

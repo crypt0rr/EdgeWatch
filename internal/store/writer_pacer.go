@@ -16,6 +16,10 @@ const (
 	// it a turn. A shorter one, or none, lets the next transaction take the
 	// lock first each time.
 	maintenancePause = 150 * time.Millisecond
+	// maintenanceHoldTarget is how long a transaction of a batchSizer should
+	// hold the lock. It leaves some room below the limit, because the time
+	// of a transaction varies.
+	maintenanceHoldTarget = maintenanceHoldLimit * 4 / 5
 	// maintenanceFirstBatch is the number of rows that the first of a series
 	// of transactions deletes from a table of largeRowTables.
 	maintenanceFirstBatch = 16
@@ -107,12 +111,23 @@ var largeRowTables = map[string]bool{"scans": true, "scan_cycle_units": true}
 // batchSizer sets how many rows of a table each of a series of transactions
 // deletes. The time that deleting a row takes depends on its size and its
 // indexes, so a fixed number of rows does not bound how long a transaction
-// holds the write lock. The series cuts the number when a transaction held
-// the lock longer than maintenanceHoldLimit, and doubles it, up to the limit,
-// while the transactions are short. It starts with the limit, or with a few
-// rows of a table whose rows can be large.
+// holds the write lock. The series starts with the limit, or with a few rows
+// of a table whose rows can be large, and goes on with the number that takes
+// about maintenanceHoldTarget. It grows to twice the rows of a transaction at
+// most, because the next rows can be larger.
+//
+// A transaction can also have a part that takes the same time for any number
+// of rows, such as a search for them or a slow disk at the commit. Fewer rows
+// do not make that part shorter, they only repeat it more often. So the sizer
+// compares transactions of different sizes to tell the two parts apart, and
+// gives the rows at least half the time of the fixed part. A transaction
+// exceeds the limit for that only when the fixed part takes most of it.
 type batchSizer struct {
 	size, limit int
+	// rows and held are those of the last transaction, and fixed is the time
+	// that its rows did not take, as far as the sizer knows.
+	rows        int
+	held, fixed time.Duration
 }
 
 func newBatchSizer(table string, limit int) batchSizer {
@@ -123,12 +138,32 @@ func newBatchSizer(table string, limit int) batchSizer {
 	return batchSizer{size: size, limit: limit}
 }
 
-// committed sets the size after a transaction that held the lock for held.
-func (b *batchSizer) committed(held time.Duration) {
+// committed sets the size after a transaction that deleted rows and held the
+// lock for held.
+func (b *batchSizer) committed(deleted int64, held time.Duration) {
+	rows, last, lastHeld := int(deleted), b.rows, b.held
+	b.rows, b.held = rows, held
 	switch {
-	case held > maintenanceHoldLimit:
-		b.size = max(1, min(b.size/2, int(int64(b.size)*int64(maintenanceHoldLimit)/int64(held))))
-	case held < maintenanceHoldLimit/4:
-		b.size = min(b.limit, 2*b.size)
+	case lastHeld > 0 && rows != last && 2*min(rows, last) <= max(rows, last):
+		perRow := max(0, (held-lastHeld)/time.Duration(rows-last))
+		b.fixed = max(0, held-time.Duration(rows)*perRow)
+		b.size = min(max(b.size, 2*rows), b.fitting(perRow))
+	case rows == 0:
+		// Only the fixed part, which the next transaction is compared with.
+	case held > maintenanceHoldLimit, held > maintenanceHoldLimit/2 && b.size < b.limit:
+		// The rows or the fixed part: a transaction of another size tells.
+		b.size = min(rows/2, b.fitting((held-b.fixed)/time.Duration(rows)))
+		if rows == 1 {
+			b.size = 2
+		}
+	case held <= maintenanceHoldLimit/2 && rows >= b.size:
+		b.size *= 2
 	}
+	b.size = min(max(1, b.size), b.limit)
+}
+
+// fitting returns how many rows, which take perRow each, fit into a
+// transaction with the fixed part.
+func (b *batchSizer) fitting(perRow time.Duration) int {
+	return int(max(maintenanceHoldTarget-b.fixed, b.fixed/2) / max(1, perRow))
 }

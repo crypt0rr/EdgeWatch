@@ -527,7 +527,7 @@ func (ss *SystemStore) retentionBatches(ctx context.Context, options retentionOp
 		if err != nil || count < int64(size) {
 			return total, err
 		}
-		sizer.committed(held)
+		sizer.committed(count, held)
 	}
 }
 
@@ -588,7 +588,7 @@ func (ss *SystemStore) deleteRetentionBatches(ctx context.Context, statement str
 		if err != nil || count == 0 {
 			return total, err
 		}
-		sizer.committed(held)
+		sizer.committed(count, held)
 	}
 }
 
@@ -676,18 +676,36 @@ func danglingLatestScanHostKeys(ctx context.Context, db *sql.DB, after latestSca
 // them when that cleanup fails or is canceled; this pass finishes it, with
 // the same last error. A tenant that the purge owns keeps its checkpoints
 // for the purge.
+//
+// A pass seldom finds such a checkpoint, but has to read every retained unit
+// for that. So it lists the cycles before it takes the write lock, and each
+// transaction then reads the units of listed cycles only, and checks these
+// cycles again.
 func (ss *SystemStore) clearFinishedCyclePayloads(ctx context.Context) error {
-	const notPurged = `AND NOT EXISTS (SELECT 1 FROM jobs AS owner JOIN tenants ON tenants.id=owner.tenant_id WHERE owner.id=cycle.job_id AND tenants.state IN ` + purgedTenantStates + `)`
-	for _, statement := range []string{
-		`UPDATE scan_cycle_units SET snapshot_json='{}' WHERE rowid IN (SELECT unit.rowid FROM scan_cycle_units AS unit WHERE unit.snapshot_json <> '{}' AND unit.cycle_id IN (SELECT cycle.id FROM scan_cycles AS cycle WHERE cycle.status='completed' AND EXISTS (SELECT 1 FROM scans WHERE scans.cycle_id=cycle.id AND scans.cycle_status='completed' AND scans.status IN ('success','incomplete'))
-		` + notPurged + `) ORDER BY unit.rowid LIMIT ?)`,
-		`UPDATE scan_cycle_units SET snapshot_json='{}',last_error='cycle expired' WHERE rowid IN (SELECT unit.rowid FROM scan_cycle_units AS unit WHERE unit.snapshot_json <> '{}' AND unit.cycle_id IN (SELECT cycle.id FROM scan_cycles AS cycle WHERE cycle.status='expired'
-		` + notPurged + `) ORDER BY unit.rowid LIMIT ?)`,
-		`UPDATE scan_cycle_units SET snapshot_json='{}' WHERE rowid IN (SELECT unit.rowid FROM scan_cycle_units AS unit WHERE unit.snapshot_json <> '{}' AND unit.cycle_id IN (SELECT cycle.id FROM scan_cycles AS cycle WHERE cycle.status='discarded'
-		` + notPurged + `) ORDER BY unit.rowid LIMIT ?)`,
+	for _, cleanup := range []struct{ cycles, set string }{
+		{`cycle.status='completed' AND EXISTS (SELECT 1 FROM scans WHERE scans.cycle_id=cycle.id AND scans.cycle_status='completed' AND scans.status IN ('success','incomplete'))`, `snapshot_json='{}'`},
+		{`cycle.status='expired'`, `snapshot_json='{}',last_error='cycle expired'`},
+		{`cycle.status='discarded'`, `snapshot_json='{}'`},
 	} {
-		if _, err := ss.retentionBatches(ctx, retentionOptions{}, "scan_cycle_units", retentionBatchSize, statement); err != nil {
-			return err
+		cycles := cleanup.cycles + ` AND NOT EXISTS (SELECT 1 FROM jobs AS owner JOIN tenants ON tenants.id=owner.tenant_id WHERE owner.id=cycle.job_id AND tenants.state IN ` + purgedTenantStates + `)`
+		windows := parentWindows{db: ss.store.reader(), size: retentionBatchSize, first: []any{"", 0}, statement: `SELECT cycle.expires_at,cycle.rowid,cycle.id FROM scan_cycles AS cycle
+WHERE ` + cycles + ` AND (cycle.expires_at,cycle.rowid)>(?,?)
+ AND EXISTS (SELECT 1 FROM scan_cycle_units AS unit WHERE unit.cycle_id=cycle.id AND unit.snapshot_json<>'{}')
+ORDER BY cycle.expires_at,cycle.rowid LIMIT ?`}
+		statement := `UPDATE scan_cycle_units SET ` + cleanup.set + ` WHERE rowid IN (SELECT unit.rowid FROM json_each(?) AS listed
+ CROSS JOIN scan_cycles AS cycle ON cycle.id=listed.value CROSS JOIN scan_cycle_units AS unit ON unit.cycle_id=cycle.id
+ WHERE unit.snapshot_json<>'{}' AND ` + cycles + ` LIMIT ?)`
+		for {
+			window, err := windows.next(ctx)
+			if err != nil {
+				return fmt.Errorf("list finished cycles: %w", err)
+			}
+			if window == "" {
+				break
+			}
+			if _, err := ss.retentionBatches(ctx, retentionOptions{}, "scan_cycle_units", retentionBatchSize, statement, window); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

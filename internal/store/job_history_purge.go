@@ -107,6 +107,13 @@ var jobHistoryPurgeSteps = []jobHistoryPurgeStep{
 	{jobPurgePhaseWindows, "change_windows", `SELECT w.rowid FROM change_windows AS w JOIN jobs AS j ON j.id=w.job_id WHERE j.tenant_id=?1 AND j.id=?2`},
 }
 
+// jobPurgeParents are the job's scans and scan cycles, with the arguments of
+// jobHistoryPurgeSteps, for the steps of their child tables.
+var jobPurgeParents = map[string]purgeParents{
+	"scans":       {owner: `+parent.tenant_id=?1 AND parent.job_id=?2`, position: `parent.finished_at,parent.id`, first: []any{"", ""}},
+	"scan_cycles": {owner: `parent.job_id=?2`, position: `parent.baseline_epoch,parent.status,parent.rowid`, first: []any{-1, "", 0}},
+}
+
 // purgedJobNameSQL is the name of the hidden row of a job whose history is
 // being purged, in a statement on the jobs table. The control character
 // keeps it apart from every name that a job can be given.
@@ -181,6 +188,8 @@ WHERE t.state IN (?,?) AND p.phase<>'complete' ORDER BY p.created_at,p.tenant_id
 func (ss *SystemStore) purgeJobHistory(ctx context.Context, record jobHistoryPurgeRecord, options jobHistoryPurgeOptions) (int64, error) {
 	var erasedTotal int64
 	sizer := newBatchSizer(record.phase, options.batchSize)
+	// rows deletes the rows of the current step, once it has begun.
+	var rows *purgeRows
 	// latestAfter is the last address that the latest-host phase has read.
 	latestAfter := ""
 	for {
@@ -203,6 +212,19 @@ func (ss *SystemStore) purgeJobHistory(ctx context.Context, record jobHistoryPur
 			sizer = newBatchSizer(record.phase, options.batchSize)
 			continue
 		}
+		stepIndex := -1
+		if record.phase != jobPurgePhaseLatestHosts && record.phase != jobPurgePhaseRepairHosts {
+			if stepIndex = jobHistoryPurgeStepIndex(record.phase); stepIndex < 0 {
+				return erasedTotal, fmt.Errorf("unknown job history purge phase %q", record.phase)
+			}
+			if rows == nil {
+				step := jobHistoryPurgeSteps[stepIndex]
+				rows = newPurgeRows(ss.store.reader(), step.table, step.rowids, jobPurgeParents, options.batchSize, record.tenantID, record.jobID)
+			}
+			if err := rows.prepare(ctx); err != nil {
+				return erasedTotal, err
+			}
+		}
 		var batch jobPurgeBatch
 		err := ss.store.maintenance.turn(ctx, func() (_ time.Duration, err error) {
 			switch record.phase {
@@ -211,11 +233,7 @@ func (ss *SystemStore) purgeJobHistory(ctx context.Context, record jobHistoryPur
 			case jobPurgePhaseRepairHosts:
 				batch, err = ss.repairJobLatestHostsBatch(ctx, record, options.batchSize, options.repairTime)
 			default:
-				stepIndex := jobHistoryPurgeStepIndex(record.phase)
-				if stepIndex < 0 {
-					return 0, fmt.Errorf("unknown job history purge phase %q", record.phase)
-				}
-				batch, err = ss.purgeJobTableBatch(ctx, record, jobHistoryPurgeSteps[stepIndex], sizer.size)
+				batch, err = ss.purgeJobTableBatch(ctx, record, stepIndex, rows, sizer.size)
 			}
 			return batch.held, err
 		})
@@ -226,9 +244,9 @@ func (ss *SystemStore) purgeJobHistory(ctx context.Context, record jobHistoryPur
 		phase := record.phase
 		record.phase = batch.next
 		if record.phase == phase {
-			sizer.committed(batch.held)
+			sizer.committed(batch.rows, batch.held)
 		} else {
-			sizer = newBatchSizer(record.phase, options.batchSize)
+			sizer, rows = newBatchSizer(record.phase, options.batchSize), nil
 		}
 		if options.afterBatch != nil {
 			if err := options.afterBatch(ctx, record.tenantID, record.jobID, phase); err != nil {
@@ -256,25 +274,23 @@ func jobHistoryPurgeStepIndex(phase string) int {
 	return -1
 }
 
-func (ss *SystemStore) purgeJobTableBatch(ctx context.Context, record jobHistoryPurgeRecord, step jobHistoryPurgeStep, batchSize int) (jobPurgeBatch, error) {
+// purgeJobTableBatch deletes at most batchSize of the rows of a step in one
+// transaction, with the phase that follows.
+func (ss *SystemStore) purgeJobTableBatch(ctx context.Context, record jobHistoryPurgeRecord, stepIndex int, rows *purgeRows, batchSize int) (jobPurgeBatch, error) {
 	tx, err := beginWriteTx(ctx, ss.store.DB)
 	if err != nil {
 		return jobPurgeBatch{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	started := time.Now()
-	result, err := tx.ExecContext(ctx, `DELETE FROM `+step.table+` WHERE rowid IN (`+step.rowids+` LIMIT ?3)`, record.tenantID, record.jobID, batchSize)
+	count, done, err := rows.deleteBatch(ctx, tx, batchSize)
 	if err != nil {
 		return jobPurgeBatch{}, err
 	}
-	count, err := result.RowsAffected()
-	if err != nil {
-		return jobPurgeBatch{}, err
-	}
-	next := step.phase
-	if count < int64(batchSize) {
-		if jobHistoryPurgeStepIndex(step.phase)+1 < len(jobHistoryPurgeSteps) {
-			next = jobHistoryPurgeSteps[jobHistoryPurgeStepIndex(step.phase)+1].phase
+	next := record.phase
+	if done {
+		if stepIndex+1 < len(jobHistoryPurgeSteps) {
+			next = jobHistoryPurgeSteps[stepIndex+1].phase
 		} else {
 			next = jobPurgePhaseLatestHosts
 		}

@@ -364,3 +364,39 @@ func TestRetentionBoundsTheUnitsOfEachCycleTransaction(t *testing.T) {
 		}
 	}
 }
+
+// A pass that finds no checkpoint to empty takes no turn, and so no write
+// lock, however many units are retained.
+func TestRetentionListsFinishedCyclesBeforeItWrites(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, _, _ := windowFixture(t)
+	turns := 0
+	s.maintenance.limit = 1
+	s.maintenance.wait = func(context.Context, time.Duration) error { turns++; return nil }
+	if _, err := s.DB.Exec(`UPDATE scans SET cycle_id=id,cycle_status='completed'`); err != nil {
+		t.Fatal(err)
+	}
+	cleanup := func(wantTurns, wantLeft int) {
+		t.Helper()
+		turns = 0
+		if err := s.System().clearFinishedCyclePayloads(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if left := countRows(t, s.DB, `SELECT COUNT(*) FROM scan_cycle_units WHERE snapshot_json<>'{}'`); turns != wantTurns || left != wantLeft {
+			t.Fatalf("the cleanup took %d turns and left %d checkpoints, want %d and %d", turns, left, wantTurns, wantLeft)
+		}
+	}
+	cleanup(0, 0)
+	for id, status := range map[string]string{"kept-0": "completed", "kept-1": "expired", "other-2": "discarded", "other-3": "running"} {
+		if _, err := s.DB.Exec(`UPDATE scan_cycles SET status=? WHERE id=?`, status, id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.DB.Exec(`UPDATE scan_cycle_units SET snapshot_json='{"hosts":[]}' WHERE cycle_id=?`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// One turn for each status; the running cycle keeps its checkpoints.
+	cleanup(3, windowFixtureRows)
+	cleanup(0, windowFixtureRows)
+}

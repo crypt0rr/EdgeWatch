@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/containrrr/shoutrrr v0.8.0
-	github.com/creack/pty v1.1.24
+	github.com/creack/pty v1.1.25
 	github.com/google/uuid v1.6.0
 	github.com/robfig/cron/v3 v3.0.1
 	golang.org/x/crypto v0.62.0
